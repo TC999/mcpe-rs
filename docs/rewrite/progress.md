@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-07（M2：首个 Feature 完成，待评审：PORT-WORLD-008）
+> 最后更新：2026-12-07（M2：4 个 Feature 完成，待评审：PORT-WORLD-009）
 
 ## 总览
 
@@ -25,7 +25,7 @@
 | DataIO/工具 | mc-core | 🟡 | PORT-CORE-003 | - | 部分 | 字符串读写已随 NBT 移植；其余工具待开 |
 | 方块定义 | mc-world | 🔵 | PORT-WORLD-007 | - | 89/89 | Material 27 种 + 89 个方块属性表 |
 | 区块/Level | mc-world | 🔵 | PORT-WORLD-001 | - | 1/1 | 四段序列化整块对拍通过；LevelChunk 实体/光照待开 |
-| 世界生成 | mc-world | 🟡 | PORT-WORLD-008 | - | 15/15 | 完整地形 + OreFeature 对拍；其余 11 个 Feature 待开 |
+| 世界生成 | mc-world | 🟡 | PORT-WORLD-009 | - | 16/16 | 完整地形 + 4 个 Feature；其余 8 个待开 |
 | 光照 | mc-world | ⬜ | - | - | - | 原版有缺陷，按正确语义 |
 | 物理/AABB | mc-world | ⬜ | - | - | - | L1 容差 1e-6 |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
@@ -153,6 +153,14 @@
 | 对拍 | 6 用例 × 3 项（世界哈希 / 放置数 / 随机消耗序列）全等 |
 | 变异测试 | 5 个注入缺陷全部被捕获 |
 | 架构 | 用 `BlockWorld` trait 隔离 Level 依赖，Feature 可独立对拍 |
+
+## M2 证据（PORT-WORLD-009 · Clay/Cactus/Flower）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 7 用例 × 3 项（世界哈希 / 放置数 / 随机消耗序列）全等 |
+| 关键发现 | ClayFeature 用 `::sin`（非 `Mth::sin`），998/1000 采样不同 |
+| 测试世界 | 修正 Clay 用例的沙/水分布，使其真正触及替换逻辑 |
 
 ## 更新规则（摘要）
 

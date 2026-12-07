@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"afterRandom": 2071564943, "count": 32, "kind": "clay", "placed": 53, "ret": 1, "seed": 12345, "tile": 0, "world_fn": "993aa84dc1416bf6", "x": 0, "y": 32, "z": 0},
+    {"afterRandom": 200517549, "count": 16, "kind": "clay", "placed": 0, "ret": 1, "seed": 777, "tile": 0, "world_fn": "39d27f97b5679dcc", "x": 0, "y": 32, "z": 0},
+    {"afterRandom": 1633022736, "count": 32, "kind": "clay", "placed": 0, "ret": 1, "seed": 999, "tile": 0, "world_fn": "02157b3042ac5c60", "x": 16, "y": 64, "z": 16},
+    {"afterRandom": 1563939723, "count": 0, "kind": "cactus", "placed": 5, "ret": 1, "seed": 12345, "tile": 0, "world_fn": "396380c63298566c", "x": 0, "y": 61, "z": 0},
+    {"afterRandom": 1469379241, "count": 0, "kind": "cactus", "placed": 4, "ret": 1, "seed": 42, "tile": 0, "world_fn": "9c24d61446815e95", "x": 10, "y": 61, "z": 10},
+    {"afterRandom": 321197942, "count": 0, "kind": "flower", "placed": 11, "ret": 1, "seed": 12345, "tile": 37, "world_fn": "01266bcfbce14190", "x": 0, "y": 61, "z": 0},
+    {"afterRandom": 804794732, "count": 0, "kind": "flower", "placed": 16, "ret": 1, "seed": 20260101, "tile": 38, "world_fn": "8031a8664df15ac7", "x": 5, "y": 61, "z": 5}
+  ]
+}

@@ -30,6 +30,12 @@ pub mod tile_id {
     pub const ICE: u8 = 79;
     /// `Tile::unbreakable`（`Tile.cpp:167`）。
     pub const UNBREAKABLE: u8 = 7;
+    /// `Tile::cactus`（`Tile.cpp:229`）。
+    pub const CACTUS: u8 = 81;
+    /// `Tile::clay`（`Tile.cpp:230`）。
+    pub const CLAY: u8 = 82;
+    /// `Tile::farmland`（`Tile.cpp:211`）。
+    pub const FARMLAND: u8 = 60;
 }
 
 /// 方块属性（源的 `Tile` 实例数据字段）。

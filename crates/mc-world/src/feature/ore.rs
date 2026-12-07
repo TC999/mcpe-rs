@@ -8,16 +8,7 @@ use mc_core::random::Random;
 
 use crate::tile_table::tile_id::ROCK;
 
-/// 方块世界的最小接口（`OreFeature` 只用到这两个方法）。
-///
-/// 源直接用完整 `Level*`，但其边界语义（`Level.cpp:515-526, 579-587`）可精确复刻：
-/// `y` 越界时 `get_tile` 返回 0、`set_tile_no_update` 返回 false。
-pub trait BlockWorld {
-    /// 源 `Level::getTile`。
-    fn get_tile(&self, x: i32, y: i32, z: i32) -> u8;
-    /// 源 `Level::setTileNoUpdate`。
-    fn set_tile_no_update(&mut self, x: i32, y: i32, z: i32, tile: u8) -> bool;
-}
+use super::BlockWorld;
 
 /// 源 `OreFeature`（`OreFeature.h:13-75`）。
 #[derive(Debug, Clone, Copy)]
@@ -150,6 +141,18 @@ mod tests {
                 return false;
             }
             self.blocks.insert((x, y, z), tile);
+            true
+        }
+        fn get_material(&self, x: i32, y: i32, z: i32) -> crate::material::Material {
+            match self.get_tile(x, y, z) {
+                0 => crate::material::materials::AIR,
+                _ => crate::material::materials::STONE,
+            }
+        }
+        fn get_raw_brightness(&self, _x: i32, _y: i32, _z: i32) -> i32 {
+            15
+        }
+        fn can_see_sky(&self, _x: i32, _y: i32, _z: i32) -> bool {
             true
         }
     }

@@ -83,6 +83,21 @@ impl BlockWorld for SimpleWorld {
         self.blocks[i] = tile;
         true
     }
+
+    fn get_material(&self, x: i32, y: i32, z: i32) -> mc_world::material::Material {
+        match self.get_tile(x, y, z) {
+            0 => mc_world::material::materials::AIR,
+            _ => mc_world::material::materials::STONE,
+        }
+    }
+
+    fn get_raw_brightness(&self, _x: i32, _y: i32, _z: i32) -> i32 {
+        15
+    }
+
+    fn can_see_sky(&self, _x: i32, _y: i32, _z: i32) -> bool {
+        true
+    }
 }
 
 #[derive(Debug)]

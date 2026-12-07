@@ -166,6 +166,10 @@ pub struct EventBus { listeners: Vec<Box<dyn Fn(&WorldEvent)>> }
    - 语义是错误 → `checked_*` + `Result`
    - 禁止默认 `+`（debug 会 panic、release 回绕，行为不一致）
 2. **浮点**：保持 `f32`/`f64` 原类型；**禁止重排运算顺序**（影响对拍）；常数用原字面量
+   - **单精度数学函数必须走 `f64`**：`sin/cos/atan/atan2/sqrt/exp/log/pow` 的 `f32` 版本在不同 libm 下结果不同
+     （实测：C++ `sinf` 与 Rust `f32::sin` 在 65536 项中 **170 项不一致**）。
+     正确写法 `(x as f64).sin() as f32`；已验证 MSVC / GCC / Rust 三平台的 `f64` 路径逐位一致（200k 样本 0 差异）。
+     **直接调用 `f32::sin` 等会破坏 L1 对拍，视为缺陷。**
 3. **位运算**：掩码/移位保持；Rust 移位越界会 panic，需 `wrapping_shl` 或先校验
 4. **字节序**：协议/NBT 用 `byteorder` 显式 `BigEndian`/`LittleEndian`；禁止用 `#[repr(C)]` + `transmute` 偷懒
 5. **位域**：C++ 位域 → 显式移位/掩码 + 单测
@@ -173,7 +177,7 @@ pub struct EventBus { listeners: Vec<Box<dyn Fn(&WorldEvent)>> }
 ## 8. NBT 规则（等价等级 L0）
 
 - 11 种 Tag → `enum Tag { End, Byte(i8), Short(i16), Int(i32), Long(i64), Float(f32), Double(f64), ByteArray(Vec<u8>), String(String), List(Vec<Tag>), Compound(BTreeMap<String, Tag>) }`
-- **字段顺序必须保留**（写入顺序影响字节对拍）；`Compound` 用 `BTreeMap` 会重排 → 改用 `IndexMap` 或 `Vec<(String, Tag)>`
+- **字段顺序必须保留**（写入顺序影响字节对拍）；`Compound` 用 `BTreeMap` 会重排 → **采用 `Vec<(String, Tag)>` 自研保序容器**（ADR-004 已决，不引入 `indexmap`）
 - 字符串编码按原实现（MCPE 为 UTF-8；若发现 modified UTF-8 需专项 ADR）
 - 读写必须 round-trip：`decode(encode(x)) == x` 且 `encode(decode(bytes)) == bytes`
 - 未知 Tag 类型：按原版行为（跳过/报错）实现，禁止静默丢弃

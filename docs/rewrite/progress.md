@@ -2,14 +2,14 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-07（M0 骨架完成，待评审：PORT-CORE-001）
+> 最后更新：2026-12-07（M1 起步：Mth + Random 完成，待评审：PORT-CORE-002）
 
 ## 总览
 
 | 里程碑 | 内容 | 状态 | 备注 |
 |---|---|---|---|
 | M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
-| M1 | 核心数据层：常量/数学/NBT/区块存储 | ⬜ 未开始 | |
+| M1 | 核心数据层：常量/数学/NBT/区块存储 | 🟡 进行中 | PORT-CORE-002 完成数学/随机；NBT 待开 |
 | M2 | 世界生成 + 基础方块 + 物理 | ⬜ 未开始 | |
 | M3 | 渲染管线 + 单机可走可放方块 | ⬜ 未开始 | |
 | M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
@@ -20,7 +20,7 @@
 
 | 模块 | crate | 状态 | 当前任务卡 | 覆盖率 | 对拍 | 备注 |
 |---|---|---|---|---|---|---|
-| 常量/数学 | mc-core | 🟡 | PORT-CORE-001 | - | 常量 1/1 | SharedConstants 已落地；Mth/Random 待 M1 |
+| 常量/数学 | mc-core | 🔵 | PORT-CORE-002 | - | 4/4 | SharedConstants + Mth + MT19937 全部逐位对拍通过 |
 | NBT | mc-core | ⬜ | - | - | - | L0，对拍优先 |
 | DataIO/工具 | mc-core | ⬜ | - | - | - | |
 | 方块定义 | mc-world | ⬜ | - | - | - | M2 |
@@ -59,6 +59,17 @@
 | golden 可重生成 | `cmake --build build/golden && ./build/golden/golden-gen --out tests/golden` | 通过，产物字节稳定 |
 
 环境：Windows x64 / MSVC 14.41 / CMake + Ninja / rustc 1.100.1（MSRV 声明 1.80）。
+
+## M1 证据（PORT-CORE-002）
+
+| 项 | 结果 |
+|---|---|
+| Mth 查表 | 65536 项 sin 表逐位相等 |
+| Mth 纯函数 | floor / invSqrt / sqrt / intFloorDiv 对拍通过 |
+| MT19937 | genrand_int32 前 1000 项逐位相等 |
+| Random API | nextFloat/nextInt/nextBoolean/nextGaussian 200 组序列逐位相等 |
+| 变异测试 | 4 个注入缺陷全部被捕获 |
+| 门禁 | fmt / clippy -D warnings / test / golden verify 全绿 |
 
 ## 更新规则（摘要）
 

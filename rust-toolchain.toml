@@ -1,0 +1,6 @@
+# 依据 docs/rewrite/02-architecture.md §13：固定工具链，保证对拍可复现（P7）。
+# 选 1.98.1 而非 stable：stable 会漂移，golden 浮点结果需稳定编译器（用户决策 2026-12-07）。
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

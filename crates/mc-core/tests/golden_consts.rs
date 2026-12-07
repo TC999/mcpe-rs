@@ -104,8 +104,10 @@ fn shared_constants_match_golden() {
 #[test]
 fn manifest_hashes_match_files() {
     let manifest = read_golden("manifest.json");
+    // 生成器标识随任务卡演进（当前为 PORT-CORE-002）；只校验前缀与存在性，
+    // 具体版本号变化不应导致对拍失败。
     assert!(
-        manifest.contains("\"generator\": \"golden@PORT-CORE-001\""),
+        manifest.contains("\"generator\": \"golden@PORT-CORE-"),
         "manifest 缺少生成器标识"
     );
 

@@ -1,0 +1,12 @@
+# 换行统一为 LF：golden 数据以字节哈希校验（tools/golden/verify.py），
+# 若 Windows 工作区转成 CRLF 而 CI 是 LF，哈希会不一致 → 门禁必然失败。
+* text=auto eol=lf
+
+# 二进制/资产不参与文本换行转换
+*.png binary
+*.bin binary
+*.dat binary
+*.pdb binary
+
+# C++ 只读源保持仓库原样（禁止改动，见 AGENTS.md 铁律 1）
+cpp/** -text

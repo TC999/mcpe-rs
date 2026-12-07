@@ -1,6 +1,16 @@
-[package]
-name = "mcpe-rs"
+[workspace]
+resolver = "2"
+members = ["crates/mc-core", "crates/mc-world", "crates/mc-net", "crates/mc-render", "crates/mc-client", "crates/mc-server", "crates/mc-platform", "crates/mc-tools"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.80"
+publish = false
 
-[dependencies]
+# 本卡（PORT-CORE-001）不引入任何第三方依赖；白名单见 docs/rewrite/02-architecture.md §12。
+
+# 骨架期（PORT-CORE-001）：crate 间依赖边按 02 §4 预声明，但尚无代码使用。
+# cargo 的 unused_dependencies 属信息性 lint，此处统一关闭；首个实装任务卡落地后逐 crate 移除。
+[workspace.lints.cargo]
+unused_dependencies = "allow"

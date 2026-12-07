@@ -1,0 +1,10 @@
+{
+  "GameProtocolLowestSupportedVersion": 1,
+  "GameProtocolVersion": 1,
+  "GeneratorVersion": 0,
+  "MaxChatLength": 100,
+  "NetworkProtocolLowestSupportedVersion": 9,
+  "NetworkProtocolVersion": 9,
+  "StorageVersion": 3,
+  "TicksPerSecond": 20
+}

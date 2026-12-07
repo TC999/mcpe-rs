@@ -1,0 +1,9 @@
+{
+  "files": [
+    {"fnv1a64": "cb18b6b8cc7da0c4", "path": "consts/shared_constants.json"}
+  ],
+  "generator": "golden@PORT-CORE-001",
+  "inputs": [
+    {"fnv1a64": "6b96f2dc0c255ada", "path": "cpp/handheld/src/SharedConstants.h"}
+  ]
+}

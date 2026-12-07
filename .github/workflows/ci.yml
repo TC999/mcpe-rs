@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  gates:
+    name: 门禁（fmt / clippy / test / golden）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # 04-verification.md §7 CI 门禁：顺序即失败优先级
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
+
+      - name: cargo test (server)
+        run: cargo test --workspace --features mc-server/server
+
+      - name: cargo test (dev-tools)
+        run: cargo test --workspace --features mc-client/dev-tools
+
+      - name: cargo build --release
+        run: cargo build --workspace --release
+
+      - name: golden verify
+        run: python tools/golden/verify.py
+
+  golden-regen:
+    name: golden 可重生成（C++ 参考实现）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configure golden generator
+        run: cmake -S cpp/tools/golden -B build/golden -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build golden generator
+        run: cmake --build build/golden
+
+      - name: Regenerate golden
+        run: ./build/golden/golden-gen --out tests/golden
+
+      - name: Assert golden is reproducible (git clean)
+        run: git diff --exit-code -- tests/golden
+

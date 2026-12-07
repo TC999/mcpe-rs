@@ -2,13 +2,13 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-06（初始基线，尚未开工）
+> 最后更新：2026-12-07（M0 骨架完成，待评审：PORT-CORE-001）
 
 ## 总览
 
 | 里程碑 | 内容 | 状态 | 备注 |
 |---|---|---|---|
-| M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | ⬜ 未开始 | 首个动作 |
+| M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | ⬜ 未开始 | |
 | M2 | 世界生成 + 基础方块 + 物理 | ⬜ 未开始 | |
 | M3 | 渲染管线 + 单机可走可放方块 | ⬜ 未开始 | |
@@ -20,7 +20,7 @@
 
 | 模块 | crate | 状态 | 当前任务卡 | 覆盖率 | 对拍 | 备注 |
 |---|---|---|---|---|---|---|
-| 常量/数学 | mc-core | ⬜ | - | - | - | M1 起点 |
+| 常量/数学 | mc-core | 🟡 | PORT-CORE-001 | - | 常量 1/1 | SharedConstants 已落地；Mth/Random 待 M1 |
 | NBT | mc-core | ⬜ | - | - | - | L0，对拍优先 |
 | DataIO/工具 | mc-core | ⬜ | - | - | - | |
 | 方块定义 | mc-world | ⬜ | - | - | - | M2 |
@@ -45,6 +45,20 @@
 | 平台-iOS | mc-platform | ⬜ | - | - | - | M6 |
 | dedicated server | mc-server | ⬜ | - | - | - | 无渲染构建 |
 | 资产工具 | mc-tools | ⬜ | - | - | - | Python 复刻 |
+
+## M0 证据（PORT-CORE-001）
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| 格式 | `cargo fmt --all -- --check` | 通过 |
+| 静态检查 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | 通过（0 warning） |
+| 测试 | `cargo test --workspace` | 通过（常量单测 3 + golden 对拍 2） |
+| 无渲染构建 | `cargo test --workspace --features mc-server/server` | 通过 |
+| release 构建 | `cargo build --workspace --release` | 通过 |
+| golden 校验 | `python tools/golden/verify.py` | 通过（files=1, inputs=1） |
+| golden 可重生成 | `cmake --build build/golden && ./build/golden/golden-gen --out tests/golden` | 通过，产物字节稳定 |
+
+环境：Windows x64 / MSVC 14.41 / CMake + Ninja / rustc 1.100.1（MSRV 声明 1.80）。
 
 ## 更新规则（摘要）
 

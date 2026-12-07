@@ -1,0 +1,26 @@
+[package]
+name = "mc-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mc-core = { path = "../mc-core" }
+mc-world = { path = "../mc-world" }
+mc-net = { path = "../mc-net" }
+mc-render = { path = "../mc-render" }
+mc-platform = { path = "../mc-platform" }
+
+[[bin]]
+name = "mcpe-rs"
+path = "src/main.rs"
+
+[features]
+default = ["client", "gpu"]
+client = []
+gpu = ["mc-render/gpu"]
+dev-tools = []
+
+[lints]
+workspace = true

@@ -1,0 +1,2 @@
+//! 网络层：RakNet 传输适配、包 codec、网络处理器、NAT 穿透。
+//! 对应源 `cpp/handheld/src/network`、`cpp/handheld/src/raknet`。

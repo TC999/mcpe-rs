@@ -2,6 +2,7 @@
   "files": [
     {"fnv1a64": "5fed0907663204a3", "path": "biome/cases.json"},
     {"fnv1a64": "0ae1ba1cb6428581", "path": "chunk/cases.json"},
+    {"fnv1a64": "1410d5f029555cd1", "path": "conifer/cases.json"},
     {"fnv1a64": "cb18b6b8cc7da0c4", "path": "consts/shared_constants.json"},
     {"fnv1a64": "be74572542dd0894", "path": "heights/cases.json"},
     {"fnv1a64": "07a2ecae99abf043", "path": "mth/cases.json"},

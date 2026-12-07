@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"afterRandom": 280691776, "blocks_fn": "9c021f45c61e5f4c", "data_fn": "d8e7ca20323b77b1", "kind": "pine", "placed": 20, "ret": 1, "seed": 12345, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 431056339, "blocks_fn": "56f7c7d22dd064f6", "data_fn": "32e8e266f8115e21", "kind": "pine", "placed": 56, "ret": 1, "seed": 777, "x": 5, "y": 64, "z": 5},
+    {"afterRandom": 393923207, "blocks_fn": "1d3ae39f69477f2a", "data_fn": "b58c48200c518ae3", "kind": "pine", "placed": 58, "ret": 1, "seed": 42, "x": -10, "y": 64, "z": -10},
+    {"afterRandom": 85382868, "blocks_fn": "3937db7f5eb05ea8", "data_fn": "5d833f1198395600", "kind": "spruce", "placed": 105, "ret": 1, "seed": 12345, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 461361264, "blocks_fn": "68171b681fd33b10", "data_fn": "e2386de36941624c", "kind": "spruce", "placed": 59, "ret": 1, "seed": 999, "x": 3, "y": 64, "z": 3},
+    {"afterRandom": 542572599, "blocks_fn": "25f0f3d5b14aae9e", "data_fn": "d8e12417616b0a48", "kind": "spruce", "placed": 109, "ret": 1, "seed": 20260101, "x": -5, "y": 64, "z": 8},
+    {"afterRandom": 16198684, "blocks_fn": "08782e5f78e5c108", "data_fn": "5be155fa7bb7a7ee", "kind": "spruce", "placed": 85, "ret": 1, "seed": 9, "x": 7, "y": 64, "z": 7},
+    {"afterRandom": 185616193, "blocks_fn": "7d93599e1fd9db9e", "data_fn": "0ecb45280401749b", "kind": "spruce", "placed": 86, "ret": 1, "seed": 12, "x": -3, "y": 64, "z": 12}
+  ]
+}

@@ -53,11 +53,13 @@ pub trait BlockWorld {
 }
 
 pub mod clay;
+pub mod conifer;
 pub mod ore;
 pub mod plant;
 pub mod tree;
 
 pub use clay::ClayFeature;
+pub use conifer::{PineFeature, SpruceFeature};
 pub use ore::OreFeature;
 pub use plant::{CactusFeature, FlowerFeature};
 pub use tree::{BirchFeature, TreeFeature};

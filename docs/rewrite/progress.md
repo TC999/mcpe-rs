@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-07（M2：完整地形生成完成，待评审：PORT-WORLD-006）
+> 最后更新：2026-12-07（M2：地形 + 方块表完成，待评审：PORT-WORLD-007）
 
 ## 总览
 
@@ -23,9 +23,9 @@
 | 常量/数学 | mc-core | 🔵 | PORT-CORE-002 | - | 4/4 | SharedConstants + Mth + MT19937 全部逐位对拍通过 |
 | NBT | mc-core | 🔵 | PORT-CORE-003 | - | 10/10 | L0 字节级；小端 + 字典序键，已对拍 |
 | DataIO/工具 | mc-core | 🟡 | PORT-CORE-003 | - | 部分 | 字符串读写已随 NBT 移植；其余工具待开 |
-| 方块定义 | mc-world | ⬜ | - | - | - | M2 |
+| 方块定义 | mc-world | 🔵 | PORT-WORLD-007 | - | 89/89 | Material 27 种 + 89 个方块属性表 |
 | 区块/Level | mc-world | 🔵 | PORT-WORLD-001 | - | 1/1 | 四段序列化整块对拍通过；LevelChunk 实体/光照待开 |
-| 世界生成 | mc-world | 🟡 | PORT-WORLD-006 | - | 14/14 | 完整地形（含地表材质）对拍；特征装饰待开 |
+| 世界生成 | mc-world | 🟡 | PORT-WORLD-007 | - | 14/14 | 完整地形对拍；特征装饰待开 |
 | 光照 | mc-world | ⬜ | - | - | - | 原版有缺陷，按正确语义 |
 | 物理/AABB | mc-world | ⬜ | - | - | - | L1 容差 1e-6 |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
@@ -136,6 +136,15 @@
 | 方块类型 | air/rock/grass/sand/sandstone/water/bedrock 全覆盖 |
 | 变异测试 | 4/5 捕获；`temp` 变异未捕获（分支双重死代码，已实测证明） |
 | 关键发现 | `buildSurfaces` 的 ice 分支是**双重死代码**：`top==0` 需 `runDepth<=0`（地形高），与 `y<waterHeight` 互斥 |
+
+## M2 证据（PORT-WORLD-007 · 方块表）
+
+| 项 | 结果 |
+|---|---|
+| 材质 | 27 种，8 个布尔/虚方法全覆盖 |
+| 方块 | 89 个已注册 ID 的属性表 |
+| 语义陷阱 | 发现并修正 `setExplodeable`(×3) 与 `setDestroyTime`(联动) 两处 |
+| 技术债 | Tile.cpp 无法单独链接（233 符号），改用源码文本提取 + 锚点断言（OPEN-Q-2） |
 
 ## 更新规则（摘要）
 

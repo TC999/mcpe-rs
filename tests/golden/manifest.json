@@ -13,9 +13,11 @@
     {"fnv1a64": "90e692d7b103e54a", "path": "simple_features/cases.json"},
     {"fnv1a64": "3d4a615afe880fb9", "path": "surfaces/cases.json"},
     {"fnv1a64": "a91f31cd1bb48108", "path": "synth/cases.json"},
-    {"fnv1a64": "e62c116d0bd08fdb", "path": "tile/cases.json"}
+    {"fnv1a64": "e62c116d0bd08fdb", "path": "tile/cases.json"},
+    {"fnv1a64": "b74bc60cbe28d281", "path": "tree/cases.json"},
+    {"fnv1a64": "e304bca1b3f26e3c", "path": "tree_dense/cases.json"}
   ],
-  "generator": "golden@PORT-WORLD-009",
+  "generator": "golden@PORT-WORLD-010",
   "inputs": [
     {"fnv1a64": "6b96f2dc0c255ada", "path": "cpp/handheld/src/SharedConstants.h"}
   ]

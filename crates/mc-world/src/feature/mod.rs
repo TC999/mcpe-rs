@@ -15,6 +15,26 @@ pub trait BlockWorld {
     /// 源 `Level::setTileNoUpdate`（`Level.cpp:579`）：`y` 越界返回 false。
     fn set_tile_no_update(&mut self, x: i32, y: i32, z: i32, tile: u8) -> bool;
 
+    /// 源 `Level::setTileAndDataNoUpdate`（`Level.cpp:569`）：`y` 越界返回 false。
+    ///
+    /// 默认实现忽略 `data`（仅当实现者不关心元数据时可用）；
+    /// 需要区分 data 的实现（如测试世界的哈希校验）必须覆写。
+    fn set_tile_and_data_no_update(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: u8,
+        _data: i32,
+    ) -> bool {
+        self.set_tile_no_update(x, y, z, tile)
+    }
+
+    /// 源 `Tile::solid[id]`（`Tile.cpp:384`）：`solid[id] = isSolidRender()`。
+    fn is_solid(&self, tile: u8) -> bool {
+        crate::tile_table::is_solid(tile)
+    }
+
     /// 源 `Level::isEmptyTile`（`Level.cpp:528`）：`getTile == 0`。
     fn is_empty_tile(&self, x: i32, y: i32, z: i32) -> bool {
         self.get_tile(x, y, z) == 0
@@ -35,7 +55,9 @@ pub trait BlockWorld {
 pub mod clay;
 pub mod ore;
 pub mod plant;
+pub mod tree;
 
 pub use clay::ClayFeature;
 pub use ore::OreFeature;
 pub use plant::{CactusFeature, FlowerFeature};
+pub use tree::{BirchFeature, TreeFeature};

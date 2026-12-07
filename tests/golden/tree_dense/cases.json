@@ -1,0 +1,6 @@
+{
+  "cases": [
+    {"afterRandom": 802989613, "blocks_fn": "c16ca95025d93e08", "data_fn": "7720d14d0b81ed25", "kind": "tree", "placed": 175, "ret": 1, "seed": 12345, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 802989613, "blocks_fn": "c8643e045c38aad3", "data_fn": "57ab85eb5fc3a037", "kind": "birch", "placed": 175, "ret": 1, "seed": 12345, "x": 0, "y": 64, "z": 0}
+  ]
+}

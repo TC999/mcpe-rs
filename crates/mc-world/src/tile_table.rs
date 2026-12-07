@@ -36,6 +36,10 @@ pub mod tile_id {
     pub const CLAY: u8 = 82;
     /// `Tile::farmland`（`Tile.cpp:211`）。
     pub const FARMLAND: u8 = 60;
+    /// `Tile::treeTrunk`（`Tile.cpp:177`）。
+    pub const TREE_TRUNK: u8 = 17;
+    /// `Tile::leaves`（`Tile.cpp:178`）。
+    pub const LEAVES: u8 = 18;
 }
 
 /// 方块属性（源的 `Tile` 实例数据字段）。
@@ -154,4 +158,68 @@ pub fn tile(id: u8) -> Option<TileDef> {
         light_block: t.4,
         light_emission: t.5,
     })
+}
+/// 非实心方块 ID（源 `Tile::solid[id] = false`）。
+///
+/// 由各子类覆写 `isSolidRender()` 返回 false 决定。
+/// 数据来源：`tools/golden/extract_tiles.py` 解析 `Tile::initTiles` 的类名。
+///
+/// **注意 1**：`LeafTile::isSolidRender()` 返回 `!allowSame`，而 `allowSame` 由构造参数
+/// `false` 初始化（`LeafTile.h:32`），故树叶 **是实心的**，不在本表中。
+///
+/// **注意 2（关键）**：ID **0（空气）** 必须包含。
+/// 源 `Tile.cpp:52` 的 `bool Tile::solid[] = {false};` 让整个数组零初始化，
+/// 而 `initTiles` 中 id=0 没有方块实例，故 `solid[0]` **保持 false**。
+/// 漏掉 0 会导致 `!is_solid(0)` 为 false，**树叶永远无法放置**（本卡实测踩过此坑）。
+pub const NON_SOLID_IDS: [u8; 27] = [
+    0, 8, 9, 10, 11, 30, 37, 38, 50, 51, 53, 60, 63, 65, 67, 68, 78, 81, 83, 85, 102, 107, 108,
+    109, 114, 128, 156,
+];
+
+/// 源 `Tile::solid[id]`。
+pub fn is_solid(id: u8) -> bool {
+    !NON_SOLID_IDS.contains(&id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn air_is_not_solid() {
+        // 源 Tile.cpp:52 的 `bool Tile::solid[] = {false};` 让 solid[0] 保持 false
+        assert!(!is_solid(0), "空气必须非实心（否则树叶无法放置）");
+    }
+
+    #[test]
+    fn water_and_lava_are_not_solid() {
+        assert!(!is_solid(8), "water");
+        assert!(!is_solid(9), "calmWater");
+        assert!(!is_solid(10), "lava");
+        assert!(!is_solid(11), "calmLava");
+    }
+
+    #[test]
+    fn leaves_are_solid_per_source() {
+        // LeafTile::isSolidRender() = !allowSame，allowSame 由构造参数 false 初始化 → true
+        assert!(is_solid(18), "leaves 在源中是实心的");
+    }
+
+    #[test]
+    fn common_blocks_are_solid() {
+        assert!(is_solid(1), "rock");
+        assert!(is_solid(2), "grass");
+        assert!(is_solid(3), "dirt");
+        assert!(is_solid(17), "treeTrunk");
+    }
+
+    #[test]
+    fn plants_are_not_solid() {
+        assert!(!is_solid(37), "flower");
+        assert!(!is_solid(38), "rose");
+        assert!(
+            is_solid(31),
+            "tallgrass 属于 TallGrass 而非 Bush，源中 solid=true"
+        );
+    }
 }

@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"afterRandom": 802989613, "blocks_fn": "cc16826d7362355a", "data_fn": "7720d14d0b81ed25", "kind": "tree", "placed": 60, "ret": 1, "seed": 12345, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 833195206, "blocks_fn": "bcd651c822f63aee", "data_fn": "7720d14d0b81ed25", "kind": "tree", "placed": 64, "ret": 1, "seed": 777, "x": 5, "y": 64, "z": 5},
+    {"afterRandom": 306804147, "blocks_fn": "e85586875442e61e", "data_fn": "7720d14d0b81ed25", "kind": "tree", "placed": 56, "ret": 1, "seed": 42, "x": -10, "y": 64, "z": -10},
+    {"afterRandom": 802989613, "blocks_fn": "4100e875147f97db", "data_fn": "8ff86953aecb97af", "kind": "birch", "placed": 61, "ret": 1, "seed": 12345, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 1596609313, "blocks_fn": "573b96d6b106dd93", "data_fn": "4fabd2dd115e5eef", "kind": "birch", "placed": 63, "ret": 1, "seed": 999, "x": 3, "y": 64, "z": 3}
+  ]
+}

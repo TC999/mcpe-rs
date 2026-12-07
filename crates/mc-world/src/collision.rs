@@ -467,6 +467,20 @@ pub fn add_aabbs_dynamic<L: CollisionLevel + ?Sized>(
         thin_fence_aabbs(level, x, y, z, query, out);
         return;
     }
+    // StairTile 覆写了 addAABBs，最多 3 段
+    if is_stairs(id) {
+        stair_aabbs(level, x, y, z, query, out);
+        return;
+    }
+    // DoorTile 占 2 格，getAABB 需跨格读 composite data
+    if id == 64 || id == 71 {
+        if let Some(b) = door_aabb(level, x, y, z) {
+            if query.intersects(&b) {
+                out.push(b);
+            }
+        }
+        return;
+    }
     let data = level.get_data(x, y, z);
     if let Some(b) = tile_aabb_dynamic(id, data, level, x, y, z) {
         if query.intersects(&b) {
@@ -497,4 +511,428 @@ pub fn get_cubes_dynamic<L: CollisionLevel + ?Sized>(level: &L, query: &AABB, ou
             }
         }
     }
+}
+
+// ============================ 阶梯与门（PORT-WORLD-019）============================
+
+/// 源 `StairTile::UPSIDEDOWN_BIT`（`StairTile.h:24`）。
+pub const STAIR_UPSIDEDOWN_BIT: i32 = 4;
+
+/// 源 `StairTile::DIR_*"`（`StairTile.h:27-30`）。
+pub const STAIR_DIR_EAST: i32 = 0;
+pub const STAIR_DIR_WEST: i32 = 1;
+pub const STAIR_DIR_SOUTH: i32 = 2;
+pub const STAIR_DIR_NORTH: i32 = 3;
+
+/// 源 `StairTile::isStairs`（`StairTile.h:67-69`）。
+pub fn is_stairs(id: u8) -> bool {
+    matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 156)
+}
+
+/// 源 `StairTile::setBaseShape`（`StairTile.h:57-65`）。
+fn stair_base_shape(data: i32, x: i32, y: i32, z: i32) -> AABB {
+    let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+    if (data & STAIR_UPSIDEDOWN_BIT) != 0 {
+        AABB::new(fx, fy + 0.5, fz, fx + 1.0, fy + 1.0, fz + 1.0)
+    } else {
+        AABB::new(fx, fy, fz, fx + 1.0, fy + 0.5, fz + 1.0)
+    }
+}
+
+/// 源 `StairTile::isLockAttached`（`StairTile.h:71-78`）。
+fn is_lock_attached<L: CollisionLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    data: i32,
+) -> bool {
+    let lock_tile = level.get_tile(x, y, z);
+    is_stairs(lock_tile) && level.get_data(x, y, z) == data
+}
+
+/// 源 `StairTile::setStepShape`（`StairTile.cpp:20-104`）。
+///
+/// 返回 `checkInnerPiece`：只有 true 时才尝试第三段（内角）。
+fn stair_step_shape<L: CollisionLevel + ?Sized>(level: &L, x: i32, y: i32, z: i32) -> (AABB, bool) {
+    let data = level.get_data(x, y, z);
+    let dir = data & 0x3;
+
+    let mut bottom = 0.5f32;
+    let mut top = 1.0f32;
+    if (data & STAIR_UPSIDEDOWN_BIT) != 0 {
+        bottom = 0.0;
+        top = 0.5;
+    }
+
+    let mut west = 0.0f32;
+    let mut east = 1.0f32;
+    let mut north = 0.0f32;
+    let mut south = 0.5f32;
+    let mut check_inner_piece = true;
+
+    if dir == STAIR_DIR_EAST {
+        west = 0.5;
+        south = 1.0;
+
+        let back_tile = level.get_tile(x + 1, y, z);
+        let back_data = level.get_data(x + 1, y, z);
+        if is_stairs(back_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (back_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            let back_dir = back_data & 0x3;
+            if back_dir == STAIR_DIR_NORTH && !is_lock_attached(level, x, y, z + 1, data) {
+                south = 0.5;
+                check_inner_piece = false;
+            } else if back_dir == STAIR_DIR_SOUTH && !is_lock_attached(level, x, y, z - 1, data) {
+                north = 0.5;
+                check_inner_piece = false;
+            }
+        }
+    } else if dir == STAIR_DIR_WEST {
+        east = 0.5;
+        south = 1.0;
+
+        let back_tile = level.get_tile(x - 1, y, z);
+        let back_data = level.get_data(x - 1, y, z);
+        if is_stairs(back_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (back_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            let back_dir = back_data & 0x3;
+            if back_dir == STAIR_DIR_NORTH && !is_lock_attached(level, x, y, z + 1, data) {
+                south = 0.5;
+                check_inner_piece = false;
+            } else if back_dir == STAIR_DIR_SOUTH && !is_lock_attached(level, x, y, z - 1, data) {
+                north = 0.5;
+                check_inner_piece = false;
+            }
+        }
+    } else if dir == STAIR_DIR_SOUTH {
+        north = 0.5;
+        south = 1.0;
+
+        let back_tile = level.get_tile(x, y, z + 1);
+        let back_data = level.get_data(x, y, z + 1);
+        if is_stairs(back_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (back_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            let back_dir = back_data & 0x3;
+            if back_dir == STAIR_DIR_WEST && !is_lock_attached(level, x + 1, y, z, data) {
+                east = 0.5;
+                check_inner_piece = false;
+            } else if back_dir == STAIR_DIR_EAST && !is_lock_attached(level, x - 1, y, z, data) {
+                west = 0.5;
+                check_inner_piece = false;
+            }
+        }
+    } else if dir == STAIR_DIR_NORTH {
+        // ⚠️ 源此处**不覆盖** west/east/north/south 的初值，
+        // 沿用函数开头的 (0, 1, 0, .5)（见 PORT-WORLD-019 RISK-1）。
+        let back_tile = level.get_tile(x, y, z - 1);
+        let back_data = level.get_data(x, y, z - 1);
+        if is_stairs(back_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (back_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            let back_dir = back_data & 0x3;
+            if back_dir == STAIR_DIR_WEST && !is_lock_attached(level, x + 1, y, z, data) {
+                east = 0.5;
+                check_inner_piece = false;
+            } else if back_dir == STAIR_DIR_EAST && !is_lock_attached(level, x - 1, y, z, data) {
+                west = 0.5;
+                check_inner_piece = false;
+            }
+        }
+    }
+
+    let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+    (
+        AABB::new(
+            fx + west,
+            fy + bottom,
+            fz + north,
+            fx + east,
+            fy + top,
+            fz + south,
+        ),
+        check_inner_piece,
+    )
+}
+
+/// 源 `StairTile::setInnerPieceShape`（`StairTile.cpp:110-196`）。
+///
+/// 初值 `(west, east, north, south) = (0, .5, .5, 1)`，看**前方**邻接楼梯。
+fn stair_inner_piece_shape<L: CollisionLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<AABB> {
+    let data = level.get_data(x, y, z);
+    let dir = data & 0x3;
+
+    let mut bottom = 0.5f32;
+    let mut top = 1.0f32;
+    if (data & STAIR_UPSIDEDOWN_BIT) != 0 {
+        bottom = 0.0;
+        top = 0.5;
+    }
+
+    let mut west = 0.0f32;
+    let mut east = 0.5f32;
+    let mut north = 0.5f32;
+    let mut south = 1.0f32;
+    let mut has_inner_piece = false;
+
+    if dir == STAIR_DIR_EAST {
+        // 源 StairTile.cpp:129-143：**不覆盖** west/east，直接用初值 (0, .5)
+        let front_tile = level.get_tile(x - 1, y, z);
+        let front_data = level.get_data(x - 1, y, z);
+        if is_stairs(front_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (front_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            let front_dir = front_data & 0x3;
+            if front_dir == STAIR_DIR_NORTH && !is_lock_attached(level, x + 1, y, z, data) {
+                north = 0.0;
+                south = 0.5;
+                has_inner_piece = true;
+            } else if front_dir == STAIR_DIR_SOUTH && !is_lock_attached(level, x - 1, y, z, data) {
+                north = 0.5;
+                south = 1.0;
+                has_inner_piece = true;
+            }
+        }
+    } else if dir == STAIR_DIR_WEST {
+        let front_tile = level.get_tile(x + 1, y, z);
+        let front_data = level.get_data(x + 1, y, z);
+        if is_stairs(front_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (front_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            west = 0.5;
+            east = 1.0;
+            let front_dir = front_data & 0x3;
+            if front_dir == STAIR_DIR_NORTH && !is_lock_attached(level, x, y, z - 1, data) {
+                north = 0.0;
+                south = 0.5;
+                has_inner_piece = true;
+            } else if front_dir == STAIR_DIR_SOUTH && !is_lock_attached(level, x, y, z + 1, data) {
+                north = 0.5;
+                south = 1.0;
+                has_inner_piece = true;
+            }
+        }
+    } else if dir == STAIR_DIR_SOUTH {
+        let front_tile = level.get_tile(x, y, z - 1);
+        let front_data = level.get_data(x, y, z - 1);
+        if is_stairs(front_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (front_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            north = 0.0;
+            south = 0.5;
+            let front_dir = front_data & 0x3;
+            if front_dir == STAIR_DIR_WEST && !is_lock_attached(level, x - 1, y, z, data) {
+                has_inner_piece = true;
+            } else if front_dir == STAIR_DIR_EAST && !is_lock_attached(level, x + 1, y, z, data) {
+                west = 0.5;
+                east = 1.0;
+                has_inner_piece = true;
+            }
+        }
+    } else if dir == STAIR_DIR_NORTH {
+        let front_tile = level.get_tile(x, y, z + 1);
+        let front_data = level.get_data(x, y, z + 1);
+        if is_stairs(front_tile)
+            && (data & STAIR_UPSIDEDOWN_BIT) == (front_data & STAIR_UPSIDEDOWN_BIT)
+        {
+            let front_dir = front_data & 0x3;
+            if front_dir == STAIR_DIR_WEST && !is_lock_attached(level, x - 1, y, z, data) {
+                has_inner_piece = true;
+            } else if front_dir == STAIR_DIR_EAST && !is_lock_attached(level, x + 1, y, z, data) {
+                west = 0.5;
+                east = 1.0;
+                has_inner_piece = true;
+            }
+        }
+    }
+
+    if has_inner_piece {
+        let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+        Some(AABB::new(
+            fx + west,
+            fy + bottom,
+            fz + north,
+            fx + east,
+            fy + top,
+            fz + south,
+        ))
+    } else {
+        None
+    }
+}
+
+/// 源 `StairTile::addAABBs`（`StairTile.h:104-117`）：最多 3 段。
+pub fn stair_aabbs<L: CollisionLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    query: &AABB,
+    out: &mut Vec<AABB>,
+) {
+    let data = level.get_data(x, y, z);
+
+    // 第 1 段：底座
+    let base = stair_base_shape(data, x, y, z);
+    if query.intersects(&base) {
+        out.push(base);
+    }
+
+    // 第 2 段：台阶
+    let (step, check_inner_piece) = stair_step_shape(level, x, y, z);
+    if query.intersects(&step) {
+        out.push(step);
+    }
+
+    // 第 3 段：内角（可选）
+    if check_inner_piece {
+        if let Some(inner) = stair_inner_piece_shape(level, x, y, z) {
+            if query.intersects(&inner) {
+                out.push(inner);
+            }
+        }
+    }
+}
+
+/// 源 `DoorTile` 的位掩码（`DoorTile.h:20-25`）。
+pub const DOOR_UPPER_BIT: i32 = 8;
+const DOOR_C_DIR_MASK: i32 = 3;
+const DOOR_C_OPEN_MASK: i32 = 4;
+const DOOR_C_LOWER_DATA_MASK: i32 = 7;
+const DOOR_C_RIGHT_HINGE_MASK: i32 = 16;
+
+/// 源 `DoorTile::getCompositeData`（`DoorTile.cpp:214-230`）。
+///
+/// **跨格读取**：门占 2 格。上格的 bit0 是铰链，下格的 bit0 是方向——
+/// 上下格 data 位语义不同（见 PORT-WORLD-019 RISK-2）。
+pub fn door_composite_data<L: CollisionLevel + ?Sized>(level: &L, x: i32, y: i32, z: i32) -> i32 {
+    let data = level.get_data(x, y, z);
+    let is_upper = (data & DOOR_UPPER_BIT) != 0;
+    let (lower_data, upper_data) = if is_upper {
+        (level.get_data(x, y - 1, z), data)
+    } else {
+        (data, level.get_data(x, y + 1, z))
+    };
+
+    let is_right_hinge = (upper_data & 1) != 0;
+    (lower_data & DOOR_C_LOWER_DATA_MASK)
+        | if is_upper { 8 } else { 0 }
+        | if is_right_hinge { 16 } else { 0 }
+}
+
+/// 源 `DoorTile::setShape`（`DoorTile.cpp:77-104`）。
+fn door_shape(composite_data: i32, x: i32, y: i32, z: i32) -> AABB {
+    let r = 3.0f32 / 16.0;
+    let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+    let dir = composite_data & DOOR_C_DIR_MASK;
+    let open = (composite_data & DOOR_C_OPEN_MASK) != 0;
+    let has_right_hinge = (composite_data & DOOR_C_RIGHT_HINGE_MASK) != 0;
+
+    // 默认：占据 2 格高（setShape(0, 0, 0, 1, 2, 1)）
+    let (mut x0, mut x1, mut y1, mut z0, mut z1) = (0.0f32, 1.0f32, 2.0f32, 0.0f32, 1.0f32);
+    if dir == 0 {
+        if open {
+            if !has_right_hinge {
+                x0 = 0.0;
+                x1 = 1.0;
+                y1 = 1.0;
+                z0 = 0.0;
+                z1 = r;
+            } else {
+                x0 = 0.0;
+                x1 = 1.0;
+                y1 = 1.0;
+                z0 = 1.0 - r;
+                z1 = 1.0;
+            }
+        } else {
+            x0 = 0.0;
+            x1 = r;
+            y1 = 1.0;
+            z0 = 0.0;
+            z1 = 1.0;
+        }
+    } else if dir == 1 {
+        if open {
+            if !has_right_hinge {
+                x0 = 1.0 - r;
+                x1 = 1.0;
+                y1 = 1.0;
+                z0 = 0.0;
+                z1 = 1.0;
+            } else {
+                x0 = 0.0;
+                x1 = r;
+                y1 = 1.0;
+                z0 = 0.0;
+                z1 = 1.0;
+            }
+        } else {
+            x0 = 0.0;
+            x1 = 1.0;
+            y1 = 1.0;
+            z0 = 0.0;
+            z1 = r;
+        }
+    } else if dir == 2 {
+        if open {
+            if !has_right_hinge {
+                x0 = 0.0;
+                x1 = 1.0;
+                y1 = 1.0;
+                z0 = 1.0 - r;
+                z1 = 1.0;
+            } else {
+                x0 = 0.0;
+                x1 = 1.0;
+                y1 = 1.0;
+                z0 = 0.0;
+                z1 = r;
+            }
+        } else {
+            x0 = 1.0 - r;
+            x1 = 1.0;
+            y1 = 1.0;
+            z0 = 0.0;
+            z1 = 1.0;
+        }
+    } else if dir == 3 {
+        if open {
+            if !has_right_hinge {
+                x0 = 0.0;
+                x1 = r;
+                y1 = 1.0;
+                z0 = 0.0;
+                z1 = 1.0;
+            } else {
+                x0 = 1.0 - r;
+                x1 = 1.0;
+                y1 = 1.0;
+                z0 = 0.0;
+                z1 = 1.0;
+            }
+        } else {
+            x0 = 0.0;
+            x1 = 1.0;
+            y1 = 1.0;
+            z0 = 1.0 - r;
+            z1 = 1.0;
+        }
+    }
+
+    AABB::new(fx + x0, fy, fz + z0, fx + x1, fy + y1, fz + z1)
+}
+
+/// 源 `DoorTile::getAABB`（`DoorTile.cpp:68-71`）：单段。
+pub fn door_aabb<L: CollisionLevel + ?Sized>(level: &L, x: i32, y: i32, z: i32) -> Option<AABB> {
+    let composite = door_composite_data(level, x, y, z);
+    Some(door_shape(composite, x, y, z))
 }

@@ -11,6 +11,7 @@
     {"fnv1a64": "0e9c9ff03a73b74c", "path": "aabb/collide.json"},
     {"fnv1a64": "7b877ccd6803d41b", "path": "collision/cases.json"},
     {"fnv1a64": "54bcf1a3426278c8", "path": "collision/dynamic.json"},
+    {"fnv1a64": "673e51b243bfbbfd", "path": "collision/stairs.json"},
     {"fnv1a64": "29782cf0752800f7", "path": "dungeon/cases.json"},
     {"fnv1a64": "b0baa4fd5eda31cf", "path": "aabb/vec3.json"},
     {"fnv1a64": "07a2ecae99abf043", "path": "mth/cases.json"},
@@ -27,7 +28,7 @@
     {"fnv1a64": "b74bc60cbe28d281", "path": "tree/cases.json"},
     {"fnv1a64": "e304bca1b3f26e3c", "path": "tree_dense/cases.json"}
   ],
-  "generator": "golden@PORT-WORLD-018",
+  "generator": "golden@PORT-WORLD-019",
   "inputs": [
     {"fnv1a64": "6b96f2dc0c255ada", "path": "cpp/handheld/src/SharedConstants.h"}
   ]

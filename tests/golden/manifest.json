@@ -13,6 +13,7 @@
     {"fnv1a64": "1b9fa5920f3fcc0d", "path": "random/cases.json"},
     {"fnv1a64": "90e692d7b103e54a", "path": "simple_features/cases.json"},
     {"fnv1a64": "3d4a615afe880fb9", "path": "surfaces/cases.json"},
+    {"fnv1a64": "774340b69a869a59", "path": "spring/cases.json"},
     {"fnv1a64": "a91f31cd1bb48108", "path": "synth/cases.json"},
     {"fnv1a64": "e62c116d0bd08fdb", "path": "tile/cases.json"},
     {"fnv1a64": "b74bc60cbe28d281", "path": "tree/cases.json"},

@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"afterRandom": 895547922, "blocks_fn": "6c870eae5abf7fba", "placed": 1, "ret": 1, "scene": "place", "seed": 1, "tile": 8},
+    {"afterRandom": 936291924, "blocks_fn": "162a53d393b8513c", "placed": 1, "ret": 1, "scene": "place", "seed": 2, "tile": 10},
+    {"afterRandom": 1182829493, "blocks_fn": "2dd3a8adcbcbc95d", "placed": 0, "ret": 1, "scene": "two_holes", "seed": 3, "tile": 8},
+    {"afterRandom": 2076680765, "blocks_fn": "d78651aecd5beb3d", "placed": 0, "ret": 0, "scene": "no_top", "seed": 4, "tile": 8},
+    {"afterRandom": 476726705, "blocks_fn": "6f9d3f3eafd50b34", "placed": 0, "ret": 0, "scene": "self_grass", "seed": 5, "tile": 8},
+    {"afterRandom": 1917402565, "blocks_fn": "d625e28881fd1f95", "placed": 0, "ret": 1, "scene": "all_rock", "seed": 6, "tile": 10},
+    {"afterRandom": 163870807, "blocks_fn": "6c870eae5abf7fba", "placed": 1, "ret": 1, "scene": "self_rock", "seed": 7, "tile": 8},
+    {"afterRandom": 1875675361, "blocks_fn": "31cfb7407587c0d5", "placed": 0, "ret": 0, "scene": "no_bottom", "seed": 8, "tile": 8},
+    {"afterRandom": 22278335, "blocks_fn": "ad04997f22667731", "placed": 0, "ret": 1, "scene": "grass_neighbor", "seed": 9, "tile": 8},
+    {"afterRandom": 1656398468, "blocks_fn": "66181cb0229681d4", "placed": 1, "ret": 1, "scene": "asym_hole", "seed": 10, "tile": 8}
+  ]
+}

@@ -56,10 +56,12 @@ pub mod clay;
 pub mod conifer;
 pub mod ore;
 pub mod plant;
+pub mod spring;
 pub mod tree;
 
 pub use clay::ClayFeature;
 pub use conifer::{PineFeature, SpruceFeature};
 pub use ore::OreFeature;
 pub use plant::{CactusFeature, FlowerFeature};
+pub use spring::SpringFeature;
 pub use tree::{BirchFeature, TreeFeature};

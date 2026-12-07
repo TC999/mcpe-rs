@@ -1,0 +1,14 @@
+{
+  "chunks": [
+    {"air": 16384, "blocks_fn": "b5c21455f466b3ed", "cx": 0, "cz": 0, "ice": 0, "rock": 15567, "water": 817},
+    {"air": 13765, "blocks_fn": "28ebe8ef990d6a4c", "cx": 1, "cz": 0, "ice": 0, "rock": 19003, "water": 0},
+    {"air": 14812, "blocks_fn": "bf0de62c32143477", "cx": 0, "cz": 1, "ice": 0, "rock": 17956, "water": 0},
+    {"air": 16384, "blocks_fn": "3a09fc3257739555", "cx": -1, "cz": -1, "ice": 0, "rock": 15004, "water": 1380},
+    {"air": 16384, "blocks_fn": "514ad92cdea74d05", "cx": 5, "cz": 7, "ice": 0, "rock": 15680, "water": 704},
+    {"air": 9181, "blocks_fn": "52ee1e66a94cea92", "cx": -13, "cz": 22, "ice": 0, "rock": 23587, "water": 0},
+    {"air": 16384, "blocks_fn": "4f66ff3c8327933d", "cx": 20, "cz": -20, "ice": 256, "rock": 15169, "water": 959},
+    {"air": 16384, "blocks_fn": "2606ec673207bb25", "cx": 15, "cz": -15, "ice": 256, "rock": 15616, "water": 512},
+    {"air": 15286, "blocks_fn": "3cdbf46962d74115", "cx": -10, "cz": 0, "ice": 17, "rock": 17465, "water": 0},
+    {"air": 16384, "blocks_fn": "d3237eb7d22ac9a5", "cx": 5, "cz": -20, "ice": 64, "rock": 16128, "water": 192}
+  ]
+}

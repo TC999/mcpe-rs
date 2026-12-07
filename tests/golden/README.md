@@ -15,6 +15,8 @@
 | `chunk/cases.json` | DataLayer 标量探针 + 整块序列化（81920 字节）的哈希与采样点 | L0 |
 | `synth/cases.json` | ImprovedNoise/PerlinNoise 的偏移、置换表哈希、噪声采样、区域采样 | L1 |
 | `biome/cases.json` | 64×64 生物群系查找表 + 决策树分支用例 | L1 |
+| `heights/cases.json` | 地形高度场（6 区块 × 68 浮点） | L1 |
+| `prepare_heights/cases.json` | 方块数组（10 区块 × 32768 字节的哈希 + 四类计数） | L1 |
 | `manifest.json` | 文件哈希 + 输入源文件哈希 + 生成器标识 | - |
 
 浮点一律用 IEEE-754 位模式（8 位 hex 字符串）表达：无精度歧义、跨平台稳定。

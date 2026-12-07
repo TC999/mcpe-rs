@@ -244,3 +244,112 @@ impl TerrainGenerator {
         buffer
     }
 }
+
+impl TerrainGenerator {
+    /// 源 `RandomLevelSource::prepareHeights`（`RandomLevelSource.cpp:65-136`）。
+    ///
+    /// 把 `get_heights` 产出的高度场 `buffer` 经三线性插值填成 32768 字节方块数组。
+    ///
+    /// `temperatures` 必须是 16×16=256 长度的**全区块**温度数组
+    /// （注意与 `get_heights` 内部的 `xp*16+zp` 采样索引不同，见任务卡 §3）。
+    ///
+    /// # Panics
+    /// `blocks` 长度不足 32768、`buffer` 长度不足 68、`temperatures` 长度不足 256 时 panic。
+    pub fn prepare_heights(&self, blocks: &mut [u8], buffer: &[f32], temperatures: &[f32]) {
+        let x_chunks = 16 / CHUNK_WIDTH; // 1
+        let water_height = LEVEL_HEIGHT - 64; // 64
+
+        let y_size = 128 / CHUNK_HEIGHT + 1; // 17
+        let z_size = x_chunks + 1; // 2
+
+        assert!(
+            blocks.len() >= 32768,
+            "blocks 长度必须 >= 32768，实际 {}",
+            blocks.len()
+        );
+        assert!(
+            buffer.len() >= (((x_chunks + 1) * z_size) * y_size) as usize,
+            "buffer 长度不足：{}",
+            buffer.len()
+        );
+        assert!(
+            temperatures.len() >= 256,
+            "temperatures 长度必须 >= 256，实际 {}",
+            temperatures.len()
+        );
+
+        for xc in 0..x_chunks {
+            for zc in 0..x_chunks {
+                for yc in 0..(128 / CHUNK_HEIGHT) {
+                    let y_step = 1.0f32 / CHUNK_HEIGHT as f32;
+
+                    let idx = |i: i32, j: i32, k: i32| -> usize {
+                        (((xc + i) * z_size + (zc + j)) * y_size + (yc + k)) as usize
+                    };
+
+                    let mut s0 = buffer[idx(0, 0, 0)];
+                    let mut s1 = buffer[idx(0, 1, 0)];
+                    let mut s2 = buffer[idx(1, 0, 0)];
+                    let mut s3 = buffer[idx(1, 1, 0)];
+
+                    let s0a = (buffer[idx(0, 0, 1)] - s0) * y_step;
+                    let s1a = (buffer[idx(0, 1, 1)] - s1) * y_step;
+                    let s2a = (buffer[idx(1, 0, 1)] - s2) * y_step;
+                    let s3a = (buffer[idx(1, 1, 1)] - s3) * y_step;
+
+                    for y in 0..CHUNK_HEIGHT {
+                        let x_step = 1.0f32 / CHUNK_WIDTH as f32;
+
+                        let mut m_s0 = s0;
+                        let mut m_s1 = s1;
+                        // 源：_s0a = (s2 - s0) * xStep —— 用 x 方向邻居 s2/s3，不是 s0a/s1a
+                        let m_s0a = (s2 - s0) * x_step;
+                        let m_s1a = (s3 - s1) * x_step;
+
+                        for x in 0..CHUNK_WIDTH {
+                            let mut offs = ((x + xc * CHUNK_WIDTH) << 11)
+                                | ((zc * CHUNK_WIDTH) << 7)
+                                | (yc * CHUNK_HEIGHT + y);
+                            let step = 1 << 7;
+                            let z_step = 1.0f32 / CHUNK_WIDTH as f32;
+
+                            let mut val = m_s0;
+                            let vala = (m_s1 - m_s0) * z_step;
+
+                            for z in 0..CHUNK_WIDTH {
+                                let temp = temperatures[((xc * CHUNK_WIDTH + x) * 16
+                                    + (zc * CHUNK_WIDTH + z))
+                                    as usize];
+
+                                let mut tile_id: u8 = 0;
+                                if yc * CHUNK_HEIGHT + y < water_height {
+                                    if temp < SNOW_CUTOFF
+                                        && yc * CHUNK_HEIGHT + y >= water_height - 1
+                                    {
+                                        tile_id = tile_id::ICE;
+                                    } else {
+                                        tile_id = tile_id::CALM_WATER;
+                                    }
+                                }
+                                if val > 0.0 {
+                                    tile_id = tile_id::ROCK;
+                                }
+
+                                blocks[offs as usize] = tile_id;
+                                offs += step;
+                                val += vala;
+                            }
+                            m_s0 += m_s0a;
+                            m_s1 += m_s1a;
+                        }
+
+                        s0 += s0a;
+                        s1 += s1a;
+                        s2 += s2a;
+                        s3 += s3a;
+                    }
+                }
+            }
+        }
+    }
+}

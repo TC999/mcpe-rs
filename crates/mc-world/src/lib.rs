@@ -5,4 +5,5 @@ pub mod biome;
 pub mod biome_source;
 pub mod chunk;
 pub mod data_layer;
+pub mod level_source;
 pub mod synth;

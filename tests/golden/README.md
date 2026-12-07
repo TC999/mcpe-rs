@@ -18,6 +18,8 @@
 | `heights/cases.json` | 地形高度场（6 区块 × 68 浮点） | L1 |
 | `prepare_heights/cases.json` | 方块数组（10 区块 × 32768 字节的哈希 + 四类计数） | L1 |
 | `surfaces/cases.json` | 地表材质后方块数组（10 区块的哈希 + 7 类方块计数） | L1 |
+| `ore/cases.json` | OreFeature 6 用例（世界哈希 + 放置数 + 随机消耗序列） | L1 |
+| `tile/cases.json` | 89 个方块的属性表（由 extract_tiles.py 生成） | L1 |
 | `manifest.json` | 文件哈希 + 输入源文件哈希 + 生成器标识 | - |
 
 浮点一律用 IEEE-754 位模式（8 位 hex 字符串）表达：无精度歧义、跨平台稳定。

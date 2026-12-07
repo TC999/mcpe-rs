@@ -10,6 +10,28 @@
 use crate::material::materials;
 use crate::material::Material;
 
+/// 常用方块 ID（源 `Tile::initTiles`，`Tile.cpp:161-268`）。
+pub mod tile_id {
+    /// `Tile::rock`（`Tile.cpp:161`）。
+    pub const ROCK: u8 = 1;
+    /// `Tile::grass`（`Tile.cpp:162`）。
+    pub const GRASS: u8 = 2;
+    /// `Tile::dirt`（`Tile.cpp:163`）。
+    pub const DIRT: u8 = 3;
+    /// `Tile::calmWater`（`Tile.cpp:169`）。
+    pub const CALM_WATER: u8 = 9;
+    /// `Tile::sand`（`Tile.cpp:172`）。
+    pub const SAND: u8 = 12;
+    /// `Tile::gravel`（`Tile.cpp:173`）。
+    pub const GRAVEL: u8 = 13;
+    /// `Tile::sandStone`（`Tile.cpp:183`）。
+    pub const SAND_STONE: u8 = 24;
+    /// `Tile::ice`（`Tile.cpp:227`）。
+    pub const ICE: u8 = 79;
+    /// `Tile::unbreakable`（`Tile.cpp:167`）。
+    pub const UNBREAKABLE: u8 = 7;
+}
+
 /// 方块属性（源的 `Tile` 实例数据字段）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TileDef {

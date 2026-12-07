@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"afterRandom": 2071564943, "count": 32, "placed": 106, "seed": 12345, "tile": 16, "world_fn": "4c1883485797411b", "x": 0, "y": 32, "z": 0},
+    {"afterRandom": 200517549, "count": 16, "placed": 22, "seed": 777, "tile": 15, "world_fn": "9b1643e6bf76a229", "x": 0, "y": 32, "z": 0},
+    {"afterRandom": 301478651, "count": 32, "placed": 101, "seed": 1, "tile": 16, "world_fn": "b757213f04c60b5a", "x": 0, "y": 0, "z": 0},
+    {"afterRandom": 917793594, "count": 8, "placed": 5, "seed": 999, "tile": 14, "world_fn": "8558e837515f170e", "x": 16, "y": 64, "z": 16},
+    {"afterRandom": 124733605, "count": 8, "placed": 2, "seed": 42, "tile": 56, "world_fn": "281b1e1ed14fa0a3", "x": -20, "y": 20, "z": -20},
+    {"afterRandom": 1214869744, "count": 7, "placed": 3, "seed": 20260101, "tile": 73, "world_fn": "7223146de716c1ed", "x": 5, "y": 60, "z": 5}
+  ]
+}

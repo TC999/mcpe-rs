@@ -67,6 +67,7 @@ pub trait BlockWorld {
 
 pub mod clay;
 pub mod conifer;
+pub mod dungeon;
 pub mod lake;
 pub mod large_cave;
 pub mod ore;
@@ -76,6 +77,7 @@ pub mod tree;
 
 pub use clay::ClayFeature;
 pub use conifer::{PineFeature, SpruceFeature};
+pub use dungeon::DungeonFeature;
 pub use lake::LakeFeature;
 pub use large_cave::{BlockArray, LargeCaveFeature};
 pub use ore::OreFeature;

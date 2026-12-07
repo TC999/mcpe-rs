@@ -50,10 +50,24 @@ pub trait BlockWorld {
 
     /// 源 `Level::canSeeSky`。
     fn can_see_sky(&self, x: i32, y: i32, z: i32) -> bool;
+
+    /// 源 `Level::getBrightness(LightLayer::Sky, x, y, z)`（`Level.cpp:812`）。
+    ///
+    /// 依赖光照系统（尚未移植）。默认实现按「能看见天空即 15，否则 0」近似，
+    /// 这与源在**无遮挡空气柱**场景下精确相等（见 PORT-WORLD-013 §6 D-1）。
+    /// 需要精确光照的实现者必须覆写。
+    fn get_sky_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
+        if self.can_see_sky(x, y, z) {
+            15
+        } else {
+            0
+        }
+    }
 }
 
 pub mod clay;
 pub mod conifer;
+pub mod lake;
 pub mod ore;
 pub mod plant;
 pub mod spring;
@@ -61,6 +75,7 @@ pub mod tree;
 
 pub use clay::ClayFeature;
 pub use conifer::{PineFeature, SpruceFeature};
+pub use lake::LakeFeature;
 pub use ore::OreFeature;
 pub use plant::{CactusFeature, FlowerFeature};
 pub use spring::SpringFeature;

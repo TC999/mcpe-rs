@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {"afterRandom": 1962718498, "blocks_fn": "6575f7905acacdbc", "grass": 0, "grass_placed": 0, "placed": 79, "ret": 1, "rock": 1204081, "rock_placed": 0, "scene": "rock_solid", "seed": 1, "tile": 8, "x": 0, "y": 40, "z": 0},
+    {"afterRandom": 1070651955, "blocks_fn": "1b639f16d15d1065", "grass": 0, "grass_placed": 0, "placed": 54, "ret": 1, "rock": 1204196, "rock_placed": 0, "scene": "rock_solid", "seed": 2, "tile": 8, "x": 3, "y": 50, "z": -5},
+    {"afterRandom": 864062900, "blocks_fn": "4eb487f4955498e6", "grass": 0, "grass_placed": 0, "placed": 60, "ret": 1, "rock": 1204117, "rock_placed": 0, "scene": "rock_solid", "seed": 3, "tile": 8, "x": -20, "y": 70, "z": 20},
+    {"afterRandom": 1382795351, "blocks_fn": "b0abf4544167a9c4", "grass": 9310, "grass_placed": 0, "placed": 107, "ret": 1, "rock": 564433, "rock_placed": 0, "scene": "surface", "seed": 4, "tile": 8, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 31311923, "blocks_fn": "c3e118b1488e6922", "grass": 9, "grass_placed": 9, "placed": 98, "ret": 1, "rock": 592753, "rock_placed": 0, "scene": "dirt_top", "seed": 5, "tile": 8, "x": 0, "y": 68, "z": 0},
+    {"afterRandom": 1721682530, "blocks_fn": "58e6bdc3ae28a24e", "grass": 9, "grass_placed": 9, "placed": 115, "ret": 1, "rock": 592743, "rock_placed": 0, "scene": "dirt_top", "seed": 6, "tile": 8, "x": 8, "y": 68, "z": -8},
+    {"afterRandom": 1526841742, "blocks_fn": "0d9febe397e0ef73", "grass": 26, "grass_placed": 26, "placed": 54, "ret": 1, "rock": 592764, "rock_placed": 0, "scene": "dirt_top", "seed": 16, "tile": 8, "x": -24, "y": 68, "z": 24},
+    {"afterRandom": 1126723035, "blocks_fn": "b15e17e7466987f7", "grass": 0, "grass_placed": 0, "placed": 86, "ret": 1, "rock": 1166695, "rock_placed": 0, "scene": "dirt_buried", "seed": 17, "tile": 8, "x": 0, "y": 40, "z": 0},
+    {"afterRandom": 842636105, "blocks_fn": "6536721fdb8d09c9", "grass": 0, "grass_placed": 0, "placed": 124, "ret": 1, "rock": 1166663, "rock_placed": 0, "scene": "dirt_buried", "seed": 18, "tile": 8, "x": 5, "y": 40, "z": 5},
+    {"afterRandom": 1828141201, "blocks_fn": "7ec9b6f117349b4c", "grass": 0, "grass_placed": 0, "placed": 1296, "ret": 0, "rock": 385445, "rock_placed": 0, "scene": "liquid_block", "seed": 7, "tile": 8, "x": 0, "y": 40, "z": 0},
+    {"afterRandom": 1452815876, "blocks_fn": "7b0ab6b341e4cb4c", "grass": 0, "grass_placed": 0, "placed": 0, "ret": 0, "rock": 384473, "rock_placed": 0, "scene": "air_block", "seed": 8, "tile": 8, "x": 0, "y": 40, "z": 0},
+    {"afterRandom": 1187678044, "blocks_fn": "5168ef8e25ee59ba", "grass": 0, "grass_placed": 0, "placed": 1321, "ret": 1, "rock": 384365, "rock_placed": 0, "scene": "same_tile", "seed": 9, "tile": 8, "x": 0, "y": 40, "z": 0},
+    {"afterRandom": 946554578, "blocks_fn": "a7ae4caa95901e5b", "grass": 0, "grass_placed": 0, "placed": 90, "ret": 1, "rock": 1204070, "rock_placed": 192, "scene": "lava_solid", "seed": 10, "tile": 10, "x": 0, "y": 40, "z": 0},
+    {"afterRandom": 929722972, "blocks_fn": "6955809d5a0e2d0d", "grass": 0, "grass_placed": 0, "placed": 128, "ret": 1, "rock": 1203998, "rock_placed": 244, "scene": "lava_solid", "seed": 11, "tile": 10, "x": 7, "y": 30, "z": 7},
+    {"afterRandom": 1290550727, "blocks_fn": "414c6e4f28d2a5eb", "grass": 0, "grass_placed": 0, "placed": 101, "ret": 1, "rock": 1204002, "rock_placed": 232, "scene": "lava_solid", "seed": 12, "tile": 10, "x": -12, "y": 45, "z": 12},
+    {"afterRandom": 1628728111, "blocks_fn": "6551ab081141fb6c", "grass": 9307, "grass_placed": 0, "placed": 81, "ret": 1, "rock": 564475, "rock_placed": 114, "scene": "lava_surface", "seed": 13, "tile": 10, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 371523453, "blocks_fn": "0718c97b4cac8edf", "grass": 9320, "grass_placed": 0, "placed": 124, "ret": 1, "rock": 564416, "rock_placed": 0, "scene": "water_surface", "seed": 14, "tile": 8, "x": 0, "y": 64, "z": 0},
+    {"afterRandom": 756003140, "blocks_fn": "5de016442619056d", "grass": 0, "grass_placed": 0, "placed": 82, "ret": 1, "rock": 1204140, "rock_placed": 162, "scene": "lava_solid", "seed": 15, "tile": 10, "x": 40, "y": 20, "z": -40}
+  ]
+}

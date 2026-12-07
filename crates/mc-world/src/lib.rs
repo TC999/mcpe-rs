@@ -3,3 +3,4 @@
 
 pub mod chunk;
 pub mod data_layer;
+pub mod synth;

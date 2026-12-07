@@ -13,6 +13,7 @@
 | `random/cases.json` | MT19937 `genrand_int32` 1000 项 + API 序列 200 组 | L1 |
 | `nbt/cases.json` | NBT 10 用例的 C++ 编码字节流（hex）+ 结构描述 | L0 |
 | `chunk/cases.json` | DataLayer 标量探针 + 整块序列化（81920 字节）的哈希与采样点 | L0 |
+| `synth/cases.json` | ImprovedNoise/PerlinNoise 的偏移、置换表哈希、噪声采样、区域采样 | L1 |
 | `manifest.json` | 文件哈希 + 输入源文件哈希 + 生成器标识 | - |
 
 浮点一律用 IEEE-754 位模式（8 位 hex 字符串）表达：无精度歧义、跨平台稳定。

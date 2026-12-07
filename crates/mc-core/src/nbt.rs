@@ -350,6 +350,108 @@ pub fn decode(input: &[u8]) -> Result<(String, Tag), NbtError> {
     Ok((name, tag))
 }
 
+// ---------- Compound getter（决策 A：返回 Option，不复刻 errorState） ----------
+
+impl Tag {
+    /// 取 Compound 中的子标签。非 Compound 或键不存在返回 `None`。
+    pub fn get(&self, key: &str) -> Option<&Tag> {
+        match self {
+            Tag::Compound(map) => map.get(key),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getByte`；类型不符返回 `None`（不复刻 `errorState`）。
+    pub fn get_byte(&self, key: &str) -> Option<i8> {
+        match self.get(key) {
+            Some(Tag::Byte(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getShort`。
+    pub fn get_short(&self, key: &str) -> Option<i16> {
+        match self.get(key) {
+            Some(Tag::Short(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getInt`。
+    pub fn get_int(&self, key: &str) -> Option<i32> {
+        match self.get(key) {
+            Some(Tag::Int(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getLong`。
+    pub fn get_long(&self, key: &str) -> Option<i64> {
+        match self.get(key) {
+            Some(Tag::Long(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getFloat`。
+    pub fn get_float(&self, key: &str) -> Option<f32> {
+        match self.get(key) {
+            Some(Tag::Float(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getDouble`。
+    pub fn get_double(&self, key: &str) -> Option<f64> {
+        match self.get(key) {
+            Some(Tag::Double(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getString`。
+    pub fn get_string(&self, key: &str) -> Option<&str> {
+        match self.get(key) {
+            Some(Tag::String(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getByteArray`。
+    pub fn get_byte_array(&self, key: &str) -> Option<&[u8]> {
+        match self.get(key) {
+            Some(Tag::ByteArray(v)) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getCompound`。
+    pub fn get_compound(&self, key: &str) -> Option<&BTreeMap<String, Tag>> {
+        match self.get(key) {
+            Some(Tag::Compound(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::getList`。
+    pub fn get_list(&self, key: &str) -> Option<&[Tag]> {
+        match self.get(key) {
+            Some(Tag::List { items, .. }) => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// 源 `CompoundTag::contains`。
+    pub fn contains(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// 源 `CompoundTag::contains(name, type)`：同时校验类型。
+    pub fn contains_typed(&self, key: &str, ty: TagType) -> bool {
+        self.get(key).map(|t| t.tag_type() == ty).unwrap_or(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,5 +612,46 @@ mod tests {
         assert_eq!(decoded, tag);
         let reencoded = encode(&name, &decoded);
         assert_eq!(reencoded, bytes, "round-trip 必须逐字节相等");
+    }
+
+    #[test]
+    fn getters_return_none_on_type_mismatch() {
+        // 决策 A：不复刻 errorState，类型不符返回 None
+        let tag = compound(vec![
+            ("i", Tag::Int(42)),
+            ("s", Tag::String("hi".to_string())),
+            (
+                "list",
+                Tag::List {
+                    element_type: TagType::Byte,
+                    items: vec![Tag::Byte(1)],
+                },
+            ),
+        ]);
+
+        assert_eq!(tag.get_int("i"), Some(42));
+        assert_eq!(tag.get_string("s"), Some("hi"));
+        assert_eq!(tag.get_byte("i"), None, "类型不符必须返回 None");
+        assert_eq!(tag.get_int("s"), None);
+        assert_eq!(tag.get_int("missing"), None, "键不存在返回 None");
+        assert_eq!(tag.get_list("list").map(|l| l.len()), Some(1));
+        assert_eq!(tag.get_compound("i"), None);
+    }
+
+    #[test]
+    fn contains_and_typed_contains() {
+        let tag = compound(vec![("i", Tag::Int(1))]);
+        assert!(tag.contains("i"));
+        assert!(!tag.contains("nope"));
+        assert!(tag.contains_typed("i", TagType::Int));
+        assert!(!tag.contains_typed("i", TagType::String));
+    }
+
+    #[test]
+    fn getters_on_non_compound_return_none() {
+        let tag = Tag::Int(5);
+        assert_eq!(tag.get("x"), None);
+        assert_eq!(tag.get_int("x"), None);
+        assert!(!tag.contains("x"));
     }
 }

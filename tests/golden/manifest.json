@@ -1,12 +1,13 @@
 {
   "files": [
+    {"fnv1a64": "0ae1ba1cb6428581", "path": "chunk/cases.json"},
     {"fnv1a64": "cb18b6b8cc7da0c4", "path": "consts/shared_constants.json"},
     {"fnv1a64": "07a2ecae99abf043", "path": "mth/cases.json"},
     {"fnv1a64": "8c11742ce1d37401", "path": "mth/sin_table.json"},
     {"fnv1a64": "00709a7d77f48133", "path": "nbt/cases.json"},
     {"fnv1a64": "1b9fa5920f3fcc0d", "path": "random/cases.json"}
   ],
-  "generator": "golden@PORT-CORE-003",
+  "generator": "golden@PORT-WORLD-001",
   "inputs": [
     {"fnv1a64": "6b96f2dc0c255ada", "path": "cpp/handheld/src/SharedConstants.h"}
   ]

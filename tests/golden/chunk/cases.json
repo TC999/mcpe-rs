@@ -1,0 +1,18 @@
+{
+  "chunk": {
+    "fnv1a64": "9065f3d71ee9a562",
+    "len": 81920,
+    "samples": [{"at":0,"v":0},{"at":1,"v":1},{"at":15,"v":15},{"at":16,"v":16},{"at":32767,"v":137},{"at":32768,"v":0},{"at":49152,"v":0},{"at":65536,"v":0},{"at":81919,"v":225}]
+  },
+  "data_layer": {
+    "ctor_length": 16384,
+    "ctor_slotMax": 16384,
+    "idx_flat": 2434,
+    "idx_get": 7,
+    "pack_byte": 165,
+    "pack_get0": 5,
+    "pack_get1": 10,
+    "setall15_byte": 0,
+    "truncate_byte": 15
+  }
+}

@@ -165,6 +165,8 @@ pub enum Tag {
 | `NbtIo::read` 类型不符 | 丢弃已读标签（**内存泄漏**）并返回 NULL | 返回 `Err(BadRootType)`，无泄漏 | 原版 bug；无调用方依赖泄漏行为 |
 | `readString` 的 `new char[]` | 每次分配堆缓冲 | 直接切片 | 等价，无行为差异 |
 | 字符串含 NUL | `std::string(buffer)` 截断 | **同样截断** | **这是原版行为，必须复刻**（S-5），不是 bug 修复 |
+| `Tag::errorState` | 类型不符时 `errorState \|= TAGERR_BAD_TYPE` 并返回默认值 | 不复刻；getter 返回 `Option<T>` | 用户决策 A（2026-12-07）。该机制全仓库无调用方检查，属死代码；复刻只会污染 API |
+| getter 命名 | `getInt` / `getString` / `getCompound` … | `get_int` / `get_string` / `get_compound` … | 03 §2 snake_case |
 
 ## 7. 证据
 
@@ -217,5 +219,8 @@ ADR-004 已重写为「使用 `BTreeMap`」，并记录了这个教训：
 - **RISK-1**：小端与标准 NBT 不同，若将来要兼容 Java 版存档需显式转换层。已记入 ADR。
 - **RISK-2**：`readString` 的 `SHRT_MAX` 截断（32767）意味着超长字符串会被静默截断。
   源如此，复刻；但需测试覆盖。
-- **OPEN-Q-1**：`Tag::errorState` 机制（类型不符时置位而非报错）是否保留？
-  建议：Rust 侧 getter 返回 `Option`，更安全；但若上层依赖 `errorState` 则需保留。等 world 层开工时定。
+- ~~**OPEN-Q-1**：`Tag::errorState` 机制是否保留？~~
+  **已决（2026-12-07，用户选择 A）**：不复刻 `errorState`，getter 返回 `Option<T>`，
+  类型不符返回 `None`。理由：`errorState` 在全仓库无任何调用方检查（已 grep 确认），
+  属「写了但没用」的死机制；复刻它只会让 Rust API 变别扭而无任何行为收益。
+  差异登记于 §6。

@@ -7,6 +7,7 @@
 
 use mc_core::random::Random;
 
+use crate::biome::BiomeKind;
 use crate::synth::PerlinNoise;
 
 /// 源 `CHUNK_WIDTH`（`LevelConstants.h:7`）。
@@ -35,6 +36,12 @@ pub mod tile_id {
     pub const SAND: u8 = 12;
     /// `Tile::ice`（`Tile.cpp:227`）。
     pub const ICE: u8 = 79;
+    /// `Tile::unbreakable`（`Tile.cpp:167`，bedrock）。
+    pub const UNBREAKABLE: u8 = 7;
+    /// `Tile::gravel`（`Tile.cpp:173`）。
+    pub const GRAVEL: u8 = 13;
+    /// `Tile::sandStone`（`Tile.cpp:183`）。
+    pub const SAND_STONE: u8 = 24;
 }
 
 /// 地形生成器：持有 8 个 PerlinNoise（源 `RandomLevelSource.h:71-78`）。
@@ -46,8 +53,8 @@ pub struct TerrainGenerator {
     lperlin_noise1: PerlinNoise,
     lperlin_noise2: PerlinNoise,
     perlin_noise1: PerlinNoise,
-    perlin_noise2: PerlinNoise,
-    perlin_noise3: PerlinNoise,
+    pub(crate) perlin_noise2: PerlinNoise,
+    pub(crate) perlin_noise3: PerlinNoise,
     scale_noise: PerlinNoise,
     depth_noise: PerlinNoise,
     forest_noise: PerlinNoise,
@@ -81,6 +88,14 @@ impl TerrainGenerator {
             depth_noise,
             forest_noise,
         }
+    }
+
+    /// 源 `getChunk` 里的 `random.setSeed((long)(xOffs*341872712l + zOffs*132899541l))`
+    /// （`RandomLevelSource.cpp:496`）。
+    ///
+    /// `buildSurfaces` 及后续特征装饰都依赖这个状态，必须在生成每个区块前重设。
+    pub fn set_random_seed(&mut self, seed: i64) {
+        self.random.set_seed(seed);
     }
 
     /// 各噪声的 `hashCode`（用于对拍时快速定位是哪个噪声错了）。
@@ -347,6 +362,161 @@ impl TerrainGenerator {
                         s1 += s1a;
                         s2 += s2a;
                         s3 += s3a;
+                    }
+                }
+            }
+        }
+    }
+}
+/// 源 `RandomLevelSource::buildSurfaces`（`RandomLevelSource.cpp:138-215`）。
+impl TerrainGenerator {
+    /// 把裸 rock/water 区块按生物群系与噪声替换表层材质。
+    ///
+    /// `biomes` 长度必须是 256（16×16），按 `x + z*16` 索引。
+    ///
+    /// # 注意
+    /// - 源中 `float temp = 1;` 是**硬编码**（`@todo` 未完成），故 ice 分支永不触发。本实现照抄。
+    /// - `offs = (z*16 + x)*128 + y` 与 `prepareHeights` 的 `(x<<11 | z<<7 | y)`
+    ///   **x/z 角色互换**，这是源的真实行为（见任务卡 RISK-1）。
+    ///
+    /// # Panics
+    /// `blocks` 长度不足 32768，或 `biomes` 长度不足 256 时 panic。
+    pub fn build_surfaces(
+        &mut self,
+        x_offs: i32,
+        z_offs: i32,
+        blocks: &mut [u8],
+        biomes: &[BiomeKind],
+    ) {
+        assert!(
+            blocks.len() >= 32768,
+            "blocks 长度必须 >= 32768，实际 {}",
+            blocks.len()
+        );
+        assert!(
+            biomes.len() >= 256,
+            "biomes 长度必须 >= 256，实际 {}",
+            biomes.len()
+        );
+
+        let water_height = LEVEL_HEIGHT - 64; // 64
+        let s = 1.0f32 / 32.0;
+
+        let mut sand_buffer = vec![0.0f32; 256];
+        let mut gravel_buffer = vec![0.0f32; 256];
+        let mut depth_buffer = vec![0.0f32; 256];
+
+        // 源：perlinNoise2.getRegion(sandBuffer, xo*16, zo*16, 0, 16, 16, 1, s, s, 1)
+        self.perlin_noise2.get_region(
+            &mut sand_buffer,
+            (x_offs * 16) as f32,
+            (z_offs * 16) as f32,
+            0.0,
+            16,
+            16,
+            1,
+            s,
+            s,
+            1.0,
+        );
+        // 源：perlinNoise2.getRegion(gravelBuffer, xo*16, 109.01340f, zo*16, 16, 1, 16, s, 1, s)
+        // 该字面量在 f32 下精度有限（源如此），保留原写法以维持等价。
+        #[allow(clippy::excessive_precision)]
+        let gravel_y: f32 = 109.01340;
+        self.perlin_noise2.get_region(
+            &mut gravel_buffer,
+            (x_offs * 16) as f32,
+            gravel_y,
+            (z_offs * 16) as f32,
+            16,
+            1,
+            16,
+            s,
+            1.0,
+            s,
+        );
+        // 源：perlinNoise3.getRegion(depthBuffer, xo*16, zo*16, 0, 16, 16, 1, s*2, s*2, s*2)
+        self.perlin_noise3.get_region(
+            &mut depth_buffer,
+            (x_offs * 16) as f32,
+            (z_offs * 16) as f32,
+            0.0,
+            16,
+            16,
+            1,
+            s * 2.0,
+            s * 2.0,
+            s * 2.0,
+        );
+
+        for x in 0..16 {
+            for z in 0..16 {
+                // 源：float temp = 1; // @todo: read temp from BiomeSource
+                let temp = 1.0f32;
+                let b = crate::biome::biome(biomes[(x + z * 16) as usize]);
+
+                let sand =
+                    sand_buffer[(x + z * 16) as usize] + self.random.next_float() * 0.2 > 0.0;
+                let gravel =
+                    gravel_buffer[(x + z * 16) as usize] + self.random.next_float() * 0.2 > 3.0;
+                let run_depth = (depth_buffer[(x + z * 16) as usize] / 3.0
+                    + 3.0
+                    + self.random.next_float() * 0.25) as i32;
+
+                let mut run: i32 = -1;
+                let mut top: u8 = b.top_material;
+                let mut material: u8 = b.material;
+
+                for y in (0..=127).rev() {
+                    // 源：(z*16 + x)*128 + y —— 注意与 prepareHeights 的 x/z 顺序不同
+                    let offs = ((z * 16 + x) * 128 + y) as usize;
+
+                    if y <= self.random.next_int_bounded(5) {
+                        blocks[offs] = tile_id::UNBREAKABLE;
+                    } else {
+                        let old = blocks[offs];
+
+                        if old == 0 {
+                            run = -1;
+                        } else if old == tile_id::ROCK {
+                            if run == -1 {
+                                if run_depth <= 0 {
+                                    top = 0;
+                                    material = tile_id::ROCK;
+                                } else if y >= water_height - 4 && y <= water_height + 1 {
+                                    top = b.top_material;
+                                    material = b.material;
+
+                                    if gravel {
+                                        top = 0;
+                                        material = tile_id::GRAVEL;
+                                    }
+                                    if sand {
+                                        top = tile_id::SAND;
+                                        material = tile_id::SAND;
+                                    }
+                                }
+
+                                if y < water_height && top == 0 {
+                                    if temp < 0.15 {
+                                        top = tile_id::ICE;
+                                    } else {
+                                        top = tile_id::CALM_WATER;
+                                    }
+                                }
+
+                                run = run_depth;
+                                blocks[offs] = if y >= water_height - 1 { top } else { material };
+                            } else if run > 0 {
+                                run -= 1;
+                                blocks[offs] = material;
+
+                                if run == 0 && material == tile_id::SAND {
+                                    run = self.random.next_int_bounded(4);
+                                    material = tile_id::SAND_STONE;
+                                }
+                            }
+                        }
                     }
                 }
             }

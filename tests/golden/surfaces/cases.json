@@ -1,0 +1,14 @@
+{
+  "chunks": [
+    {"air": 16384, "bedrock": 792, "blocks_fn": "31cf3f303bd1cf51", "cx": 0, "cz": 0, "grass": 0, "gravel": 0, "rock": 14263, "sand": 0, "sandstone": 0, "water": 817},
+    {"air": 13765, "bedrock": 770, "blocks_fn": "80e576a5849ea73e", "cx": 1, "cz": 0, "grass": 256, "gravel": 0, "rock": 17711, "sand": 0, "sandstone": 0, "water": 0},
+    {"air": 16384, "bedrock": 789, "blocks_fn": "c4b205597921e6ef", "cx": -1, "cz": -1, "grass": 0, "gravel": 0, "rock": 14035, "sand": 0, "sandstone": 0, "water": 1380},
+    {"air": 16384, "bedrock": 772, "blocks_fn": "9a610a7cce7d0d1a", "cx": 5, "cz": 7, "grass": 0, "gravel": 0, "rock": 13408, "sand": 1062, "sandstone": 365, "water": 704},
+    {"air": 16384, "bedrock": 762, "blocks_fn": "32cc5a3313456ce5", "cx": 20, "cz": -20, "grass": 0, "gravel": 0, "rock": 13341, "sand": 0, "sandstone": 0, "water": 959},
+    {"air": 16384, "bedrock": 779, "blocks_fn": "8765c64ba48c0fd6", "cx": 15, "cz": -15, "grass": 0, "gravel": 0, "rock": 13660, "sand": 762, "sandstone": 415, "water": 512},
+    {"air": 14725, "bedrock": 751, "blocks_fn": "badd164317612c66", "cx": 18, "cz": -10, "grass": 72, "gravel": 0, "rock": 17148, "sand": 0, "sandstone": 0, "water": 0},
+    {"air": 14976, "bedrock": 772, "blocks_fn": "747895e0252db579", "cx": 18, "cz": -9, "grass": 26, "gravel": 0, "rock": 16968, "sand": 0, "sandstone": 0, "water": 0},
+    {"air": 14794, "bedrock": 772, "blocks_fn": "f6d630cb60c7a758", "cx": 8, "cz": -8, "grass": 95, "gravel": 0, "rock": 17012, "sand": 0, "sandstone": 0, "water": 0},
+    {"air": 15286, "bedrock": 786, "blocks_fn": "5c79f91f25d6c030", "cx": -10, "cz": 0, "grass": 239, "gravel": 0, "rock": 15862, "sand": 0, "sandstone": 0, "water": 0}
+  ]
+}

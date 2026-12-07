@@ -9,9 +9,10 @@
     {"fnv1a64": "00709a7d77f48133", "path": "nbt/cases.json"},
     {"fnv1a64": "732bd131b950b96d", "path": "prepare_heights/cases.json"},
     {"fnv1a64": "1b9fa5920f3fcc0d", "path": "random/cases.json"},
+    {"fnv1a64": "3d4a615afe880fb9", "path": "surfaces/cases.json"},
     {"fnv1a64": "a91f31cd1bb48108", "path": "synth/cases.json"}
   ],
-  "generator": "golden@PORT-WORLD-005",
+  "generator": "golden@PORT-WORLD-006",
   "inputs": [
     {"fnv1a64": "6b96f2dc0c255ada", "path": "cpp/handheld/src/SharedConstants.h"}
   ]

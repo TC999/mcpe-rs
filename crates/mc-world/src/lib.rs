@@ -4,6 +4,7 @@
 pub mod biome;
 pub mod biome_source;
 pub mod chunk;
+pub mod collision;
 pub mod data_layer;
 pub mod feature;
 pub mod level_source;

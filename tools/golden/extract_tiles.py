@@ -11,6 +11,79 @@ SRC = Path('cpp/handheld/src/world/level/tile/Tile.cpp')
 OUT_RS = Path('crates/mc-world/src/tile_table.rs')
 OUT_JSON = Path('tests/golden/tile/cases.json')
 
+# 子类构造器内定的默认材质（从各 *Tile.h/.cpp 的 super(...) / Tile(...) 提取）。
+# 源中 initTiles 只对部分方块显式写 Material::xxx；其余由子类构造器决定。
+# 忽略此表会把 leaves/wood/plant 等一律错标为 stone（PORT-WORLD-007 遗留缺陷）。
+CLASS_MATERIAL = {
+    'BedTile': 'cloth',
+    'BookshelfTile': 'wood',
+    'Bush': 'plant',
+    'CactusTile': 'cactus',
+    'CarriedTile': 'dirt',
+    'ChestTile': 'wood',
+    'ClayTile': 'clay',
+    'ClothTile': 'cloth',
+    'DirtTile': 'dirt',
+    'FarmTile': 'dirt',
+    'FenceGateTile': 'wood',
+    'FenceTile': 'wood',
+    'FireTile': 'fire',
+    'FurnaceTile': 'stone',
+    'GrassTile': 'dirt',
+    'HeavyTile': 'sand',
+    'IceTile': 'ice',
+    'LadderTile': 'decoration',
+    'LeafTile': 'leaves',
+    'LiquidTile': 'lava',
+    'MelonTile': 'vegetable',
+    'MetalTile': 'metal',
+    'OreTile': 'stone',
+    'QuartzBlockTile': 'stone',
+    'RedStoneOreTile': 'stone',
+    'ReedTile': 'plant',
+    'SandStoneTile': 'stone',
+    'SandTile': 'sand',
+    'SignTile': 'wood',
+    'SnowTile': 'snow',
+    'StoneSlabTile': 'stone',
+    'StoneTile': 'stone',
+    'StonecutterTile': 'stone',
+    'TallGrass': 'replaceable_plant',
+    'Tile': 'stone',
+    'TntTile': 'explosive',
+    'TopSnowTile': 'topSnow',
+    'TorchTile': 'decoration',
+    'TreeTile': 'wood',
+    'WebTile': 'web',
+    'WorkbenchTile': 'wood',
+    # ---- 继承链补充（父类决定材质） ----
+    'Sapling': 'plant',
+    'Mushroom': 'plant',
+    'GravelTile': 'sand',
+    'ObsidianTile': 'stone',
+    'InvisibleTile': 'stone',
+    'MultiTextureTile': 'stone',
+    'HalfTransparentTile': 'stone',
+    'GlassTile': 'glass',
+    'LightGemTile': 'glass',
+    'ThinFenceTile': 'glass',
+    'StairTile': 'stone',
+    'CropTile': 'plant',
+    'StemTile': 'plant',
+    'NetherReactor': 'metal',
+    'HellSandTile': 'sand',
+    'LiquidTileDynamic': 'water',
+    'LiquidTileStatic': 'water',
+    'DoorTile': 'wood',
+    'TrapDoorTile': 'wood',
+}
+
+# StairTile 的材质取自 base tile（StairTile.h:35 super(id, base->tex, base->material)）
+STAIR_BASE_MATERIAL = {
+    53: 'wood', 67: 'stone', 108: 'stone', 109: 'stone',
+    114: 'stone', 128: 'stone', 156: 'stone',
+}
+
 # 材质名 → Rust 常量名（按 initTiles 中出现的 Material::xxx）
 MAT = {
     'stone': 'STONE', 'wood': 'WOOD', 'dirt': 'DIRT', 'metal': 'METAL',
@@ -20,6 +93,7 @@ MAT = {
     'air': 'AIR', 'sponge': 'SPONGE', 'fire': 'FIRE', 'coral': 'CORAL',
     'cake': 'CAKE', 'portal': 'PORTAL', 'explosive': 'EXPLOSIVE',
     'decoration': 'DECORATION', 'vegetable': 'VEGETABLE',
+    'topSnow': 'TOP_SNOW', 'replaceable_plant': 'REPLACEABLE_PLANT',
 }
 
 
@@ -120,6 +194,8 @@ def eval_light_emission(expr):
     return int(15 * val)
 
 
+appendix = '\n\n/// 非实心方块 ID（源 `Tile::solid[id] = false`）。\n///\n/// 由各子类覆写 `isSolidRender()` 返回 false 决定。\n///\n/// **注意**：ID **0（空气）** 必须包含。源 `Tile.cpp:52` 的\n/// `bool Tile::solid[] = {false};` 让整个数组零初始化，而 `initTiles` 中\n/// id=0 没有方块实例，故 `solid[0]` **保持 false**。\npub const NON_SOLID_IDS: [u8; 27] = [\n    0, 8, 9, 10, 11, 30, 37, 38, 50, 51, 53, 60, 63, 65, 67, 68, 78, 81, 83, 85, 102, 107, 108,\n    109, 114, 128, 156,\n];\n\n/// 源 `Tile::solid[id]`。\npub fn is_solid(id: u8) -> bool {\n    !NON_SOLID_IDS.contains(&id)\n}\n'
+
 entries = extract()
 
 # 锚点校验
@@ -129,6 +205,10 @@ assert by_id[8]['lightBlock'] == 3, 'water lightBlock'
 assert by_id[79]['lightBlock'] == 3, 'ice lightBlock'
 assert by_id[1]['destroySpeed'] == 1.5, 'rock destroySpeed'
 assert len(entries) >= 80, f'条目过少 {len(entries)}'
+by_class = {e['id']: e['class'] for e in entries}
+assert by_class[18] == 'LeafTile', 'id=18 应为 LeafTile'
+assert CLASS_MATERIAL['LeafTile'] == 'leaves'
+assert CLASS_MATERIAL['FenceTile'] == 'wood'
 
 for e in entries:
     e['lightEmission'] = eval_light_emission(e['lightEmissionExpr'])
@@ -136,7 +216,19 @@ for e in entries:
 # 生成 Rust
 rows = []
 for e in sorted(entries, key=lambda x: x['id']):
-    mat = MAT.get(e['material'], 'STONE')
+    # 显式 Material::xxx 优先；否则用子类构造器的默认材质。
+    # 两者都没有 => 报错（禁止静默回退，PORT-WORLD-007 的 STONE 误标就是这么来的）。
+    if e['class'] == 'StairTile':
+        mat_name = STAIR_BASE_MATERIAL.get(e['id'], 'stone')
+    else:
+        mat_name = e['material'] or CLASS_MATERIAL.get(e['class'])
+    if mat_name is None:
+        raise SystemExit(
+            'id={} class={} 无显式材质且不在 CLASS_MATERIAL 表中'.format(e['id'], e['class'])
+        )
+    if mat_name not in MAT:
+        raise SystemExit('id={} 的材质 {!r} 不在 MAT 表中'.format(e['id'], mat_name))
+    mat = MAT[mat_name]
     ds = e['destroySpeed']
     ex = e['explosionResistance']
     lb = e['lightBlock'] if e['lightBlock'] is not None else -1
@@ -152,8 +244,40 @@ rs = '''//! 方块属性表（由 `tools/golden/extract_tiles.py` 从源生成�
 //! 注意：`lightBlock = -1` 表示源未显式调用 `setLightBlock`，
 //!       此时由 `Tile::init()` 的 `lightBlock[id] = isSolidRender() ? 255 : 0` 决定。
 
-use crate::material::Material;
 use crate::material::materials;
+use crate::material::Material;
+
+/// 常用方块 ID（源 `Tile::initTiles`，`Tile.cpp:161-268`）。
+pub mod tile_id {{
+    /// `Tile::rock`（`Tile.cpp:161`）。
+    pub const ROCK: u8 = 1;
+    /// `Tile::grass`（`Tile.cpp:162`）。
+    pub const GRASS: u8 = 2;
+    /// `Tile::dirt`（`Tile.cpp:163`）。
+    pub const DIRT: u8 = 3;
+    /// `Tile::calmWater`（`Tile.cpp:169`）。
+    pub const CALM_WATER: u8 = 9;
+    /// `Tile::sand`（`Tile.cpp:172`）。
+    pub const SAND: u8 = 12;
+    /// `Tile::gravel`（`Tile.cpp:173`）。
+    pub const GRAVEL: u8 = 13;
+    /// `Tile::sandStone`（`Tile.cpp:183`）。
+    pub const SAND_STONE: u8 = 24;
+    /// `Tile::ice`（`Tile.cpp:227`）。
+    pub const ICE: u8 = 79;
+    /// `Tile::unbreakable`（`Tile.cpp:167`）。
+    pub const UNBREAKABLE: u8 = 7;
+    /// `Tile::cactus`（`Tile.cpp:229`）。
+    pub const CACTUS: u8 = 81;
+    /// `Tile::clay`（`Tile.cpp:230`）。
+    pub const CLAY: u8 = 82;
+    /// `Tile::farmland`（`Tile.cpp:211`）。
+    pub const FARMLAND: u8 = 60;
+    /// `Tile::treeTrunk`（`Tile.cpp:177`）。
+    pub const TREE_TRUNK: u8 = 17;
+    /// `Tile::leaves`（`Tile.cpp:178`）。
+    pub const LEAVES: u8 = 18;
+}}
 
 /// 方块属性（源的 `Tile` 实例数据字段）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -187,7 +311,9 @@ pub fn tile(id: u8) -> Option<TileDef> {{
 '''.format(count=len(rows), rows='\n'.join(rows))
 
 OUT_RS.parent.mkdir(parents=True, exist_ok=True)
-OUT_RS.write_text(rs, encoding='utf-8')
+OUT_RS.write_text(rs + appendix, encoding='utf-8')
+rs += appendix
+
 
 # 生成 golden（键字典序：entries < source）
 lines_out = ['{', '  "entries": [']

@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-08（M2：12 Feature + 物理几何 + 碰撞箱静态形状完成，待评审：PORT-WORLD-012 ~ 017）
+> 最后更新：2026-12-08（M2：12 Feature + 物理几何 + 碰撞箱静态/动态形状完成，待评审：PORT-WORLD-012 ~ 018）
 
 ## 总览
 
@@ -23,11 +23,11 @@
 | 常量/数学 | mc-core | 🔵 | PORT-CORE-002 | - | 4/4 | SharedConstants + Mth + MT19937 全部逐位对拍通过 |
 | NBT | mc-core | 🔵 | PORT-CORE-003 | - | 10/10 | L0 字节级；小端 + 字典序键，已对拍 |
 | DataIO/工具 | mc-core | 🟡 | PORT-CORE-003 | - | 部分 | 字符串读写已随 NBT 移植；其余工具待开 |
-| 方块定义 | mc-world | 🔵 | PORT-WORLD-007 | - | 89/89 | Material 27 种 + 89 个方块属性表 |
+| 方块定义 | mc-world | 🔵 | PORT-WORLD-007 | - | 89/89 | Material 27 种 + 89 个方块属性表；**材质字段已由 PORT-WORLD-018 修正 42 项** |
 | 区块/Level | mc-world | 🔵 | PORT-WORLD-001 | - | 1/1 | 四段序列化整块对拍通过；LevelChunk 实体/光照待开 |
 | 世界生成 | mc-world | 🔵 | PORT-WORLD-015 | - | 12/12 | 完整地形 + 12 个 Feature 全部完成并对拍 |
 | 光照 | mc-world | ⬜ | - | - | - | 原版有缺陷，按正确语义 |
-| 物理/AABB | mc-world | 🔵 | PORT-WORLD-017 | - | 4/4 | 几何层 L0 + 碰撞箱静态形状 L1；动态形状与 `Entity::move` 待开 |
+| 物理/AABB | mc-world | 🔵 | PORT-WORLD-018 | - | 5/5 | 几何 L0 + 碰撞箱静态/动态 L1；楼梯/门与 `Entity::move` 待开 |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 物品/合成/容器 | mc-world | ⬜ | - | - | - | 原版半成品，按完整实现 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
@@ -238,6 +238,19 @@
 | 关键发现 | `FarmTile` 的 `getAABB` 硬编码满格，不读 `setShape` 的 15/16 |
 | 关键发现 | `y0-1` 对满格方块恒不命中，真实用途是 `y1 > y+1` 的超高方块 |
 | 教训 | 测试用了非法坐标 `y=-1`（源语义 `y<0` 返回 0），负坐标只在 x/z 上有意义 |
+
+## M2 证据（PORT-WORLD-018 · 动态碰撞形状）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 6 类 × data 0..15 × 16 邻居 = 1536 组 + ThinFence 16 组双段 |
+| **关键产出** | 发现并修正 PORT-WORLD-007 的**系统性材质错标（42 项）** |
+| 根因 | `extract_tiles.py` 的 `MAT.get(x, 'STONE')` 静默回退，把「解析失败」当「石头」 |
+| 暴露契机 | `FenceTile::connectsTo` 需要 `isSolidBlocking()`，叶子错标后变可连接 |
+| 为何此前没暴露 | 之前只有 Clay/Lake 用材质，其 golden 世界只有 air/water/lava/stone |
+| 关键发现 | `FenceTile`/`FenceGateTile` 的 `y1 = y+1.5f`，是 `getCubes` 的 `y0-1` 的唯一理由 |
+| 关键发现 | 孤立玻璃板是**十字形（2 个 AABB）**，不是单段 |
+| 教训 | 静默回退掩盖数据缺陷；生成脚本不应同时管理手写代码 |
 
 ## 更新规则（摘要）
 

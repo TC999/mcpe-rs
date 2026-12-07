@@ -24,8 +24,93 @@ pub trait CollisionLevel {
     /// 源 `Level::getTile`：`y` 越界返回 0。
     fn get_tile(&self, x: i32, y: i32, z: i32) -> u8;
 
+    /// 源 `Level::getData`：`y` 越界返回 0。
+    ///
+    /// 动态形状（栅栏门、梯子、活板门、半砖）依赖它。
+    fn get_data(&self, _x: i32, _y: i32, _z: i32) -> i32 {
+        0
+    }
+
     /// 源 `Level::hasChunkAt`。
     fn has_chunk_at(&self, x: i32, y: i32, z: i32) -> bool;
+}
+
+/// 源 `FenceTile::connectsTo` / `ThinFenceTile::attachsTo` 用到的
+/// `Tile::isCubeShaped()`（默认 `true`，15 个类覆写为 `false`）。
+///
+/// 数据来源：逐类解析 `cpp/handheld/src/world/level/tile/*.h`，
+/// 见 `docs/rewrite/tasks/PORT-WORLD-018.md` §3.1。
+pub fn is_cube_shaped(id: u8) -> bool {
+    !matches!(
+        id,
+        // Bush(37,38) CactusTile(81) FarmTile(60) FenceGateTile(107) FenceTile(85)
+        // FireTile(51) LadderTile(65) LiquidTile(8,9,10,11) ReedTile(83)
+        // SignTile(63,68) StairTile(53,67,108,109,114,128,156) ThinFenceTile(102)
+        // TopSnowTile(78) TorchTile(50) WebTile(30)
+        30 | 37
+            | 38
+            | 50
+            | 51
+            | 53
+            | 60
+            | 63
+            | 65
+            | 67
+            | 68
+            | 78
+            | 81
+            | 83
+            | 85
+            | 102
+            | 107
+            | 108
+            | 109
+            | 114
+            | 128
+            | 156
+    )
+}
+
+/// 源 `Tile::solid[id]`（即 `isSolidRender()`）。
+///
+/// 与 `tile_table::is_solid` 的 `NON_SOLID_IDS` 一致，但语义不同：
+/// 那个是**渲染**实心，这里是**形状**实心。两者在源中是同一个数组。
+pub fn is_solid_render(id: u8) -> bool {
+    crate::tile_table::is_solid(id)
+}
+
+/// 源 `FenceTile::connectsTo`（`FenceTile.h:102-114`）。
+fn fence_connects_to<L: CollisionLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    self_id: u8,
+) -> bool {
+    let tile = level.get_tile(x, y, z);
+    if tile == self_id || tile == 107 {
+        // 同 id 或 fenceGate
+        return true;
+    }
+    // 源：Tile::tiles[tile] 非空 且 material->isSolidBlocking() 且 isCubeShaped()
+    //     ⇒ 返回 material != Material::vegetable
+    // vegetable 材质在本版 Tile 表中未使用（无方块注册为 vegetable），故该排除项恒真。
+    if tile != 0 && is_solid_blocking(tile) && is_cube_shaped(tile) {
+        return true;
+    }
+    false
+}
+
+/// 源 `ThinFenceTile::attachsTo`（`ThinFenceTile.h:125-127`）。
+fn thin_fence_attaches_to(tile: u8, self_id: u8) -> bool {
+    is_solid_render(tile) || tile == self_id || tile == 20 // glass
+}
+
+/// 源 `Material::isSolidBlocking()`：`!neverBuildable && blocksMotion()`。
+///
+/// 简化判据：方块存在且材质为 Base（非 Gas/Liquid/Decoration）。
+fn is_solid_blocking(id: u8) -> bool {
+    crate::tile_table::tile(id).is_some_and(|t| t.material.is_solid_blocking())
 }
 
 /// 源 `Tile::getAABB` 的静态部分。
@@ -134,5 +219,282 @@ fn floor_f32(v: f32) -> i32 {
         i - 1
     } else {
         i
+    }
+}
+
+/// 动态形状：依赖 `data` 与邻居。
+///
+/// 返回 `None` 表示源返回 `NULL`（无碰撞箱）。
+///
+/// 本函数只覆盖**单段**形状；`ThinFenceTile` 会产出 1~2 段，见 `add_aabbs_dynamic`。
+pub fn tile_aabb_dynamic<L: CollisionLevel + ?Sized>(
+    id: u8,
+    data: i32,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<AABB> {
+    let fx = x as f32;
+    let fy = y as f32;
+    let fz = z as f32;
+
+    match id {
+        // ---- FenceTile.h:30-56（id 85）：y1 = y + 1.5f，超出本格 ----
+        85 => {
+            let n = fence_connects_to(level, x, y, z - 1, id);
+            let s = fence_connects_to(level, x, y, z + 1, id);
+            let w = fence_connects_to(level, x - 1, y, z, id);
+            let e = fence_connects_to(level, x + 1, y, z, id);
+
+            let mut west = 6.0f32 / 16.0;
+            let mut east = 10.0f32 / 16.0;
+            let mut north = 6.0f32 / 16.0;
+            let mut south = 10.0f32 / 16.0;
+
+            if n {
+                north = 0.0;
+            }
+            if s {
+                south = 1.0;
+            }
+            if w {
+                west = 0.0;
+            }
+            if e {
+                east = 1.0;
+            }
+
+            Some(AABB::new(
+                fx + west,
+                fy,
+                fz + north,
+                fx + east,
+                fy + 1.5,
+                fz + south,
+            ))
+        }
+
+        // ---- FenceGateTile.h:32-47（id 107）----
+        107 => {
+            if is_open_bit(data) {
+                return None;
+            }
+            if data == 2 || data == 3 {
+                // NORTH(2) / SOUTH(3)
+                Some(AABB::new(
+                    fx,
+                    fy,
+                    fz + 6.0 / 16.0,
+                    fx + 1.0,
+                    fy + 1.5,
+                    fz + 10.0 / 16.0,
+                ))
+            } else {
+                Some(AABB::new(
+                    fx + 6.0 / 16.0,
+                    fy,
+                    fz,
+                    fx + 10.0 / 16.0,
+                    fy + 1.5,
+                    fz + 1.0,
+                ))
+            }
+        }
+
+        // ---- LadderTile.h:22-32（id 65）----
+        65 => {
+            let r = 2.0f32 / 16.0;
+            // 源：dir 不在 {2,3,4,5} 时不调用 setShape，沿用上一次形状（状态泄漏）。
+            // 本实现按默认满格处理（PORT-WORLD-018 6 D-1）。
+            let (x0, z0, x1, z1) = match data {
+                2 => (0.0, 1.0 - r, 1.0, 1.0),
+                3 => (0.0, 0.0, 1.0, r),
+                4 => (1.0 - r, 0.0, 1.0, 1.0),
+                5 => (0.0, 0.0, r, 1.0),
+                _ => (0.0, 0.0, 1.0, 1.0),
+            };
+            Some(AABB::new(fx + x0, fy, fz + z0, fx + x1, fy + 1.0, fz + z1))
+        }
+
+        // ---- TrapDoorTile.cpp:52-61（id 96）----
+        96 => {
+            let r = 3.0f32 / 16.0;
+            // 默认：底部薄板
+            let (mut x0, mut z0, mut x1, mut y1, mut z1) = (0.0f32, 0.0f32, 1.0f32, r, 1.0f32);
+            if is_open_bit(data) {
+                match data & 3 {
+                    0 => {
+                        x0 = 0.0;
+                        z0 = 1.0 - r;
+                        x1 = 1.0;
+                        y1 = 1.0;
+                        z1 = 1.0;
+                    }
+                    1 => {
+                        x0 = 0.0;
+                        z0 = 0.0;
+                        x1 = 1.0;
+                        y1 = 1.0;
+                        z1 = r;
+                    }
+                    2 => {
+                        x0 = 1.0 - r;
+                        z0 = 0.0;
+                        x1 = 1.0;
+                        y1 = 1.0;
+                        z1 = 1.0;
+                    }
+                    _ => {
+                        x0 = 0.0;
+                        z0 = 0.0;
+                        x1 = r;
+                        y1 = 1.0;
+                        z1 = 1.0;
+                    }
+                }
+            }
+            Some(AABB::new(fx + x0, fy, fz + z0, fx + x1, fy + y1, fz + z1))
+        }
+
+        // ---- StoneSlabTile.cpp:23-35（id 43 全砖 / 44 半砖）----
+        43 => Some(AABB::new(fx, fy, fz, fx + 1.0, fy + 1.0, fz + 1.0)),
+        44 => {
+            // TOP_SLOT_BIT = 8
+            let upper = (data & 8) != 0;
+            if upper {
+                Some(AABB::new(fx, fy + 0.5, fz, fx + 1.0, fy + 1.0, fz + 1.0))
+            } else {
+                Some(AABB::new(fx, fy, fz, fx + 1.0, fy + 0.5, fz + 1.0))
+            }
+        }
+
+        // 其余走静态表
+        _ => tile_aabb(id, x, y, z),
+    }
+}
+
+/// 源 `isOpen(int data)`：(data & 4) != 0（FenceGateTile.h:89 / TrapDoorTile）。
+fn is_open_bit(data: i32) -> bool {
+    (data & 4) != 0
+}
+
+/// 源 ThinFenceTile::addAABBs（ThinFenceTile.h:56-82，id 102）。
+///
+/// **两段独立判定**，最多产出 2 个 AABB（孤立玻璃板是十字形）。
+fn thin_fence_aabbs<L: CollisionLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    query: &AABB,
+    out: &mut Vec<AABB>,
+) {
+    let id = 102u8;
+    let n = thin_fence_attaches_to(level.get_tile(x, y, z - 1), id);
+    let s = thin_fence_attaches_to(level.get_tile(x, y, z + 1), id);
+    let w = thin_fence_attaches_to(level.get_tile(x - 1, y, z), id);
+    let e = thin_fence_attaches_to(level.get_tile(x + 1, y, z), id);
+
+    let fx = x as f32;
+    let fy = y as f32;
+    let fz = z as f32;
+    let r7 = 7.0f32 / 16.0;
+    let r9 = 9.0f32 / 16.0;
+
+    // 第一段：沿 x 轴的板
+    let first = if (w && e) || (!w && !e && !n && !s) {
+        Some(AABB::new(fx, fy, fz + r7, fx + 1.0, fy + 1.0, fz + r9))
+    } else if w && !e {
+        Some(AABB::new(fx, fy, fz + r7, fx + 0.5, fy + 1.0, fz + r9))
+    } else if !w && e {
+        Some(AABB::new(
+            fx + 0.5,
+            fy,
+            fz + r7,
+            fx + 1.0,
+            fy + 1.0,
+            fz + r9,
+        ))
+    } else {
+        None
+    };
+    if let Some(b) = first {
+        if query.intersects(&b) {
+            out.push(b);
+        }
+    }
+
+    // 第二段：沿 z 轴的板
+    let second = if (n && s) || (!w && !e && !n && !s) {
+        Some(AABB::new(fx + r7, fy, fz, fx + r9, fy + 1.0, fz + 1.0))
+    } else if n && !s {
+        Some(AABB::new(fx + r7, fy, fz, fx + r9, fy + 1.0, fz + 0.5))
+    } else if !n && s {
+        Some(AABB::new(
+            fx + r7,
+            fy,
+            fz + 0.5,
+            fx + r9,
+            fy + 1.0,
+            fz + 1.0,
+        ))
+    } else {
+        None
+    };
+    if let Some(b) = second {
+        if query.intersects(&b) {
+            out.push(b);
+        }
+    }
+}
+
+/// 源 Tile::addAABBs 的动态版本：按 id 分派到单段或多段形状。
+pub fn add_aabbs_dynamic<L: CollisionLevel + ?Sized>(
+    id: u8,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    query: &AABB,
+    out: &mut Vec<AABB>,
+) {
+    if id == 0 {
+        return;
+    }
+    // ThinFenceTile 覆写了 addAABBs，产 1~2 段
+    if id == 102 {
+        thin_fence_aabbs(level, x, y, z, query, out);
+        return;
+    }
+    let data = level.get_data(x, y, z);
+    if let Some(b) = tile_aabb_dynamic(id, data, level, x, y, z) {
+        if query.intersects(&b) {
+            out.push(b);
+        }
+    }
+}
+
+/// 源 Level::getCubes 的动态版本：与 get_cubes 相同，但走 add_aabbs_dynamic。
+pub fn get_cubes_dynamic<L: CollisionLevel + ?Sized>(level: &L, query: &AABB, out: &mut Vec<AABB>) {
+    out.clear();
+
+    let x0 = floor_f32(query.x0);
+    let x1 = floor_f32(query.x1 + 1.0);
+    let y0 = floor_f32(query.y0);
+    let y1 = floor_f32(query.y1 + 1.0);
+    let z0 = floor_f32(query.z0);
+    let z1 = floor_f32(query.z1 + 1.0);
+
+    for x in x0..x1 {
+        for z in z0..z1 {
+            if !level.has_chunk_at(x, DEPTH / 2, z) {
+                continue;
+            }
+            for y in (y0 - 1)..y1 {
+                let id = level.get_tile(x, y, z);
+                add_aabbs_dynamic(id, level, x, y, z, query, out);
+            }
+        }
     }
 }

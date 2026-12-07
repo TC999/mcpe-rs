@@ -8,5 +8,6 @@ pub mod data_layer;
 pub mod feature;
 pub mod level_source;
 pub mod material;
+pub mod phys;
 pub mod synth;
 pub mod tile_table;

@@ -7,7 +7,10 @@
     {"fnv1a64": "be74572542dd0894", "path": "heights/cases.json"},
     {"fnv1a64": "6ba87e5f08798897", "path": "lake/cases.json"},
     {"fnv1a64": "6e7d3b275f43ef88", "path": "large_cave/cases.json"},
+    {"fnv1a64": "4418b17c64adc3d0", "path": "aabb/cases.json"},
+    {"fnv1a64": "0e9c9ff03a73b74c", "path": "aabb/collide.json"},
     {"fnv1a64": "29782cf0752800f7", "path": "dungeon/cases.json"},
+    {"fnv1a64": "b0baa4fd5eda31cf", "path": "aabb/vec3.json"},
     {"fnv1a64": "07a2ecae99abf043", "path": "mth/cases.json"},
     {"fnv1a64": "8c11742ce1d37401", "path": "mth/sin_table.json"},
     {"fnv1a64": "00709a7d77f48133", "path": "nbt/cases.json"},
@@ -22,7 +25,7 @@
     {"fnv1a64": "b74bc60cbe28d281", "path": "tree/cases.json"},
     {"fnv1a64": "e304bca1b3f26e3c", "path": "tree_dense/cases.json"}
   ],
-  "generator": "golden@PORT-WORLD-015",
+  "generator": "golden@PORT-WORLD-016",
   "inputs": [
     {"fnv1a64": "6b96f2dc0c255ada", "path": "cpp/handheld/src/SharedConstants.h"}
   ]

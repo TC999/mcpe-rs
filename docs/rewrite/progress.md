@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-07（M2：12 个 Feature 全部完成，待评审：PORT-WORLD-012 ~ 015）
+> 最后更新：2026-12-07（M2：12 个 Feature + 物理几何层完成，待评审：PORT-WORLD-012 ~ 016）
 
 ## 总览
 
@@ -10,7 +10,7 @@
 |---|---|---|---|
 | M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | 🔵 待评审 | 常量/数学/NBT/区块存储全部完成并对拍 |
-| M2 | 世界生成 + 基础方块 + 物理 | 🟡 进行中 | Feature 层 12/12 完成；物理/AABB 待开 |
+| M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | ⬜ 未开始 | |
 | M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
 | M5 | 联机 | ⬜ 未开始 | |
@@ -27,7 +27,7 @@
 | 区块/Level | mc-world | 🔵 | PORT-WORLD-001 | - | 1/1 | 四段序列化整块对拍通过；LevelChunk 实体/光照待开 |
 | 世界生成 | mc-world | 🔵 | PORT-WORLD-015 | - | 12/12 | 完整地形 + 12 个 Feature 全部完成并对拍 |
 | 光照 | mc-world | ⬜ | - | - | - | 原版有缺陷，按正确语义 |
-| 物理/AABB | mc-world | ⬜ | - | - | - | L1 容差 1e-6 |
+| 物理/AABB | mc-world | 🔵 | PORT-WORLD-016 | - | 3/3 | 几何层 L0 逐位对拍（真实源码）；`Entity::move` 整合待开 |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 物品/合成/容器 | mc-world | ⬜ | - | - | - | 原版半成品，按完整实现 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
@@ -215,6 +215,18 @@
 | **核心结论** | 与 `LargeCaveFeature` **行为完全等价**：xz 门控是纯优化（`yd²≥0`） |
 | 守门测试 | `dungeon_is_equivalent_to_large_cave` + `xz_gate_is_implied_by_full_ellipsoid` |
 | 明确不做 | 刷怪笼/地牢实体：本版源中**不存在**任何实现，属 PC 版行为，无移植依据 |
+
+## M2 证据（PORT-WORLD-016 · AABB / Vec3 / HitResult）
+
+| 项 | 结果 |
+|---|---|
+| 对拍方式 | **直接 #include 真实源码**（非逐行复刻），L0 逐位（`f32::to_bits`） |
+| 规模 | 64 盒对谓词 + 72 组位移变换 + 29 组夹取 + 13 组射线 + 13 向量 × 17 运算 |
+| 变异测试 | 18 个中 17 个捕获；1 个等价变异（`expand` 零位移） |
+| 关键陷阱 | `intersects` 相接算不相交、`intersectsInner` 相接算相交、`contains` 边界不算内部 |
+| 关键陷阱 | `Vec3` 构造器把 -0.0 归一化为 +0.0，但 `set` 不归一化；`negate` 也不归一化 |
+| 教训 | 变异脚本 `replace(...,1)` 只改第一处；三个 `clip*Collide` 共用同一行文本会误报 |
+| 教训 | 手写 JSON 逗号易错，改用 `vector<string>` + 下标判断后一次通过 |
 
 ## 更新规则（摘要）
 

@@ -123,6 +123,27 @@ impl PerlinNoise {
         );
     }
 
+    /// 源 `getRegion(sr, x, z, xSize, zSize, xScale, zScale, pow)`（`PerlinNoise.cpp:77-80`）
+    /// 的**带 pow 版本**（`BiomeSource.cpp:95-97` 用的正是这个 7 参数重载）。
+    ///
+    /// 注意：源 `PerlinNoise::getRegion(sr, x, z, xSize, zSize, xScale, zScale, pow)`
+    /// 内部**忽略**传入的 `pow`，转调 9 参数版本时固定 `y = 10.0f, ySize = 1`。
+    /// 这里的 `_pow` 参数仅为与源签名对齐，**不参与计算**。
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_region_2d_scaled(
+        &self,
+        sr: &mut [f32],
+        x: i32,
+        z: i32,
+        x_size: usize,
+        z_size: usize,
+        x_scale: f32,
+        z_scale: f32,
+        _pow: f32,
+    ) {
+        self.get_region_2d(sr, x, z, x_size, z_size, x_scale, z_scale);
+    }
+
     /// 源 `hashCode()`（`PerlinNoise.cpp:82-87`）：i32 溢出回绕。
     pub fn hash_code(&self) -> i32 {
         let mut x: i32 = 4711;

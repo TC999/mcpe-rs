@@ -232,5 +232,8 @@ Rust 侧同样逐位一致，说明本实现不含 FMA 收缩风险。
   仍需验证 Rust（rustc 默认不生成 FMA，除非 `-C target-feature=+fma`）。
 - **RISK-2**：`add` 的 `yOld` 缓存依赖跨迭代可变状态。若 Rust 实现「优化」成每轮重算，
   浮点结果相同但会掩盖潜在的顺序依赖。测试需覆盖 `ySize>1` 且 `Y` 变化的场景。
-- **OPEN-Q-1**：`printf("random.get : %d\n", randomCopy.nextInt())` 是否保留？
-  它消耗一次随机数，影响后续 levelgen。建议：**保留该消耗**，但删除打印（日志改用 tracing 或直接删）。
+- ~~**OPEN-Q-1**：`printf("random.get : %d\n", randomCopy.nextInt())` 是否保留？~~
+  **已决（2026-12-07，用户选择 A）**：**保留随机数消耗，删除打印**。
+  该 `nextInt()` 会推进 `random` 状态，影响后续全部 levelgen；必须保留消耗才能与 C++ 对齐。
+  打印本身无行为意义，按 02 §11「禁止 println! 进库代码」删除。
+  落地位置：下一张卡（PORT-WORLD-003，RandomLevelSource）构造函数。

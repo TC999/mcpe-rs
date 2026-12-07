@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-07（M2 起步：噪声层完成，待评审：PORT-WORLD-002）
+> 最后更新：2026-12-07（M2：噪声 + 生物群系完成，待评审：PORT-WORLD-003）
 
 ## 总览
 
@@ -25,7 +25,7 @@
 | DataIO/工具 | mc-core | 🟡 | PORT-CORE-003 | - | 部分 | 字符串读写已随 NBT 移植；其余工具待开 |
 | 方块定义 | mc-world | ⬜ | - | - | - | M2 |
 | 区块/Level | mc-world | 🔵 | PORT-WORLD-001 | - | 1/1 | 四段序列化整块对拍通过；LevelChunk 实体/光照待开 |
-| 世界生成 | mc-world | 🟡 | PORT-WORLD-002 | - | 7/7 | Synth/ImprovedNoise/PerlinNoise 逐位对拍；地形填充待开 |
+| 世界生成 | mc-world | 🟡 | PORT-WORLD-003 | - | 10/10 | 噪声层 + Biome 分类 + BiomeSource；地形填充待开 |
 | 光照 | mc-world | ⬜ | - | - | - | 原版有缺陷，按正确语义 |
 | 物理/AABB | mc-world | ⬜ | - | - | - | L1 容差 1e-6 |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
@@ -98,6 +98,16 @@
 | PerlinNoise | getValue 2D/3D 各 200 点，getRegion 两个分支各 64 值 |
 | 浮点确定性 | MSVC / MSVC+AVX2 / GCC / Rust 四方逐位一致 |
 | 变异测试 | 4 个注入缺陷全部被捕获 |
+
+## M2 证据（PORT-WORLD-003 · 生物群系）
+
+| 项 | 结果 |
+|---|---|
+| 查找表 | 4096 项（64×64）逐项相等 |
+| 决策树 | 15 个分支用例覆盖全部 11 种 biome |
+| BiomeSource | 确定性 / 种子差异 / 温湿度钳制 单测通过 |
+| 变异测试 | 4 个注入缺陷全部被捕获 |
+| 技术债 | `Biome.cpp` 无法单独链接，golden 用逐行复刻（OPEN-Q-3） |
 
 ## 更新规则（摘要）
 

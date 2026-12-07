@@ -25,6 +25,7 @@ rustc-ice-*.txt
 
 # Original Source
 cpp
+assets
 
 # golden 生成器的构建目录（PORT-CORE-001）
 /build/

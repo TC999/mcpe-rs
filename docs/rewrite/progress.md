@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-07（M1 起步：Mth + Random 完成，待评审：PORT-CORE-002）
+> 最后更新：2026-12-07（M1：NBT 完成，待评审：PORT-CORE-003）
 
 ## 总览
 
@@ -21,8 +21,8 @@
 | 模块 | crate | 状态 | 当前任务卡 | 覆盖率 | 对拍 | 备注 |
 |---|---|---|---|---|---|---|
 | 常量/数学 | mc-core | 🔵 | PORT-CORE-002 | - | 4/4 | SharedConstants + Mth + MT19937 全部逐位对拍通过 |
-| NBT | mc-core | ⬜ | - | - | - | L0，对拍优先 |
-| DataIO/工具 | mc-core | ⬜ | - | - | - | |
+| NBT | mc-core | 🔵 | PORT-CORE-003 | - | 10/10 | L0 字节级；小端 + 字典序键，已对拍 |
+| DataIO/工具 | mc-core | 🟡 | PORT-CORE-003 | - | 部分 | 字符串读写已随 NBT 移植；其余工具待开 |
 | 方块定义 | mc-world | ⬜ | - | - | - | M2 |
 | 区块/Level | mc-world | ⬜ | - | - | - | 依赖 NBT |
 | 世界生成 | mc-world | ⬜ | - | - | - | L1 对拍 |
@@ -70,6 +70,15 @@
 | Random API | nextFloat/nextInt/nextBoolean/nextGaussian 200 组序列逐位相等 |
 | 变异测试 | 4 个注入缺陷全部被捕获 |
 | 门禁 | fmt / clippy -D warnings / test / golden verify 全绿 |
+
+## M1 证据（PORT-CORE-003 · NBT）
+
+| 项 | 结果 |
+|---|---|
+| 字节级对拍 | 10 用例 × 双向（encode 相等 + round-trip 相等） |
+| 标签类型覆盖 | 11 种中 10 种（End 由终止符覆盖） |
+| 变异测试 | 5 个注入缺陷全部被捕获 |
+| 关键发现 | 源为**小端**（非标准 NBT 大端）；Compound 按**字典序**（非插入序） |
 
 ## 更新规则（摘要）
 

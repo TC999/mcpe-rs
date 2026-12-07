@@ -3,4 +3,5 @@
 
 pub mod consts;
 pub mod mth;
+pub mod nbt;
 pub mod random;

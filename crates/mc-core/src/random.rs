@@ -345,63 +345,63 @@ mod tests {
         }
     }
 
-#[test]
-fn next_int_unbounded_matches_int31_semantics() {
-    // 源 nextInt() = (int)(genrand_int32() >> 1)，与 genrand_int31 同义
-    let mut a = Random::new(424242);
-    let mut b = Random::new(424242);
-    for _ in 0..50 {
-        assert_eq!(a.next_int(), b.genrand_int31() as i32);
+    #[test]
+    fn next_int_unbounded_matches_int31_semantics() {
+        // 源 nextInt() = (int)(genrand_int32() >> 1)，与 genrand_int31 同义
+        let mut a = Random::new(424242);
+        let mut b = Random::new(424242);
+        for _ in 0..50 {
+            assert_eq!(a.next_int(), b.genrand_int31() as i32);
+        }
     }
-}
 
-#[test]
-fn next_long_mirrors_next_int() {
-    let mut a = Random::new(31337);
-    let mut b = Random::new(31337);
-    for _ in 0..50 {
-        assert_eq!(a.next_long(), b.next_int());
+    #[test]
+    fn next_long_mirrors_next_int() {
+        let mut a = Random::new(31337);
+        let mut b = Random::new(31337);
+        for _ in 0..50 {
+            assert_eq!(a.next_long(), b.next_int());
+        }
     }
-}
 
-#[test]
-fn next_long_bounded_mirrors_next_int_bounded() {
-    let mut a = Random::new(999_999);
-    let mut b = Random::new(999_999);
-    for _ in 0..50 {
-        assert_eq!(a.next_long_bounded(97), b.next_int_bounded(97));
+    #[test]
+    fn next_long_bounded_mirrors_next_int_bounded() {
+        let mut a = Random::new(999_999);
+        let mut b = Random::new(999_999);
+        for _ in 0..50 {
+            assert_eq!(a.next_long_bounded(97), b.next_int_bounded(97));
+        }
     }
-}
 
-#[test]
-fn next_double_matches_real2() {
-    let mut a = Random::new(20260101);
-    let mut b = Random::new(20260101);
-    for _ in 0..50 {
-        let d = a.next_double();
-        assert!(d >= 0.0 && d < 1.0, "out of range: {d}");
-        // genrand_real2 是 next_double 的唯一实现
-        assert_eq!(d, b.genrand_real2());
+    #[test]
+    fn next_double_matches_real2() {
+        let mut a = Random::new(20260101);
+        let mut b = Random::new(20260101);
+        for _ in 0..50 {
+            let d = a.next_double();
+            assert!((0.0..1.0).contains(&d), "out of range: {d}");
+            // genrand_real2 是 next_double 的唯一实现
+            assert_eq!(d, b.genrand_real2());
+        }
     }
-}
 
-#[test]
-fn set_seed_resets_stream() {
-    let mut r = Random::new(1);
-    let first: Vec<u32> = (0..10).map(|_| r.genrand_int32()).collect();
-    r.set_seed(1);
-    let second: Vec<u32> = (0..10).map(|_| r.genrand_int32()).collect();
-    assert_eq!(first, second, "set_seed 必须完全重置流");
-    assert_eq!(r.get_seed(), 1);
-}
+    #[test]
+    fn set_seed_resets_stream() {
+        let mut r = Random::new(1);
+        let first: Vec<u32> = (0..10).map(|_| r.genrand_int32()).collect();
+        r.set_seed(1);
+        let second: Vec<u32> = (0..10).map(|_| r.genrand_int32()).collect();
+        assert_eq!(first, second, "set_seed 必须完全重置流");
+        assert_eq!(r.get_seed(), 1);
+    }
 
-#[test]
-fn set_seed_clears_gaussian_cache() {
-    let mut r = Random::new(5);
-    let _ = r.next_gaussian(); // 填充缓存
-    r.set_seed(5);
-    // 重置后第一次 next_gaussian 必须与全新实例一致（缓存已清空）
-    let mut fresh = Random::new(5);
-    assert_eq!(r.next_gaussian(), fresh.next_gaussian());
-}
+    #[test]
+    fn set_seed_clears_gaussian_cache() {
+        let mut r = Random::new(5);
+        let _ = r.next_gaussian(); // 填充缓存
+        r.set_seed(5);
+        // 重置后第一次 next_gaussian 必须与全新实例一致（缓存已清空）
+        let mut fresh = Random::new(5);
+        assert_eq!(r.next_gaussian(), fresh.next_gaussian());
+    }
 }

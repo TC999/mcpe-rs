@@ -11,6 +11,7 @@
 | `mth/sin_table.json` | 65536 项 sin 查表位模式（源 `util/Mth.cpp`） | L1 |
 | `mth/cases.json` | `floor` / `intFloorDiv` / `invSqrt` / `sqrt` 用例 | L1 |
 | `random/cases.json` | MT19937 `genrand_int32` 1000 项 + API 序列 200 组 | L1 |
+| `nbt/cases.json` | NBT 10 用例的 C++ 编码字节流（hex）+ 结构描述 | L0 |
 | `manifest.json` | 文件哈希 + 输入源文件哈希 + 生成器标识 | - |
 
 浮点一律用 IEEE-754 位模式（8 位 hex 字符串）表达：无精度歧义、跨平台稳定。

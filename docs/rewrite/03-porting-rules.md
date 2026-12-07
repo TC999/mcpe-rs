@@ -157,6 +157,7 @@ pub struct EventBus { listeners: Vec<Box<dyn Fn(&WorldEvent)>> }
 | `switch` 贯穿（fallthrough） | `match` 合并分支 + 注释「原版贯穿」 |
 | `goto cleanup` | `loop`/`? ` 提前返回；不引入 `goto` 模拟 |
 | 异常 `throw` | `Result`（原版基本不用异常，注意 `new` 失败路径） |
+| 原版 UB（除零/越界/空指针解引用） | **`panic!`**，并写明触发条件（用户决策 2026-12-07） |
 | 多重继承（5 处） | trait 组合；冲突方法显式限定 |
 
 ## 7. 数值语义
@@ -177,7 +178,8 @@ pub struct EventBus { listeners: Vec<Box<dyn Fn(&WorldEvent)>> }
 ## 8. NBT 规则（等价等级 L0）
 
 - 11 种 Tag → `enum Tag { End, Byte(i8), Short(i16), Int(i32), Long(i64), Float(f32), Double(f64), ByteArray(Vec<u8>), String(String), List(Vec<Tag>), Compound(BTreeMap<String, Tag>) }`
-- **字段顺序必须保留**（写入顺序影响字节对拍）；`Compound` 用 `BTreeMap` 会重排 → **采用 `Vec<(String, Tag)>` 自研保序容器**（ADR-004 已决，不引入 `indexmap`）
+- **字段顺序**：源 `CompoundTag` 内部是 `std::map<std::string, Tag*>`（`CompoundTag.h:26`），**按字典序写出**，不是插入序。
+  Rust 侧用 `BTreeMap<String, Tag>`（ADR-004，已由实验证实；切勿用插入序容器）
 - 字符串编码按原实现（MCPE 为 UTF-8；若发现 modified UTF-8 需专项 ADR）
 - 读写必须 round-trip：`decode(encode(x)) == x` 且 `encode(decode(bytes)) == bytes`
 - 未知 Tag 类型：按原版行为（跳过/报错）实现，禁止静默丢弃

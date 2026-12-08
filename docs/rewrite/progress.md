@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-08（M2 完成；**M3 进行中**：Tesselator + TileRenderer 完成，待评审：PORT-WORLD-012 ~ 022 + PORT-RENDER-001/002）
+> 最后更新：2026-12-08（M2 完成；**M3 进行中**：Tesselator + TileRenderer + ChunkMesh 完成，待评审：PORT-WORLD-012 ~ 022 + PORT-RENDER-001~003）
 
 ## 总览
 
@@ -11,7 +11,7 @@
 | M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | 🔵 待评审 | 常量/数学/NBT/区块存储全部完成并对拍 |
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
-| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | PORT-RENDER-002：Tesselator + TileRenderer 完成 |
+| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | PORT-RENDER-003：Tesselator + TileRenderer + ChunkMesh 完成 |
 | M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
 | M5 | 联机 | ⬜ 未开始 | |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
@@ -35,7 +35,7 @@
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🟡 | PORT-RENDER-002 | - | 2/17 | Tesselator + TileRenderer 完成（L0，16/16 与 19/19 变异捕获）；wgpu 后端待开 |
+| 渲染管线 | mc-render | 🟡 | PORT-RENDER-003 | - | 3/17 | Tesselator + TileRenderer + ChunkMesh（L0，16/16、19/19、10/13 变异）；wgpu 后端待开 |
 | 区块网格 | mc-render | ⬜ | - | - | - | 脏标记重建 |
 | GUI/屏幕 | mc-client | ⬜ | - | - | - | 26 个 Screen |
 | 主循环/输入 | mc-client | ⬜ | - | - | - | |
@@ -321,6 +321,17 @@
 | 关键发现 | 上下两面用 Z 作 V 轴；四个侧面用 Y 且**反转**（`16 - yy*16`） |
 | 教训 | 变异 MISSED ≠ 等价变异，可能是**测试输入空间有洞**（WEST 条件反转项） |
 | 教训 | 6 面 × 4 输入 = 24，经 Tesselator 展开成 **36** 输出顶点，跨模块耦合须在测试体现 |
+
+## M3 证据（PORT-RENDER-003 · ChunkMesh）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 9 场景 × 4 区块盒 = 36 次 rebuild × 3 层 = 108 行，4752 顶点逐位比较 |
+| 变异测试 | 13 个中 **10 个捕获**；3 个论证为等价/近似等价 |
+| 关键发现 | `started`（已 begin）与 `rendered`（有面渲染）是**两个独立标志** |
+| 关键发现 | `renderLayer < l` 的方块被静默忽略，且**不触发** `renderNextLayer` |
+| 关键发现 | 遍历顺序 `y→z→x` 决定顶点排列；改成其他顺序**视觉无差异**，只有逐位对拍能发现 |
+| 教训 | golden 解析器必须区分「带引号字符串」与「裸数字」，不能统一用分隔符截断 |
 
 ## 更新规则（摘要）
 

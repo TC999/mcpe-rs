@@ -1132,3 +1132,195 @@ pub fn stair_clip<L: CollisionLevel + ?Sized>(
         None => HitResult::default(),
     }
 }
+
+// ============================ 跨方块射线拾取（PORT-WORLD-021）============================
+
+/// 源 `LevelConstants.h:9`：`LEVEL_WIDTH = CHUNK_CACHE_WIDTH * CHUNK_WIDTH = 256`。
+pub const LEVEL_WIDTH: i32 = 256;
+
+/// `Level::clip` 需要的扩展接口。
+///
+/// 在 `CollisionLevel` 之上增加三个「按 id 分派」的能力，
+/// 使 `level_clip` 不必知道具体的方块类型。
+pub trait ClipLevel: CollisionLevel {
+    /// 源 `Tile::mayPick(int data, bool liquid)`。
+    fn tile_may_pick(&self, id: u8, data: i32, liquid: bool) -> bool;
+
+    /// 源 `Tile::getAABB`（`solidOnly` 用）。
+    /// 返回 `None` 表示该方块无碰撞箱（源返回 NULL）。
+    fn tile_aabb_at(&self, id: u8, data: i32, x: i32, y: i32, z: i32) -> Option<AABB>;
+
+    /// 源 `Tile::clip` / `StairTile::clip`。
+    ///
+    /// 8 个参数与源签名一一对应（level 通过 `self` 传入，其余 7 个显式列出）。
+    #[allow(clippy::too_many_arguments)]
+    fn tile_clip_at(
+        &self,
+        id: u8,
+        data: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        a: &Vec3,
+        b: &Vec3,
+    ) -> HitResult;
+}
+
+/// 源 `Mth::floor`（向负无穷取整）。
+fn clip_floor(v: f32) -> i32 {
+    let i = v as i32;
+    if v < i as f32 {
+        i - 1
+    } else {
+        i
+    }
+}
+
+/// 源 `Level::clip`（`Level.cpp:849-954`）。
+///
+/// 沿射线逐格推进（DDA），对每格调用 `Tile::clip`，返回第一个命中。
+///
+/// # 关键行为
+///
+/// - **起点所在方块永不被拾取**：循环开头判 `xTile0 == xTile1 && ...` 即返回空
+/// - **999 哨兵**：某轴无需跨越时 `xClip` 保持 999
+/// - **等距落到 z 轴**：x 需两个严格小于，y 只需一个
+/// - **负方向面体素减 1**：`face == 5/1/3` 时
+pub fn level_clip<L: ClipLevel + ?Sized>(
+    level: &L,
+    a_in: &Vec3,
+    b: &Vec3,
+    liquid: bool,
+    solid_only: bool,
+) -> HitResult {
+    // NaN 检查（源用 x != x 检测）
+    if a_in.x.is_nan() || a_in.y.is_nan() || a_in.z.is_nan() {
+        return HitResult::default();
+    }
+    if b.x.is_nan() || b.y.is_nan() || b.z.is_nan() {
+        return HitResult::default();
+    }
+
+    let mut a = Vec3::new(a_in.x, a_in.y, a_in.z);
+
+    let x_tile1 = clip_floor(b.x);
+    let y_tile1 = clip_floor(b.y);
+    let z_tile1 = clip_floor(b.z);
+
+    let mut x_tile0 = clip_floor(a.x);
+    let mut y_tile0 = clip_floor(a.y);
+    let mut z_tile0 = clip_floor(a.z);
+
+    let mut max_iterations: i32 = 200;
+    loop {
+        if max_iterations < 0 {
+            break;
+        }
+        max_iterations -= 1;
+
+        if a.x.is_nan() || a.y.is_nan() || a.z.is_nan() {
+            return HitResult::default();
+        }
+        if x_tile0 == x_tile1 && y_tile0 == y_tile1 && z_tile0 == z_tile1 {
+            return HitResult::default();
+        }
+
+        let mut x_clip = 999.0f32;
+        let mut y_clip = 999.0f32;
+        let mut z_clip = 999.0f32;
+
+        if x_tile1 > x_tile0 {
+            x_clip = x_tile0 as f32 + 1.000;
+        }
+        if x_tile1 < x_tile0 {
+            x_clip = x_tile0 as f32 + 0.000;
+        }
+        if y_tile1 > y_tile0 {
+            y_clip = y_tile0 as f32 + 1.000;
+        }
+        if y_tile1 < y_tile0 {
+            y_clip = y_tile0 as f32 + 0.000;
+        }
+        if z_tile1 > z_tile0 {
+            z_clip = z_tile0 as f32 + 1.000;
+        }
+        if z_tile1 < z_tile0 {
+            z_clip = z_tile0 as f32 + 0.000;
+        }
+
+        let mut x_dist = 999.0f32;
+        let mut y_dist = 999.0f32;
+        let mut z_dist = 999.0f32;
+
+        let xd = b.x - a.x;
+        let yd = b.y - a.y;
+        let zd = b.z - a.z;
+
+        if x_clip != 999.0 {
+            x_dist = (x_clip - a.x) / xd;
+        }
+        if y_clip != 999.0 {
+            y_dist = (y_clip - a.y) / yd;
+        }
+        if z_clip != 999.0 {
+            z_dist = (z_clip - a.z) / zd;
+        }
+
+        let face: i32;
+        if x_dist < y_dist && x_dist < z_dist {
+            face = if x_tile1 > x_tile0 { 4 } else { 5 };
+            a.x = x_clip;
+            a.y += yd * x_dist;
+            a.z += zd * x_dist;
+        } else if y_dist < z_dist {
+            face = if y_tile1 > y_tile0 { 0 } else { 1 };
+            a.x += xd * y_dist;
+            a.y = y_clip;
+            a.z += zd * y_dist;
+        } else {
+            face = if z_tile1 > z_tile0 { 2 } else { 3 };
+            a.x += xd * z_dist;
+            a.y += yd * z_dist;
+            a.z = z_clip;
+        }
+
+        // 走出当前体素：先 floor，再按 face 修正
+        x_tile0 = clip_floor(a.x);
+        if face == 5 {
+            x_tile0 -= 1;
+        }
+        y_tile0 = clip_floor(a.y);
+        if face == 1 {
+            y_tile0 -= 1;
+        }
+        z_tile0 = clip_floor(a.z);
+        if face == 3 {
+            z_tile0 -= 1;
+        }
+
+        let t = level.get_tile(x_tile0, y_tile0, z_tile0);
+        let data = level.get_data(x_tile0, y_tile0, z_tile0);
+
+        // 源：solidOnly && tile != NULL && tile->getAABB(...) == NULL ⇒ 跳过
+        let skip_for_solid_only = solid_only
+            && t != 0
+            && level
+                .tile_aabb_at(t, data, x_tile0, y_tile0, z_tile0)
+                .is_none();
+
+        if skip_for_solid_only {
+            // No collision
+        } else if t > 0
+            && level.tile_may_pick(t, data, liquid)
+            && (0..LEVEL_WIDTH).contains(&x_tile0)
+            && (0..LEVEL_WIDTH).contains(&z_tile0)
+        {
+            let r = level.tile_clip_at(t, data, x_tile0, y_tile0, z_tile0, &a, b);
+            if r.is_hit() {
+                return r;
+            }
+        }
+    }
+
+    HitResult::default()
+}

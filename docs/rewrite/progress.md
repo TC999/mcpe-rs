@@ -11,7 +11,7 @@
 | M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | 🔵 待评审 | 常量/数学/NBT/区块存储全部完成并对拍 |
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
-| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | PORT-RENDER-003：Tesselator + TileRenderer + ChunkMesh 完成 |
+| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | Tesselator + TileRenderer + ChunkMesh 完成；特殊形状卡 PORT-RENDER-004~008 已立项，004 完成待评审 |
 | M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
 | M5 | 联机 | ⬜ 未开始 | |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
@@ -35,7 +35,7 @@
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🟡 | PORT-RENDER-003 | - | 3/17 | Tesselator + TileRenderer + ChunkMesh（L0，16/16、19/19、10/13 变异）；wgpu 后端待开 |
+| 渲染管线 | mc-render | 🟡 | PORT-RENDER-005 | - | 4/17 | Tesselator + TileRenderer + ChunkMesh + 特殊形状A（L0，16/16、19/19、10/13、10/10 变异）；005~008 待开，wgpu 后端待开 |
 | 区块网格 | mc-render | ⬜ | - | - | - | 脏标记重建 |
 | GUI/屏幕 | mc-client | ⬜ | - | - | - | 26 个 Screen |
 | 主循环/输入 | mc-client | ⬜ | - | - | - | |
@@ -332,6 +332,17 @@
 | 关键发现 | `renderLayer < l` 的方块被静默忽略，且**不触发** `renderNextLayer` |
 | 关键发现 | 遍历顺序 `y→z→x` 决定顶点排列；改成其他顺序**视觉无差异**，只有逐位对拍能发现 |
 | 教训 | golden 解析器必须区分「带引号字符串」与「裸数字」，不能统一用分隔符截断 |
+
+## M3 证据（PORT-RENDER-004 · 特殊形状A：十字/火把/茎/梯子/行）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 456 用例（火把 5方向×3亮度×2发光×2贴图 / 十字 2×5坐标×3亮度×3颜色×2贴图 / 茎 5dir×2h×3亮度×3颜色×2贴图 / 梯子 4面×3亮度×2贴图 / 行 2data×3亮度×2贴图），全部顶点 6 字段逐位比较 |
+| 变异测试 | **10/10 全部捕获**（含注入验证：v1不乘h、漏+16、抖动失效 3 个典型缺陷均被对应测试捕获） |
+| 关键发现 | tallgrass 种子 `long` 在 Win/Android 为 **32 位**，必须 `wrapping_mul`（i64 溢出 panic） |
+| 关键发现 | 火把 `x += 0.5` 先于 `x0/x1` 计算；顶面用 uc/vc 子格、四面用全格 |
+| 关键发现 | 茎方向纹理 `tex + 16` 换贴图行、形状为满格（非 0.05/0.95） |
+| 门禁 | fmt / clippy -D warnings / cargo test --workspace / golden verify 全绿 |
 
 ## 更新规则（摘要）
 

@@ -87,6 +87,27 @@ pub trait RenderLevel {
     ///
     /// 注意参数是**邻居坐标**，不是方块自身坐标。
     fn should_render_face(&self, x: i32, y: i32, z: i32, face: BlockFace) -> bool;
+
+    /// 源 `Level::getData(x, y, z)`（PORT-RENDER-004 起使用）。
+    ///
+    /// 默认返回 0，未使用该能力的实现无需覆写。
+    fn get_data(&self, _x: i32, _y: i32, _z: i32) -> i32 {
+        0
+    }
+
+    /// 源 `Tile::getColor(level, x, y, z)`（PORT-RENDER-004 起使用）。
+    ///
+    /// 返回打包的 RGB（`(col >> 16) & 0xff` 为红等）。默认 0xffffffff（白，i32 下为 -1）。
+    fn get_color(&self, _x: i32, _y: i32, _z: i32) -> i32 {
+        -1
+    }
+
+    /// 源 `Tile::lightEmission[id]`（PORT-RENDER-004 起使用）。
+    ///
+    /// 默认 0（不发光）。
+    fn light_emission(&self, _tile_id: i32) -> i32 {
+        0
+    }
 }
 
 /// 计算 UV 范围（源各 `renderFace*` 的前半段）。
@@ -472,4 +493,548 @@ pub fn tesselate_block_in_world<L: RenderLevel + ?Sized>(
     }
 
     changed
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 特殊形状：悬挂/植物类（PORT-RENDER-004）
+// 源 `TileRenderer.cpp:195-270, 272-329, 330-382, 384-422, 423-508, 1735-1741, 2749-2811`
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 源 `TileRenderer::tesselateTorch`（`TileRenderer.cpp:330-382`）。
+///
+/// **20 个输入顶点**（顶面 4 + 四面各 4），四边形模式下展开为 30 个输出顶点。
+///
+/// # 易错点
+///
+/// 1. `x += 0.5f; z += 0.5f` **先执行**，再算 `x0/x1/z0/z1`；
+/// 2. 顶面用子格 `uc/vc`（7~9、6~8），四面用全格 `u0/u1/v0/v1`；
+/// 3. 顶面高度 `h = 10/16`，四面底端贴 `y+0`、顶端贴 `y+1`；
+/// 4. 四个侧面的绕序各不相同，逐组对照源。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_torch(
+    t: &mut Tesselator,
+    tex: i32,
+    x: f32,
+    y: f32,
+    z: f32,
+    xxa: f32,
+    zza: f32,
+    fixed_texture: Option<i32>,
+) {
+    let tex = fixed_texture.unwrap_or(tex);
+    let xt = ((tex & 0xf) << 4) as f32;
+    let yt = (tex & 0xf0) as f32;
+    let u0 = xt / 256.0;
+    let u1 = (xt + 15.99) / 256.0;
+    let v0 = yt / 256.0;
+    let v1 = (yt + 15.99) / 256.0;
+
+    let uc0 = u0 + 7.0 / 256.0;
+    let vc0 = v0 + 6.0 / 256.0;
+    let uc1 = u0 + 9.0 / 256.0;
+    let vc1 = v0 + 8.0 / 256.0;
+
+    // 源：先居中，再算 x0/x1/z0/z1
+    let x = x + 0.5;
+    let z = z + 0.5;
+    let x0 = x - 0.5;
+    let x1 = x + 0.5;
+    let z0 = z - 0.5;
+    let z1 = z + 0.5;
+    let r = 1.0 / 16.0;
+
+    let h = 10.0 / 16.0;
+
+    // 顶面（uc/vc 子格）
+    t.vertex_uv(
+        x + xxa * (1.0 - h) - r,
+        y + h,
+        z + zza * (1.0 - h) - r,
+        uc0,
+        vc0,
+    );
+    t.vertex_uv(
+        x + xxa * (1.0 - h) - r,
+        y + h,
+        z + zza * (1.0 - h) + r,
+        uc0,
+        vc1,
+    );
+    t.vertex_uv(
+        x + xxa * (1.0 - h) + r,
+        y + h,
+        z + zza * (1.0 - h) + r,
+        uc1,
+        vc1,
+    );
+    t.vertex_uv(
+        x + xxa * (1.0 - h) + r,
+        y + h,
+        z + zza * (1.0 - h) - r,
+        uc1,
+        vc0,
+    );
+
+    // 四面（全格 UV），绕序各不相同
+    t.vertex_uv(x - r, y + 1.0, z0, u0, v0);
+    t.vertex_uv(x - r + xxa, y + 0.0, z0 + zza, u0, v1);
+    t.vertex_uv(x - r + xxa, y + 0.0, z1 + zza, u1, v1);
+    t.vertex_uv(x - r, y + 1.0, z1, u1, v0);
+
+    t.vertex_uv(x + r, y + 1.0, z1, u0, v0);
+    t.vertex_uv(x + xxa + r, y + 0.0, z1 + zza, u0, v1);
+    t.vertex_uv(x + xxa + r, y + 0.0, z0 + zza, u1, v1);
+    t.vertex_uv(x + r, y + 1.0, z0, u1, v0);
+
+    t.vertex_uv(x0, y + 1.0, z + r, u0, v0);
+    t.vertex_uv(x0 + xxa, y + 0.0, z + r + zza, u0, v1);
+    t.vertex_uv(x1 + xxa, y + 0.0, z + r + zza, u1, v1);
+    t.vertex_uv(x1, y + 1.0, z + r, u1, v0);
+
+    t.vertex_uv(x1, y + 1.0, z - r, u0, v0);
+    t.vertex_uv(x1 + xxa, y + 0.0, z - r + zza, u0, v1);
+    t.vertex_uv(x0 + xxa, y + 0.0, z - r + zza, u1, v1);
+    t.vertex_uv(x0, y + 1.0, z - r, u1, v0);
+}
+
+/// 源 `TileRenderer::tesselateTorchInWorld`（`TileRenderer.cpp:195-220`）。
+///
+/// `dir`（`getData`）：0=立地 1=西 2=东 3=北 4=南。
+/// 发光方块（`lightEmission > 0`）亮度强制 1.0。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_torch_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    tile_id: i32,
+    tex: i32,
+    fixed_texture: Option<i32>,
+) -> bool {
+    let dir = level.get_data(x, y, z);
+
+    let mut br = level.get_brightness(x, y, z);
+    if level.light_emission(tile_id) > 0 {
+        br = 1.0;
+    }
+    t.color_f32_rgb(br, br, br);
+
+    let r = 0.40f32;
+    let r2 = 0.5f32 - r;
+    let h = 0.20f32;
+    let xf = x as f32;
+    let yf = y as f32;
+    let zf = z as f32;
+
+    match dir {
+        1 => tesselate_torch(t, tex, xf - r2, yf + h, zf, -r, 0.0, fixed_texture),
+        2 => tesselate_torch(t, tex, xf + r2, yf + h, zf, r, 0.0, fixed_texture),
+        3 => tesselate_torch(t, tex, xf, yf + h, zf - r2, 0.0, -r, fixed_texture),
+        4 => tesselate_torch(t, tex, xf, yf + h, zf + r2, 0.0, r, fixed_texture),
+        _ => tesselate_torch(t, tex, xf, yf, zf, 0.0, 0.0, fixed_texture),
+    }
+    true
+}
+
+/// 源 `TileRenderer::tesselateCrossTexture`（`TileRenderer.cpp:384-422`）。
+///
+/// **16 个输入顶点**（4 组四边形，构成 X 形交叉）。
+pub fn tesselate_cross_texture(
+    t: &mut Tesselator,
+    tex: i32,
+    x: f32,
+    y: f32,
+    z: f32,
+    fixed_texture: Option<i32>,
+) {
+    let tex = fixed_texture.unwrap_or(tex);
+    let xt = ((tex & 0xf) << 4) as f32;
+    let yt = (tex & 0xf0) as f32;
+    let u0 = xt / 256.0;
+    let u1 = (xt + 15.99) / 256.0;
+    let v0 = yt / 256.0;
+    let v1 = (yt + 15.99) / 256.0;
+
+    let x0 = x + 0.5 - 0.45;
+    let x1 = x + 0.5 + 0.45;
+    let z0 = z + 0.5 - 0.45;
+    let z1 = z + 0.5 + 0.45;
+
+    t.vertex_uv(x0, y + 1.0, z0, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x1, y + 1.0, z1, u1, v0);
+
+    t.vertex_uv(x1, y + 1.0, z1, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x0, y + 1.0, z0, u1, v0);
+
+    t.vertex_uv(x0, y + 1.0, z1, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x1, y + 1.0, z0, u1, v0);
+
+    t.vertex_uv(x1, y + 1.0, z0, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x0, y + 1.0, z1, u1, v0);
+}
+
+/// 源 `TileRenderer::tesselateCrossInWorld`（`TileRenderer.cpp:272-306`）。
+///
+/// `is_tallgrass` 为真时执行种子抖动（源仅对 `Tile::tallgrass` 生效）。
+///
+/// # 关键：种子用 32 位回绕运算
+///
+/// 源 `long` 在 Windows（LLP64）与 Android（LP32）均为 **32 位**，
+/// `seed * seed * 42317861` 必然回绕。Rust 必须用 `wrapping_mul`，
+/// **不能**用 i64（值域约 2^62，会溢出 panic 或结果不同）。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_cross_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    is_tallgrass: bool,
+    tex: i32,
+    fixed_texture: Option<i32>,
+) -> bool {
+    let br = level.get_brightness(x, y, z);
+    let col = level.get_color(x, y, z);
+    let r = ((col >> 16) & 0xff) as f32 / 255.0;
+    let g = ((col >> 8) & 0xff) as f32 / 255.0;
+    let b = (col & 0xff) as f32 / 255.0;
+    t.color_f32_rgb(br * r, br * g, br * b);
+
+    let mut xt = x as f32;
+    let mut yt = y as f32;
+    let mut zt = z as f32;
+
+    if is_tallgrass {
+        // 源 :288-289：long（32 位）回绕运算
+        let seed = x.wrapping_mul(3129871) ^ z.wrapping_mul(116129781) ^ y;
+        let seed = seed
+            .wrapping_mul(seed)
+            .wrapping_mul(42317861)
+            .wrapping_add(seed.wrapping_mul(11));
+        xt += ((((seed >> 16) & 0xf) as f32 / 15.0) - 0.5) * 0.5;
+        yt += ((((seed >> 20) & 0xf) as f32 / 15.0) - 1.0) * 0.2;
+        zt += ((((seed >> 24) & 0xf) as f32 / 15.0) - 0.5) * 0.5;
+    }
+
+    tesselate_cross_texture(t, tex, xt, yt, zt, fixed_texture);
+    true
+}
+
+/// 源 `TileRenderer::tesselateStemTexture`（`TileRenderer.cpp:423-458`）。
+///
+/// **16 个输入顶点**。
+///
+/// # 易错点
+///
+/// `v1 = (yt + 15.99f * h) / 256`——**v1 乘 h**，u 不乘。
+pub fn tesselate_stem_texture(
+    t: &mut Tesselator,
+    tex: i32,
+    h: f32,
+    x: f32,
+    y: f32,
+    z: f32,
+    fixed_texture: Option<i32>,
+) {
+    let tex = fixed_texture.unwrap_or(tex);
+    let xt = ((tex & 0xf) << 4) as f32;
+    let yt = (tex & 0xf0) as f32;
+    let u0 = xt / 256.0;
+    let u1 = (xt + 15.99) / 256.0;
+    let v0 = yt / 256.0;
+    let v1 = (yt + 15.99 * h) / 256.0;
+
+    let x0 = x + 0.5 - 0.45;
+    let x1 = x + 0.5 + 0.45;
+    let z0 = z + 0.5 - 0.45;
+    let z1 = z + 0.5 + 0.45;
+
+    t.vertex_uv(x0, y + h, z0, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x1, y + h, z1, u1, v0);
+
+    t.vertex_uv(x1, y + h, z1, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x0, y + h, z0, u1, v0);
+
+    t.vertex_uv(x0, y + h, z1, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x1, y + h, z0, u1, v0);
+
+    t.vertex_uv(x1, y + h, z0, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x0, y + h, z1, u1, v0);
+}
+
+/// 源 `TileRenderer::tesselateStemDirTexture`（`TileRenderer.cpp:459-508`）。
+///
+/// **8 个输入顶点**（2 组四边形）。
+///
+/// # 易错点
+///
+/// 1. 贴图 **+16** 换行（源 `getTexture(0, data) + 16`）；
+/// 2. 形状是**满格**（x0=x, x1=x+1），非 0.05/0.95；
+/// 3. `(dir + 1) / 2 % 2 == 1` 是**整数除法**，交换 u0/u1；
+/// 4. `dir < 2` → 竖面在 z=zm；`dir >= 2` → 竖面在 x=xm。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_stem_dir_texture(
+    t: &mut Tesselator,
+    tex: i32,
+    dir: i32,
+    h: f32,
+    x: f32,
+    y: f32,
+    z: f32,
+    fixed_texture: Option<i32>,
+) {
+    // 源：tex = getTexture(0, data) + 16
+    let tex = fixed_texture.unwrap_or(tex + 16);
+    let xt = ((tex & 0xf) << 4) as f32;
+    let yt = (tex & 0xf0) as f32;
+    let u0 = xt / 256.0;
+    let u1 = (xt + 15.99) / 256.0;
+    let v0 = yt / 256.0;
+    let v1 = (yt + 15.99 * h) / 256.0;
+
+    // 满格形状
+    let x0 = x + 0.5 - 0.5;
+    let x1 = x + 0.5 + 0.5;
+    let z0 = z + 0.5 - 0.5;
+    let z1 = z + 0.5 + 0.5;
+
+    let xm = x + 0.5;
+    let zm = z + 0.5;
+
+    // 整数除法：(dir + 1) / 2 % 2 == 1 ⇒ 交换 u0/u1
+    let (u0, u1) = if (dir + 1) / 2 % 2 == 1 {
+        (u1, u0)
+    } else {
+        (u0, u1)
+    };
+
+    if dir < 2 {
+        t.vertex_uv(x0, y + h, zm, u0, v0);
+        t.vertex_uv(x0, y + 0.0, zm, u0, v1);
+        t.vertex_uv(x1, y + 0.0, zm, u1, v1);
+        t.vertex_uv(x1, y + h, zm, u1, v0);
+
+        t.vertex_uv(x1, y + h, zm, u1, v0);
+        t.vertex_uv(x1, y + 0.0, zm, u1, v1);
+        t.vertex_uv(x0, y + 0.0, zm, u0, v1);
+        t.vertex_uv(x0, y + h, zm, u0, v0);
+    } else {
+        t.vertex_uv(xm, y + h, z1, u0, v0);
+        t.vertex_uv(xm, y + 0.0, z1, u0, v1);
+        t.vertex_uv(xm, y + 0.0, z0, u1, v1);
+        t.vertex_uv(xm, y + h, z0, u1, v0);
+
+        t.vertex_uv(xm, y + h, z0, u1, v0);
+        t.vertex_uv(xm, y + 0.0, z0, u1, v1);
+        t.vertex_uv(xm, y + 0.0, z1, u0, v1);
+        t.vertex_uv(xm, y + h, z1, u0, v0);
+    }
+}
+
+/// 源 `TileRenderer::tesselateStemInWorld`（`TileRenderer.cpp:307-329`）。
+///
+/// `dir` / `yy1` 由调用方经 `updateShape` / `getConnectDir` 计算后传入
+///（mc-world 职责，渲染层不维护方块状态）。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_stem_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    dir: i32,
+    yy1: f32,
+    tex: i32,
+    fixed_texture: Option<i32>,
+) -> bool {
+    let br = level.get_brightness(x, y, z);
+    let col = level.get_color(x, y, z);
+    let r = ((col >> 16) & 0xff) as f32 / 255.0;
+    let g = ((col >> 8) & 0xff) as f32 / 255.0;
+    let b = (col & 0xff) as f32 / 255.0;
+    t.color_f32_rgb(br * r, br * g, br * b);
+
+    // 源：y - 1 / 16.0f = y - 0.0625f
+    let yf = y as f32 - 1.0 / 16.0;
+    let xf = x as f32;
+    let zf = z as f32;
+
+    if dir < 0 {
+        tesselate_stem_texture(t, tex, yy1, xf, yf, zf, fixed_texture);
+    } else {
+        tesselate_stem_texture(t, tex, 0.5, xf, yf, zf, fixed_texture);
+        tesselate_stem_dir_texture(t, tex, dir, yy1, xf, yf, zf, fixed_texture);
+    }
+    true
+}
+
+/// 源 `TileRenderer::tesselateLadderInWorld`（`TileRenderer.cpp:222-270`）。
+///
+/// `face`（`getData`）：5=NORTH 侧、4=WEST 侧、3=SOUTH 侧、2=EAST 侧，
+/// 只渲染对应面（顶点坐标偏移见源，逐行对照）。
+pub fn tesselate_ladder_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    tex: i32,
+    fixed_texture: Option<i32>,
+) -> bool {
+    let tex = fixed_texture.unwrap_or(tex);
+    let br = level.get_brightness(x, y, z);
+    t.color_f32_rgb(br, br, br);
+
+    let xt = ((tex & 0xf) << 4) as f32;
+    let yt = (tex & 0xf0) as f32;
+    let u0 = xt / 256.0;
+    let u1 = (xt + 15.99) / 256.0;
+    let v0 = yt / 256.0;
+    let v1 = (yt + 15.99) / 256.0;
+
+    let face = level.get_data(x, y, z);
+    let o = 0.0 / 16.0;
+    let r = 0.05f32;
+    let xf = x as f32;
+    let yf = y as f32;
+    let zf = z as f32;
+
+    if face == 5 {
+        t.vertex_uv(xf + r, yf + 1.0 + o, zf + 1.0 + o, u0, v0);
+        t.vertex_uv(xf + r, yf + 0.0 - o, zf + 1.0 + o, u0, v1);
+        t.vertex_uv(xf + r, yf + 0.0 - o, zf + 0.0 - o, u1, v1);
+        t.vertex_uv(xf + r, yf + 1.0 + o, zf + 0.0 - o, u1, v0);
+    }
+    if face == 4 {
+        t.vertex_uv(xf + 1.0 - r, yf + 0.0 - o, zf + 1.0 + o, u1, v1);
+        t.vertex_uv(xf + 1.0 - r, yf + 1.0 + o, zf + 1.0 + o, u1, v0);
+        t.vertex_uv(xf + 1.0 - r, yf + 1.0 + o, zf + 0.0 - o, u0, v0);
+        t.vertex_uv(xf + 1.0 - r, yf + 0.0 - o, zf + 0.0 - o, u0, v1);
+    }
+    if face == 3 {
+        t.vertex_uv(xf + 1.0 + o, yf + 0.0 - o, zf + r, u1, v1);
+        t.vertex_uv(xf + 1.0 + o, yf + 1.0 + o, zf + r, u1, v0);
+        t.vertex_uv(xf + 0.0 - o, yf + 1.0 + o, zf + r, u0, v0);
+        t.vertex_uv(xf + 0.0 - o, yf + 0.0 - o, zf + r, u0, v1);
+    }
+    if face == 2 {
+        t.vertex_uv(xf + 1.0 + o, yf + 1.0 + o, zf + 1.0 - r, u0, v0);
+        t.vertex_uv(xf + 1.0 + o, yf + 0.0 - o, zf + 1.0 - r, u0, v1);
+        t.vertex_uv(xf + 0.0 - o, yf + 0.0 - o, zf + 1.0 - r, u1, v1);
+        t.vertex_uv(xf + 0.0 - o, yf + 1.0 + o, zf + 1.0 - r, u1, v0);
+    }
+    true
+}
+
+/// 源 `TileRenderer::tesselateRowTexture`（`TileRenderer.cpp:2749-2811`）。
+///
+/// **32 个输入顶点**（8 组四边形）：先两个 x 方向薄片（x0/x1），再两个 z 方向薄片。
+pub fn tesselate_row_texture(
+    t: &mut Tesselator,
+    tex: i32,
+    x: f32,
+    y: f32,
+    z: f32,
+    fixed_texture: Option<i32>,
+) {
+    let tex = fixed_texture.unwrap_or(tex);
+    let xt = ((tex & 0xf) << 4) as f32;
+    let yt = (tex & 0xf0) as f32;
+    let u0 = xt / 256.0;
+    let u1 = (xt + 15.99) / 256.0;
+    let v0 = yt / 256.0;
+    let v1 = (yt + 15.99) / 256.0;
+
+    // 第一组：x 方向两片（宽 0.5，z 满格）
+    let x0 = x + 0.5 - 0.25;
+    let x1 = x + 0.5 + 0.25;
+    let z0 = z + 0.5 - 0.5;
+    let z1 = z + 0.5 + 0.5;
+
+    t.vertex_uv(x0, y + 1.0, z0, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x0, y + 1.0, z1, u1, v0);
+
+    t.vertex_uv(x0, y + 1.0, z1, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x0, y + 1.0, z0, u1, v0);
+
+    t.vertex_uv(x1, y + 1.0, z1, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x1, y + 1.0, z0, u1, v0);
+
+    t.vertex_uv(x1, y + 1.0, z0, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x1, y + 1.0, z1, u1, v0);
+
+    // 第二组：z 方向两片（宽 0.5，x 满格）
+    let x0 = x + 0.5 - 0.5;
+    let x1 = x + 0.5 + 0.5;
+    let z0 = z + 0.5 - 0.25;
+    let z1 = z + 0.5 + 0.25;
+
+    t.vertex_uv(x0, y + 1.0, z0, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x1, y + 1.0, z0, u1, v0);
+
+    t.vertex_uv(x1, y + 1.0, z0, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z0, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z0, u1, v1);
+    t.vertex_uv(x0, y + 1.0, z0, u1, v0);
+
+    t.vertex_uv(x1, y + 1.0, z1, u0, v0);
+    t.vertex_uv(x1, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x0, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x0, y + 1.0, z1, u1, v0);
+
+    t.vertex_uv(x0, y + 1.0, z1, u0, v0);
+    t.vertex_uv(x0, y + 0.0, z1, u0, v1);
+    t.vertex_uv(x1, y + 0.0, z1, u1, v1);
+    t.vertex_uv(x1, y + 1.0, z1, u1, v0);
+}
+
+/// 源 `TileRenderer::tesselateRowInWorld`（`TileRenderer.cpp:1735-1741`）。
+pub fn tesselate_row_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    tex: i32,
+    fixed_texture: Option<i32>,
+) -> bool {
+    let br = level.get_brightness(x, y, z);
+    t.color_f32_rgb(br, br, br);
+    // 源：y - 1 / 16.0f = y - 0.0625f
+    tesselate_row_texture(
+        t,
+        tex,
+        x as f32,
+        y as f32 - 1.0 / 16.0,
+        z as f32,
+        fixed_texture,
+    );
+    true
 }

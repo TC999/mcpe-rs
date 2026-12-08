@@ -116,6 +116,17 @@ pub trait RenderLevel {
     fn get_material_kind(&self, _x: i32, _y: i32, _z: i32) -> MaterialKind {
         MaterialKind::NonSolid
     }
+
+    /// 源 `Level::getTile(x, y, z)`（PORT-RENDER-006 栅栏连接判断使用）。默认 0（空气）。
+    fn get_tile(&self, _x: i32, _y: i32, _z: i32) -> i32 {
+        0
+    }
+
+    /// 源语义「`material->isSolidBlocking() && isCubeShaped() && material != vegetable`」
+    /// （`FenceTile.h:109-110`）。默认 false。
+    fn can_fence_connect(&self, _tile_id: i32) -> bool {
+        false
+    }
 }
 
 /// 材质类别（源 `Material` 的渲染相关语义子集）。
@@ -1262,4 +1273,437 @@ pub fn tesselate_water_in_world<L: RenderLevel + ?Sized>(
     }
 
     changed
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 仙人掌/栅栏/栅栏门（PORT-RENDER-006）
+// 源 `TileRenderer.cpp:1088-1195`（cactus）、`:1197-1250`（fence）、`:1252-1445`（gate）
+// 源 `FenceTile.h:102-114`（connectsTo）、`FenceGateTile.h:89-95`（isOpen/getDirection）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 源 `Direction` 常量（`Direction.h:10-13`）。
+pub mod direction {
+    pub const SOUTH: i32 = 0;
+    pub const WEST: i32 = 1;
+    pub const NORTH: i32 = 2;
+    pub const EAST: i32 = 3;
+}
+
+/// 源 `FenceGateTile::isOpen(data)`（`FenceGateTile.h:89-91`）：`(data & 4) != 0`。
+pub fn fence_gate_is_open(data: i32) -> bool {
+    (data & 4) != 0
+}
+
+/// 源 `FenceGateTile::getDirection(data)`（`FenceGateTile.h:93-95`）：`data & 3`。
+pub fn fence_gate_direction(data: i32) -> i32 {
+    data & 3
+}
+
+/// 源 `FenceTile::connectsTo(level, x, y, z)`（`FenceTile.h:102-114`）。
+///
+/// 邻居是同类栅栏或栅栏门 → 连接；邻居方块「固体且 cube 形状且非植物」→ 连接。
+/// `self_id` 为栅栏自身 id，`fence_gate_id` 为栅栏门 id。
+pub fn fence_connects_to<L: RenderLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    self_id: i32,
+    fence_gate_id: i32,
+) -> bool {
+    let tile = level.get_tile(x, y, z);
+    if tile == self_id || tile == fence_gate_id {
+        return true;
+    }
+    if tile > 0 {
+        return level.can_fence_connect(tile);
+    }
+    false
+}
+
+/// 源 `TileRenderer::tesselateCactusInWorld`（`TileRenderer.cpp:1096-1195`）。
+///
+/// 与普通方块相同的六面亮度逻辑，**侧面内缩 1/16**：
+/// NORTH +z、SOUTH -z、WEST +x、EAST -x（渲染前 add，渲染后复位）。
+/// DOWN/UP 不内缩。颜色来自 `getColor`（调用方解包后传入 r/g/b）。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_cactus_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    no_culling: bool,
+    texture: &dyn Fn(BlockFace) -> i32,
+    fixed_texture: Option<i32>,
+) -> bool {
+    let c10 = 0.5f32;
+    let c11 = 1.0f32;
+    let c2 = 0.8f32;
+    let c3 = 0.6f32;
+
+    let r10 = c10 * r;
+    let r11 = c11 * r;
+    let r2 = c2 * r;
+    let r3 = c3 * r;
+    let g10 = c10 * g;
+    let g11 = c11 * g;
+    let g2 = c2 * g;
+    let g3 = c3 * g;
+    let b10 = c10 * b;
+    let b11 = c11 * b;
+    let b2 = c2 * b;
+    let b3 = c3 * b;
+
+    let s = 1.0 / 16.0;
+    let xf = x as f32;
+    let yf = y as f32;
+    let zf = z as f32;
+
+    // 仙人掌形状：1/16 内缩（除 UP 面为 15/16）
+    let params = FaceParams::new(
+        1.0 / 16.0,
+        0.0,
+        1.0 / 16.0,
+        15.0 / 16.0,
+        15.0 / 16.0,
+        15.0 / 16.0,
+    );
+
+    let center_brightness = level.get_brightness(x, y, z);
+
+    let mut changed = false;
+
+    // DOWN（不内缩）
+    if no_culling || level.should_render_face(x, y - 1, z, BlockFace::Down) {
+        let br = level.get_brightness(x, y - 1, z);
+        t.color_f32_rgb(r10 * br, g10 * br, b10 * br);
+        render_face_down(
+            t,
+            &params,
+            xf,
+            yf,
+            zf,
+            texture(BlockFace::Down),
+            fixed_texture,
+        );
+        changed = true;
+    }
+
+    // UP（不内缩，双条件亮度替换）
+    if no_culling || level.should_render_face(x, y + 1, z, BlockFace::Up) {
+        let mut br = level.get_brightness(x, y + 1, z);
+        // 仙人掌 yy1 = 15/16 ≠ 1 且非液体 → 替换为中心亮度
+        if params.yy1 != 1.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(r11 * br, g11 * br, b11 * br);
+        render_face_up(
+            t,
+            &params,
+            xf,
+            yf,
+            zf,
+            texture(BlockFace::Up),
+            fixed_texture,
+        );
+        changed = true;
+    }
+
+    // NORTH（+z 内缩）
+    if no_culling || level.should_render_face(x, y, z - 1, BlockFace::North) {
+        let mut br = level.get_brightness(x, y, z - 1);
+        if params.zz0 > 0.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(r2 * br, g2 * br, b2 * br);
+        t.add_offset(0.0, 0.0, s);
+        render_north(
+            t,
+            &params,
+            xf,
+            yf,
+            zf,
+            texture(BlockFace::North),
+            fixed_texture,
+        );
+        t.add_offset(0.0, 0.0, -s);
+        changed = true;
+    }
+
+    // SOUTH（-z 内缩）
+    if no_culling || level.should_render_face(x, y, z + 1, BlockFace::South) {
+        let mut br = level.get_brightness(x, y, z + 1);
+        if params.zz1 < 1.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(r2 * br, g2 * br, b2 * br);
+        t.add_offset(0.0, 0.0, -s);
+        render_south(
+            t,
+            &params,
+            xf,
+            yf,
+            zf,
+            texture(BlockFace::South),
+            fixed_texture,
+        );
+        t.add_offset(0.0, 0.0, s);
+        changed = true;
+    }
+
+    // WEST（+x 内缩）
+    if no_culling || level.should_render_face(x - 1, y, z, BlockFace::West) {
+        let mut br = level.get_brightness(x - 1, y, z);
+        if params.xx0 > 0.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(r3 * br, g3 * br, b3 * br);
+        t.add_offset(s, 0.0, 0.0);
+        render_west(
+            t,
+            &params,
+            xf,
+            yf,
+            zf,
+            texture(BlockFace::West),
+            fixed_texture,
+        );
+        t.add_offset(-s, 0.0, 0.0);
+        changed = true;
+    }
+
+    // EAST（-x 内缩）
+    if no_culling || level.should_render_face(x + 1, y, z, BlockFace::East) {
+        let mut br = level.get_brightness(x + 1, y, z);
+        if params.xx1 < 1.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(r3 * br, g3 * br, b3 * br);
+        t.add_offset(-s, 0.0, 0.0);
+        render_east(
+            t,
+            &params,
+            xf,
+            yf,
+            zf,
+            texture(BlockFace::East),
+            fixed_texture,
+        );
+        t.add_offset(s, 0.0, 0.0);
+        changed = true;
+    }
+
+    changed
+}
+
+/// 源 `TileRenderer::tesselateFenceInWorld`（`TileRenderer.cpp:1197-1250`）。
+///
+/// **三段式**：主体（6/16..10/16 柱）+ 上横档（12/16..15/16）+ 下横档（6/16..9/16）。
+/// 每段独立 `setShape` 后调用完整的 `tesselateBlockInWorld`。
+/// 孤立栅栏（四向无连接）强制 `vertical = true`。
+///
+/// `connects`：`[l, r, u, d]`（西/东/北/南），由 `fence_connects_to` 计算。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_fence_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    connects: [bool; 4],
+    r: f32,
+    g: f32,
+    b: f32,
+    no_culling: bool,
+    texture: &dyn Fn(BlockFace) -> i32,
+) -> bool {
+    // 源恒返回 true
+    let changed = true;
+
+    let (l, r_conn, u, d) = (connects[0], connects[1], connects[2], connects[3]);
+    // 源：vertical = l||r；horizontal = u||d；两者都假时 vertical 强制为 true
+    let vertical = l || r_conn || !(l || r_conn || u || d);
+    let horizontal = u || d;
+
+    let pillar_a = 6.0 / 16.0;
+    let pillar_b = 10.0 / 16.0;
+
+    let tess_shape = |t: &mut Tesselator, params: FaceParams| {
+        tesselate_block_in_world(
+            t, level, &params, x, y, z, r, g, b, false, // is_grass
+            false, // is_liquid
+            no_culling, texture, None,
+        );
+    };
+
+    // 第一段：主体柱
+    tess_shape(
+        t,
+        FaceParams::new(pillar_a, 0.0, pillar_a, pillar_b, 1.0, pillar_b),
+    );
+
+    let a2 = 7.0 / 16.0;
+    let b2 = 9.0 / 16.0;
+    let x0 = if l { 0.0 } else { a2 };
+    let x1 = if r_conn { 1.0 } else { b2 };
+    let z0 = if u { 0.0 } else { a2 };
+    let z1 = if d { 1.0 } else { b2 };
+
+    // 第二段：上横档（12/16..15/16）
+    if vertical {
+        tess_shape(t, FaceParams::new(x0, 12.0 / 16.0, a2, x1, 15.0 / 16.0, b2));
+    }
+    if horizontal {
+        tess_shape(t, FaceParams::new(a2, 12.0 / 16.0, z0, b2, 15.0 / 16.0, z1));
+    }
+
+    // 第三段：下横档（6/16..9/16）
+    if vertical {
+        tess_shape(t, FaceParams::new(x0, 6.0 / 16.0, a2, x1, 9.0 / 16.0, b2));
+    }
+    if horizontal {
+        tess_shape(t, FaceParams::new(a2, 6.0 / 16.0, z0, b2, 9.0 / 16.0, z1));
+    }
+
+    changed
+}
+
+/// 源 `TileRenderer::tesselateFenceGateInWorld`（`TileRenderer.cpp:1252-1445`）。
+///
+/// **边柱（2 段）永远渲染**；中央板仅关闭时渲染（EAST/WEST 方向 6 段、
+/// NORTH/SOUTH 方向 6 段）；**打开时按方向渲染斜向门板（6 段）**。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_fence_gate_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    data: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    no_culling: bool,
+    texture: &dyn Fn(BlockFace) -> i32,
+) -> bool {
+    let is_open = fence_gate_is_open(data);
+    let dir = fence_gate_direction(data);
+
+    let h00 = 6.0 / 16.0;
+    let h01 = 9.0 / 16.0;
+    let h10 = 12.0 / 16.0;
+    let h11 = 15.0 / 16.0;
+    let h20 = 5.0 / 16.0;
+    let h21 = 1.0;
+
+    let tess_shape = |t: &mut Tesselator, params: FaceParams| {
+        tesselate_block_in_world(
+            t, level, &params, x, y, z, r, g, b, false, false, no_culling, texture, None,
+        );
+    };
+
+    // 边柱（永远渲染）
+    if dir == direction::EAST || dir == direction::WEST {
+        let x0 = 7.0 / 16.0;
+        let x1 = 9.0 / 16.0;
+        tess_shape(t, FaceParams::new(x0, h20, 0.0, x1, h21, 2.0 / 16.0));
+        tess_shape(t, FaceParams::new(x0, h20, 14.0 / 16.0, x1, h21, 1.0));
+    } else {
+        let z0 = 7.0 / 16.0;
+        let z1 = 9.0 / 16.0;
+        tess_shape(t, FaceParams::new(0.0, h20, z0, 2.0 / 16.0, h21, z1));
+        tess_shape(t, FaceParams::new(14.0 / 16.0, h20, z0, 1.0, h21, z1));
+    }
+
+    if !is_open {
+        // 关闭：中央板
+        if dir == direction::EAST || dir == direction::WEST {
+            let x0 = 7.0 / 16.0;
+            let x1 = 9.0 / 16.0;
+            tess_shape(t, FaceParams::new(x0, h00, 6.0 / 16.0, x1, h11, 8.0 / 16.0));
+            tess_shape(
+                t,
+                FaceParams::new(x0, h00, 8.0 / 16.0, x1, h11, 10.0 / 16.0),
+            );
+            tess_shape(
+                t,
+                FaceParams::new(x0, h00, 10.0 / 16.0, x1, h01, 14.0 / 16.0),
+            );
+            tess_shape(
+                t,
+                FaceParams::new(x0, h10, 10.0 / 16.0, x1, h11, 14.0 / 16.0),
+            );
+            tess_shape(t, FaceParams::new(x0, h00, 2.0 / 16.0, x1, h01, 6.0 / 16.0));
+            tess_shape(t, FaceParams::new(x0, h10, 2.0 / 16.0, x1, h11, 6.0 / 16.0));
+        } else {
+            let z0 = 7.0 / 16.0;
+            let z1 = 9.0 / 16.0;
+            tess_shape(t, FaceParams::new(6.0 / 16.0, h00, z0, 8.0 / 16.0, h11, z1));
+            tess_shape(
+                t,
+                FaceParams::new(8.0 / 16.0, h00, z0, 10.0 / 16.0, h11, z1),
+            );
+            tess_shape(
+                t,
+                FaceParams::new(10.0 / 16.0, h00, z0, 14.0 / 16.0, h01, z1),
+            );
+            tess_shape(
+                t,
+                FaceParams::new(10.0 / 16.0, h10, z0, 14.0 / 16.0, h11, z1),
+            );
+            tess_shape(t, FaceParams::new(2.0 / 16.0, h00, z0, 6.0 / 16.0, h01, z1));
+            tess_shape(t, FaceParams::new(2.0 / 16.0, h10, z0, 6.0 / 16.0, h11, z1));
+        }
+    } else {
+        // 打开：斜向门板
+        match dir {
+            direction::EAST => {
+                let (z00, z01, z10, z11) = (0.0, 2.0 / 16.0, 14.0 / 16.0, 1.0);
+                let (x0, x1, x2) = (9.0 / 16.0, 13.0 / 16.0, 15.0 / 16.0);
+                tess_shape(t, FaceParams::new(x1, h00, z00, x2, h11, z01));
+                tess_shape(t, FaceParams::new(x1, h00, z10, x2, h11, z11));
+                tess_shape(t, FaceParams::new(x0, h00, z00, x1, h01, z01));
+                tess_shape(t, FaceParams::new(x0, h00, z10, x1, h01, z11));
+                tess_shape(t, FaceParams::new(x0, h10, z00, x1, h11, z01));
+                tess_shape(t, FaceParams::new(x0, h10, z10, x1, h11, z11));
+            }
+            direction::WEST => {
+                let (z00, z01, z10, z11) = (0.0, 2.0 / 16.0, 14.0 / 16.0, 1.0);
+                let (x0, x1, x2) = (1.0 / 16.0, 3.0 / 16.0, 7.0 / 16.0);
+                tess_shape(t, FaceParams::new(x0, h00, z00, x1, h11, z01));
+                tess_shape(t, FaceParams::new(x0, h00, z10, x1, h11, z11));
+                tess_shape(t, FaceParams::new(x1, h00, z00, x2, h01, z01));
+                tess_shape(t, FaceParams::new(x1, h00, z10, x2, h01, z11));
+                tess_shape(t, FaceParams::new(x1, h10, z00, x2, h11, z01));
+                tess_shape(t, FaceParams::new(x1, h10, z10, x2, h11, z11));
+            }
+            direction::SOUTH => {
+                let (x00, x01, x10, x11) = (0.0, 2.0 / 16.0, 14.0 / 16.0, 1.0);
+                let (z0, z1, z2) = (9.0 / 16.0, 13.0 / 16.0, 15.0 / 16.0);
+                tess_shape(t, FaceParams::new(x00, h00, z1, x01, h11, z2));
+                tess_shape(t, FaceParams::new(x10, h00, z1, x11, h11, z2));
+                tess_shape(t, FaceParams::new(x00, h00, z0, x01, h01, z1));
+                tess_shape(t, FaceParams::new(x10, h00, z0, x11, h01, z1));
+                tess_shape(t, FaceParams::new(x00, h10, z0, x01, h11, z1));
+                tess_shape(t, FaceParams::new(x10, h10, z0, x11, h11, z1));
+            }
+            _ => {
+                // NORTH
+                let (x00, x01, x10, x11) = (0.0, 2.0 / 16.0, 14.0 / 16.0, 1.0);
+                let (z0, z1, z2) = (1.0 / 16.0, 3.0 / 16.0, 7.0 / 16.0);
+                tess_shape(t, FaceParams::new(x00, h00, z0, x01, h11, z1));
+                tess_shape(t, FaceParams::new(x10, h00, z0, x11, h11, z1));
+                tess_shape(t, FaceParams::new(x00, h00, z1, x01, h01, z2));
+                tess_shape(t, FaceParams::new(x10, h00, z1, x11, h01, z2));
+                tess_shape(t, FaceParams::new(x00, h10, z1, x01, h11, z2));
+                tess_shape(t, FaceParams::new(x10, h10, z1, x11, h11, z2));
+            }
+        }
+    }
+
+    true
 }

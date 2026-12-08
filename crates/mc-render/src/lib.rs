@@ -2,3 +2,4 @@
 //! 对应源 `cpp/handheld/src/client/renderer`。
 
 pub mod tesselator;
+pub mod tile_renderer;

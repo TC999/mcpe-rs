@@ -108,6 +108,27 @@ pub trait RenderLevel {
     fn light_emission(&self, _tile_id: i32) -> i32 {
         0
     }
+
+    /// 源 `level->getMaterial(x, y, z)` 的类别判断（PORT-RENDER-005 起使用）。
+    ///
+    /// 供 `getWaterHeight` 做「材质相等 / `isSolid`」判断。
+    /// 默认 `MaterialKind::NonSolid`。
+    fn get_material_kind(&self, _x: i32, _y: i32, _z: i32) -> MaterialKind {
+        MaterialKind::NonSolid
+    }
+}
+
+/// 材质类别（源 `Material` 的渲染相关语义子集）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialKind {
+    /// 与当前液体同类（源 `m == this->material`）。
+    Water,
+    /// 岩浆（源 `Material::lava`，`getWaterHeight` 里按同类处理）。
+    Lava,
+    /// 固体（源 `tm->isSolid()` 为真）。
+    Solid,
+    /// 非固体（空气等，`getWaterHeight` 里 `h += 1`）。
+    NonSolid,
 }
 
 /// 计算 UV 范围（源各 `renderFace*` 的前半段）。
@@ -1037,4 +1058,208 @@ pub fn tesselate_row_in_world<L: RenderLevel + ?Sized>(
         fixed_texture,
     );
     true
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 水方块（PORT-RENDER-005）
+// 源 `TileRenderer.cpp:510-654`（tesselateWaterInWorld）、`:656-682`（getWaterHeight）
+// 源 `LiquidTile.h:16-21`（getHeight）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 源 `LiquidTile::getHeight(int d)`（`LiquidTile.h:16-21`）。
+///
+/// `if (d >= 8) d = 0; return (d + 1) / 9.0f`。
+pub fn liquid_get_height(d: i32) -> f32 {
+    let d = if d >= 8 { 0 } else { d };
+    (d + 1) as f32 / 9.0
+}
+
+/// 源 `TileRenderer::getWaterHeight`（`TileRenderer.cpp:656-682`）。
+///
+/// 四角采样（`(x,z), (x,z-1), (x+1,z), (x+1,z-1)`），
+/// 顶格同类材质 → 满高 1；同类材质按深度加权（`d >= 8 || d == 0` 时 **×10**）；
+/// 非固体邻居计 1 份。
+///
+/// `is_water`：true 时同类判定为 `MaterialKind::Water`，false 时为 `Lava`。
+pub fn get_water_height<L: RenderLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    is_water: bool,
+) -> f32 {
+    let self_kind = if is_water {
+        MaterialKind::Water
+    } else {
+        MaterialKind::Lava
+    };
+
+    let mut h = 0.0f32;
+    let mut count = 0.0f32;
+
+    for i in 0..4 {
+        // 源：xx = x - (i & 1); zz = z - ((i >> 1) & 1)
+        let xx = x - (i & 1);
+        let zz = z - ((i >> 1) & 1);
+
+        // 顶格是同类液体 → 满高
+        if level.get_material_kind(xx, y + 1, zz) == self_kind {
+            return 1.0;
+        }
+
+        let tm = level.get_material_kind(xx, y, zz);
+        if tm == self_kind {
+            let d = level.get_data(xx, y, zz);
+            if d >= 8 || d == 0 {
+                h += liquid_get_height(d) * 10.0;
+                count += 10.0;
+            }
+            h += liquid_get_height(d);
+            count += 1.0;
+        } else if tm != MaterialKind::Solid {
+            h += 1.0;
+            count += 1.0;
+        }
+    }
+
+    1.0 - h / count
+}
+
+/// 源 `TileRenderer::tesselateWaterInWorld`（`TileRenderer.cpp:510-654`）。
+///
+/// # 参数
+///
+/// - `h`：四角高度 `h0..h3`（调用方经 `getWaterHeight` 计算）
+/// - `angle`：坡角，`-1000` 表示无水流（调用方经 `getSlopeAngle` 计算）
+/// - `tex_up`：`getTexture(1, data)`（顶面）
+/// - `tex_up_slope`：`getTexture(2, data)`（有坡度时的波浪顶面）
+/// - `tex_side`：`getTexture(face + 2, data)`，face 0..3 → 索引 2..5
+///
+/// # 易错点
+///
+/// 1. 顶面 UV 分母是 **256.5f**（消除大海洋 fp 抖动的刻意设计）；
+/// 2. 侧面 `v01/v02` 用 `(1 - h)` 反转，`u1/v1` 减 `0.01f` 防渗色；
+/// 3. 侧面亮度取**邻居坐标**，`face < 2 → ×0.8`，`face >= 2 → ×0.6`；
+/// 4. 六面全不渲染 → 返回 `false`。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_water_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    h: [f32; 4],
+    angle: f32,
+    tex_up: i32,
+    tex_up_slope: i32,
+    tex_side: [i32; 4],
+) -> bool {
+    use mc_core::mth::{cos, sin};
+
+    let up = level.should_render_face(x, y + 1, z, BlockFace::Up);
+    let down = level.should_render_face(x, y - 1, z, BlockFace::Down);
+    let dirs = [
+        level.should_render_face(x, y, z - 1, BlockFace::North),
+        level.should_render_face(x, y, z + 1, BlockFace::South),
+        level.should_render_face(x - 1, y, z, BlockFace::West),
+        level.should_render_face(x + 1, y, z, BlockFace::East),
+    ];
+
+    if !up && !down && !dirs[0] && !dirs[1] && !dirs[2] && !dirs[3] {
+        return false;
+    }
+
+    let mut changed = false;
+    let c10 = 0.5f32;
+    let c11 = 1.0f32;
+    let c2 = 0.8f32;
+    let c3 = 0.6f32;
+
+    let xf = x as f32;
+    let yf = y as f32;
+    let zf = z as f32;
+
+    // ---- 顶面（UP）----
+    if up {
+        changed = true;
+        let tex = if angle > -999.0 { tex_up_slope } else { tex_up };
+        let xt = ((tex & 0xf) << 4) as f32;
+        let yt = (tex & 0xf0) as f32;
+
+        let mut uc = (xt + 0.5 * 16.0) / 256.0;
+        let mut vc = (yt + 0.5 * 16.0) / 256.0;
+        let mut angle = angle;
+        if angle < -999.0 {
+            angle = 0.0;
+        } else {
+            uc = (xt + 1.0 * 16.0) / 256.0;
+            vc = (yt + 1.0 * 16.0) / 256.0;
+        }
+        // ★ 分母 256.5f（源刻意设计，勿改）
+        let s = (sin(angle) * 8.0) / 256.5;
+        let c = (cos(angle) * 8.0) / 256.5;
+
+        let br = level.get_brightness(x, y, z);
+        t.color_f32_rgb(c11 * br, c11 * br, c11 * br);
+        t.vertex_uv(xf + 0.0, yf + h[0], zf + 0.0, uc - c - s, vc - c + s);
+        t.vertex_uv(xf + 0.0, yf + h[1], zf + 1.0, uc - c + s, vc + c + s);
+        t.vertex_uv(xf + 1.0, yf + h[2], zf + 1.0, uc + c + s, vc + c - s);
+        t.vertex_uv(xf + 1.0, yf + h[3], zf + 0.0, uc + c - s, vc - c - s);
+    }
+
+    // ---- 底面（DOWN）----
+    if down {
+        let br = level.get_brightness(x, y - 1, z);
+        t.color_f32_rgb(c10 * br, c10 * br, c10 * br);
+        // 水方块形状为满格（源 tt->yy0/yy1 在函数末尾复位为 0/1）
+        render_face_down(t, &FaceParams::FULL, xf, yf, zf, tex_side[2], None);
+        changed = true;
+    }
+
+    // ---- 四个侧面 ----
+    for face in 0..4 {
+        let (xt_n, zt_n) = match face {
+            0 => (x, z - 1),
+            1 => (x, z + 1),
+            2 => (x - 1, z),
+            _ => (x + 1, z),
+        };
+
+        let tex = tex_side[face];
+        let x_tex = ((tex & 0xf) << 4) as f32;
+        let y_tex = (tex & 0xf0) as f32;
+
+        if dirs[face] {
+            // 源的高度/坐标映射表（:597-625）
+            let (hh0, hh1, x0, x1, z0, z1) = match face {
+                0 => (h[0], h[3], xf, xf + 1.0, zf, zf),
+                1 => (h[2], h[1], xf + 1.0, xf, zf + 1.0, zf + 1.0),
+                2 => (h[1], h[0], xf, xf, zf + 1.0, zf),
+                _ => (h[3], h[2], xf + 1.0, xf + 1.0, zf, zf + 1.0),
+            };
+
+            changed = true;
+            let u0 = (x_tex + 0.0 * 16.0) / 256.0;
+            let u1 = (x_tex + 1.0 * 16.0 - 0.01) / 256.0;
+
+            let v01 = (y_tex + (1.0 - hh0) * 16.0) / 256.0;
+            let v02 = (y_tex + (1.0 - hh1) * 16.0) / 256.0;
+            let v1 = (y_tex + 1.0 * 16.0 - 0.01) / 256.0;
+
+            let mut br = level.get_brightness(xt_n, y, zt_n);
+            if face < 2 {
+                br *= c2;
+            } else {
+                br *= c3;
+            }
+
+            t.color_f32_rgb(c11 * br, c11 * br, c11 * br);
+            t.vertex_uv(x0, yf + hh0, z0, u0, v01);
+            t.vertex_uv(x1, yf + hh1, z1, u1, v02);
+            t.vertex_uv(x1, yf + 0.0, z1, u1, v1);
+            t.vertex_uv(x0, yf + 0.0, z0, u0, v1);
+        }
+    }
+
+    changed
 }

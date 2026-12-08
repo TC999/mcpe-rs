@@ -14,7 +14,7 @@
 //!    都**没有**覆写 `getAABB`，因此走 `Tile::getAABB` 的**满格**碰撞箱。
 //! 2. `FarmTile`(60) 的 `getAABB` **硬编码满格**，不读 `setShape` 设的 15/16 高度。
 
-use crate::phys::AABB;
+use crate::phys::{HitResult, Vec3, AABB};
 
 /// 源 `Level::DEPTH`。
 pub const DEPTH: i32 = 128;
@@ -935,4 +935,200 @@ fn door_shape(composite_data: i32, x: i32, y: i32, z: i32) -> AABB {
 pub fn door_aabb<L: CollisionLevel + ?Sized>(level: &L, x: i32, y: i32, z: i32) -> Option<AABB> {
     let composite = door_composite_data(level, x, y, z);
     Some(door_shape(composite, x, y, z))
+}
+
+// ============================ 射线拾取（PORT-WORLD-020）============================
+
+/// 源 `Tile::containsX`（`Tile.cpp:704-707`）。
+///
+/// **注意：判的是 y/z，不是 x**——因为 `clipX` 求出的点必然在 x 平面上。
+fn tile_contains_x(shape: &AABB, v: &Vec3) -> bool {
+    v.y >= shape.y0 && v.y <= shape.y1 && v.z >= shape.z0 && v.z <= shape.z1
+}
+
+/// 源 `Tile::containsY`（`Tile.cpp:709-712`）。
+fn tile_contains_y(shape: &AABB, v: &Vec3) -> bool {
+    v.x >= shape.x0 && v.x <= shape.x1 && v.z >= shape.z0 && v.z <= shape.z1
+}
+
+/// 源 `Tile::containsZ`（`Tile.cpp:714-717`）。
+fn tile_contains_z(shape: &AABB, v: &Vec3) -> bool {
+    v.x >= shape.x0 && v.x <= shape.x1 && v.y >= shape.y0 && v.y <= shape.y1
+}
+
+/// 源 `Tile::clip`（`Tile.cpp:398-452`）。
+///
+/// `shape` 是方块**局部**形状（`xx0..zz1`，值域 0..1）；
+/// 内部会把 `a`/`b` 平移到局部坐标求交，最后再平移回去。
+///
+/// 与 `AABB::clip`（PORT-WORLD-016）的区别：这里支持任意子形状，
+/// 且 `face` 的覆盖顺序同样「后者覆盖前者」。
+pub fn tile_clip(shape: &AABB, xt: i32, yt: i32, zt: i32, a: &Vec3, b: &Vec3) -> HitResult {
+    // 源：Vec3 sub((float)xt, (float)yt, (float)zt); Vec3 a = A - sub; Vec3 b = B - sub;
+    let sub = Vec3::new(xt as f32, yt as f32, zt as f32);
+    let la = Vec3::new(a.x - sub.x, a.y - sub.y, a.z - sub.z);
+    let lb = Vec3::new(b.x - sub.x, b.y - sub.y, b.z - sub.z);
+
+    let mut xh0 = Vec3::default();
+    let mut xh1 = Vec3::default();
+    let mut yh0 = Vec3::default();
+    let mut yh1 = Vec3::default();
+    let mut zh0 = Vec3::default();
+    let mut zh1 = Vec3::default();
+
+    let mut bxh0 = la.clip_x(&lb, shape.x0, &mut xh0);
+    let mut bxh1 = la.clip_x(&lb, shape.x1, &mut xh1);
+    let mut byh0 = la.clip_y(&lb, shape.y0, &mut yh0);
+    let mut byh1 = la.clip_y(&lb, shape.y1, &mut yh1);
+    let mut bzh0 = la.clip_z(&lb, shape.z0, &mut zh0);
+    let mut bzh1 = la.clip_z(&lb, shape.z1, &mut zh1);
+
+    if !bxh0 || !tile_contains_x(shape, &xh0) {
+        bxh0 = false;
+    }
+    if !bxh1 || !tile_contains_x(shape, &xh1) {
+        bxh1 = false;
+    }
+    if !byh0 || !tile_contains_y(shape, &yh0) {
+        byh0 = false;
+    }
+    if !byh1 || !tile_contains_y(shape, &yh1) {
+        byh1 = false;
+    }
+    if !bzh0 || !tile_contains_z(shape, &zh0) {
+        bzh0 = false;
+    }
+    if !bzh1 || !tile_contains_z(shape, &zh1) {
+        bzh1 = false;
+    }
+
+    // 取离起点 la 最近者；用下标等价源的指针比较
+    // 0=xh0 1=xh1 2=yh0 3=yh1 4=zh0 5=zh1
+    let cands = [
+        (bxh0, xh0),
+        (bxh1, xh1),
+        (byh0, yh0),
+        (byh1, yh1),
+        (bzh0, zh0),
+        (bzh1, zh1),
+    ];
+
+    let mut closest: Option<usize> = None;
+    for (i, (ok, v)) in cands.iter().enumerate() {
+        if !*ok {
+            continue;
+        }
+        match closest {
+            None => closest = Some(i),
+            Some(c) => {
+                if la.distance_to_sqr(v) < la.distance_to_sqr(&cands[c].1) {
+                    closest = Some(i);
+                }
+            }
+        }
+    }
+
+    let Some(idx) = closest else {
+        return HitResult::default();
+    };
+
+    // face 赋值顺序：后者覆盖前者
+    let mut face: i32 = -1;
+    if idx == 0 {
+        face = 4;
+    }
+    if idx == 1 {
+        face = 5;
+    }
+    if idx == 2 {
+        face = 0;
+    }
+    if idx == 3 {
+        face = 1;
+    }
+    if idx == 4 {
+        face = 2;
+    }
+    if idx == 5 {
+        face = 3;
+    }
+
+    // 交点平移回世界坐标
+    let hit = cands[idx].1;
+    let world = Vec3::new(hit.x + sub.x, hit.y + sub.y, hit.z + sub.z);
+    HitResult::new_tile(xt, yt, zt, face, world)
+}
+
+/// 源 `StairTile::DEAD_SPACES`（`StairTile.cpp:7-10`）。
+const STAIR_DEAD_SPACES: [[usize; 2]; 8] = [
+    [2, 6],
+    [3, 7],
+    [2, 3],
+    [6, 7],
+    [0, 4],
+    [1, 5],
+    [0, 1],
+    [4, 5],
+];
+
+/// 源 `StairTile::updateShape` 在 `isClipping` 时的子格形状
+/// （`StairTile.h:49-55`）：bit0=x 半格、bit1=y 半格、bit2=z 半格。
+fn stair_clip_cell_shape(step: usize) -> AABB {
+    let bx = (step % 2) as f32;
+    let by = ((step / 2) % 2) as f32;
+    let bz = ((step / 4) % 2) as f32;
+    AABB::new(
+        0.5 * bx,
+        0.5 * by,
+        0.5 * bz,
+        0.5 + 0.5 * bx,
+        0.5 + 0.5 * by,
+        0.5 + 0.5 * bz,
+    )
+}
+
+/// 源 `StairTile::clip`（`StairTile.cpp:198-237`）。
+///
+/// 对 8 个半格子格各做一次 `Tile::clip`，清掉两个死区，
+/// 然后取**离 `b` 最远**的命中（即离玩家最近）——注意与 `tile_clip` 方向相反。
+pub fn stair_clip<L: CollisionLevel + ?Sized>(
+    level: &L,
+    xt: i32,
+    yt: i32,
+    zt: i32,
+    a: &Vec3,
+    b: &Vec3,
+) -> HitResult {
+    let data = level.get_data(xt, yt, zt);
+    let dir = data & 0x3;
+    let upside_down = (data & STAIR_UPSIDEDOWN_BIT) == STAIR_UPSIDEDOWN_BIT;
+    let dead = STAIR_DEAD_SPACES[(dir + if upside_down { 4 } else { 0 }) as usize];
+
+    let mut results: [HitResult; 8] = [HitResult::default(); 8];
+    for (i, slot) in results.iter_mut().enumerate() {
+        let cell = stair_clip_cell_shape(i);
+        *slot = tile_clip(&cell, xt, yt, zt, a, b);
+    }
+
+    // 死区清零
+    results[dead[0]] = HitResult::default();
+    results[dead[1]] = HitResult::default();
+
+    // 取离 b 最远者（源：dist > closestDist，closestDist 初值 0）
+    let mut closest: Option<usize> = None;
+    let mut closest_dist = 0.0f32;
+    for (r, hit) in results.iter().enumerate() {
+        if hit.is_hit() {
+            let dist = hit.pos.distance_to_sqr(b);
+            if dist > closest_dist {
+                closest = Some(r);
+                closest_dist = dist;
+            }
+        }
+    }
+
+    match closest {
+        Some(r) => results[r],
+        None => HitResult::default(),
+    }
 }

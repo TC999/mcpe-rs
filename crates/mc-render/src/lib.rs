@@ -5,4 +5,5 @@ pub mod chunk_mesh;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod tesselator;
+pub mod texture;
 pub mod tile_renderer;

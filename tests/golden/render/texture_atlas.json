@@ -1,0 +1,8 @@
+{
+  "file": "assets/terrain.png",
+  "width": 256,
+  "height": 256,
+  "format": "rgba8",
+  "fnv1a64": "395f8a328ac3733b",
+  "note": "PNG 解码像素哈希（L1 确定性；解码器 image 0.25）。生成：PORT-RENDER-011"
+}

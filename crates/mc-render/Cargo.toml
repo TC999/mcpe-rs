@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 mc-core = { path = "../mc-core" }
 mc-world = { path = "../mc-world" }
+image = { workspace = true }
 
 [features]
 default = ["gpu"]
@@ -18,6 +19,14 @@ pollster = "0.4"
 
 [[test]]
 name = "gpu_upload"
+required-features = ["gpu"]
+
+[[test]]
+name = "gpu_render"
+required-features = ["gpu"]
+
+[[test]]
+name = "golden_texture"
 required-features = ["gpu"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

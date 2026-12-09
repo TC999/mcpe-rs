@@ -5,6 +5,8 @@ members = ["crates/mc-core", "crates/mc-world", "crates/mc-net", "crates/mc-rend
 [workspace.dependencies]
 # PORT-RENDER-009：渲染后端（02-architecture §12 白名单；ADR-001）
 wgpu = "22.1.0"
+# PORT-RENDER-011：PNG 解码（02-architecture §12 白名单「图像：image 替代 libpng」）
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [workspace.package]
 version = "0.1.0"

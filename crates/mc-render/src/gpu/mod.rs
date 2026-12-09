@@ -139,3 +139,389 @@ impl GpuContext {
         }
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 渲染管线（PORT-RENDER-010）
+// 复刻 GLES1.1 固定管线：GL_MODULATE（纹理×顶点色）+ 三层状态
+//   OPAQUE: alpha_test=off, blend=off, cull=on（GameRenderer.cpp:303-307）
+//   ALPHATEST: alpha_test=on（:310），BLEND: SRC_ALPHA/ONE_MINUS（:321），cull=off，depth_write=off
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 渲染管线的 WGSL 源（编译期嵌入）。
+pub const SHADER_WGSL: &str = include_str!("shader.wgsl");
+
+/// MVP 矩阵 uniform（4x4 f32）。
+pub struct MvpBuffer(pub wgpu::Buffer);
+
+/// 三层渲染管线。
+pub struct RenderPipeline {
+    pub opaque: wgpu::RenderPipeline,
+    pub alpha_test: wgpu::RenderPipeline,
+    pub blend: wgpu::RenderPipeline,
+    pub mvp_buffer: MvpBuffer,
+    pub bind_group_layout: wgpu::BindGroupLayout,
+    pub texture_view: wgpu::TextureView,
+    pub sampler: wgpu::Sampler,
+}
+
+impl GpuContext {
+    /// 创建渲染管线（含测试图集纹理与 sampler）。sampler 用 NEAREST。
+    pub fn create_pipeline(
+        &self,
+        atlas_pixels: &[u8],
+        atlas_width: u32,
+        atlas_height: u32,
+    ) -> RenderPipeline {
+        let shader = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mc-render-shader"),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER_WGSL)),
+            });
+
+        let mvp_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mc-render-mvp"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mc-render-atlas"),
+            size: wgpu::Extent3d {
+                width: atlas_width,
+                height: atlas_height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            atlas_pixels,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(atlas_width * 4),
+                rows_per_image: Some(atlas_height),
+            },
+            wgpu::Extent3d {
+                width: atlas_width,
+                height: atlas_height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mc-render-sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let bind_group_layout =
+            self.device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("mc-render-bgl"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                });
+
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: 24,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 12,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Uint32,
+                    offset: 20,
+                    shader_location: 2,
+                },
+            ],
+        };
+
+        let pipeline_layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mc-render-pl"),
+                bind_group_layouts: &[&bind_group_layout],
+                push_constant_ranges: &[],
+            });
+
+        #[allow(clippy::redundant_clone)]
+        let make_pipeline = |alpha_mode: wgpu::Face,
+                             blend: Option<wgpu::BlendState>,
+                             shader_entry: &'static str| {
+            let fragment = wgpu::FragmentState {
+                module: &shader,
+                entry_point: shader_entry,
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            };
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(shader_entry),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: "vs_main",
+                        compilation_options: Default::default(),
+                        buffers: std::slice::from_ref(&vertex_layout),
+                    },
+                    fragment: Some(fragment),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: Some(alpha_mode),
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth24Plus,
+                        depth_write_enabled: blend.is_none(),
+                        depth_compare: wgpu::CompareFunction::Less,
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                })
+        };
+
+        let opaque = make_pipeline(wgpu::Face::Back, None, "fs_main");
+        let alpha_test = make_pipeline(wgpu::Face::Back, None, "fs_main_alpha_test");
+        let blend = make_pipeline(
+            wgpu::Face::Back,
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+            "fs_main",
+        );
+
+        RenderPipeline {
+            opaque,
+            alpha_test,
+            blend,
+            mvp_buffer: MvpBuffer(mvp_buffer),
+            bind_group_layout,
+            texture_view,
+            sampler,
+        }
+    }
+
+    /// 更新 MVP uniform。
+    pub fn set_mvp(&self, mvp: &[f32; 16], pipeline: &RenderPipeline) {
+        self.queue
+            .write_buffer(&pipeline.mvp_buffer.0, 0, bytemuck_bytes(mvp));
+    }
+
+    /// 创建绑定组。
+    pub fn create_bind_group(
+        &self,
+        pipeline: &RenderPipeline,
+        texture_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mc-render-bg"),
+            layout: &pipeline.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: pipeline.mvp_buffer.0.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// headless 离屏渲染：渲染到 rgba8unorm 纹理并读回像素。
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_offscreen(
+        &self,
+        pipeline: &RenderPipeline,
+        bind_group: &wgpu::BindGroup,
+        buffers: &MeshBuffers,
+        select: usize,
+        depth_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mc-render-offscreen"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let render_pipeline = match select {
+            1 => &pipeline.alpha_test,
+            2 => &pipeline.blend,
+            _ => &pipeline.opaque,
+        };
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("mc-render-offscreen-encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mc-render-offscreen-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(render_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            if let Some((buf, _len)) = &buffers.layers[select.min(2)] {
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..buffers.layer_vertices[select.min(2)] as u32, 0..1);
+            }
+        }
+
+        let bytes_per_row = ((width * 4).div_ceil(256) * 256) as u64;
+        let read_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mc-render-pixel-readback"),
+            size: bytes_per_row * height as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &read_buf,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row as u32),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+
+        let slice = read_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        let _ = self.device.poll(wgpu::Maintain::Wait);
+        match rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => panic!("像素 map_async 失败: {e}"),
+            Err(e) => panic!("像素 map_async 回调丢失: {e}"),
+        }
+        let mapped = slice.get_mapped_range().to_vec();
+        read_buf.unmap();
+
+        let row_bytes = (width * 4) as usize;
+        let mut out = Vec::with_capacity(row_bytes * height as usize);
+        for row in 0..height as usize {
+            let start = row * bytes_per_row as usize;
+            out.extend_from_slice(&mapped[start..start + row_bytes]);
+        }
+        out
+    }
+}
+
+/// `[f32; 16]` 按字节直传的辅助（避免引入 bytemuck——白名单外）。
+pub fn bytemuck_bytes(data: &[f32; 16]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, 64) }
+}

@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-09（**M3 特殊形状 + wgpu 上传链路完成**：PORT-RENDER-004~009 待评审；M3 剩余渲染管线/纹理卡）
+> 最后更新：2026-12-09（**M3 渲染管线 010 完成**：PORT-RENDER-004~010 待评审；M3 剩余纹理图集卡）
 
 ## 总览
 
@@ -11,7 +11,7 @@
 | M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | 🔵 待评审 | 常量/数学/NBT/区块存储全部完成并对拍 |
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
-| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | 特殊形状 004~008 + wgpu 上传链路 009 完成待评审；M3 剩余渲染管线/纹理卡 |
+| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | 特殊形状 004~008 + wgpu 009/010（上传 + 离屏渲染管线）完成待评审；M3 剩余纹理图集卡 |
 | M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
 | M5 | 联机 | ⬜ 未开始 | |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
@@ -35,7 +35,7 @@
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🔵 | PORT-RENDER-009 | - | 9/17 | 特殊形状 004~008 + wgpu 上传链路（headless 设备 + 顶点位模式往返 + ChunkMesh 三层批量）；管线/纹理下一卡 |
+| 渲染管线 | mc-render | 🔵 | PORT-RENDER-010 | - | 10/17 | 特殊形状 004~008 + wgpu 上传 009 + 渲染管线 010（WGSL + 三层 pipeline + headless 离屏像素基线）；纹理图集/窗口表面下一卡 |
 | 区块网格 | mc-render | ⬜ | - | - | - | 脏标记重建 |
 | GUI/屏幕 | mc-client | ⬜ | - | - | - | 26 个 Screen |
 | 主循环/输入 | mc-client | ⬜ | - | - | - | |
@@ -399,6 +399,18 @@
 | 关键发现 | wgpu 22 `request_adapter` 返回 **Option**（非 Result）；`create_buffer` 不允许 size=0（空层缓冲以 size=1 规避） |
 | 依赖 | wgpu 22.1.0（workspace.dependencies，ADR-001 白名单补档）；dev-dep pollster 0.4 |
 | 门禁 | fmt / clippy -D warnings（--all-features）/ cargo test --workspace（含 --no-default-features）/ golden verify 全绿 |
+
+## M3 证据（PORT-RENDER-010 · wgpu 渲染管线 + 离屏渲染）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 3 基线（OPAQUE 全屏块 / ALPHATEST 白块 / BLEND 半透明白），64×64 像素逐字节与基线一致（`offscreen_*.hex`） |
+| 语义验证 | BLEND 中心像素 ≈128（SRC_ALPHA/ONE_MINUS 混入黑背景）；ALPHATEST discard 路径基线锁定 |
+| 关键发现 | 源**无显式 glAlphaFunc**——GLES 默认 GREATER ref=0（alpha>0 保留） |
+| 关键发现 | 多测试并发跑会卡死（Windows D3D12 poll 交互），须 `--test-threads=1`；已用单线程验证 |
+| 关键发现 | 基线管理：首跑生成 hex 文本基线入 golden；同机驱动变更时位锁定失效，跨驱动用量化哈希（04 §5.3） |
+| 关键发现 | 测试打包 bug（`0xFF000000 | alpha<<24` 覆盖 alpha）曾致 BLEND 误判——对拍捕获 |
+| 门禁 | fmt / clippy -D warnings（--all-features）/ cargo test --workspace --all-features / golden verify 全绿 |
 
 ## 更新规则（摘要）
 

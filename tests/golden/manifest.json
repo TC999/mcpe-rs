@@ -21,6 +21,7 @@
     {"fnv1a64": "cddd7f4cf4d0b7ce", "path": "render/special_shapes_a.json"},
     {"fnv1a64": "2aabf28b128e59f4", "path": "render/water.json"},
     {"fnv1a64": "e5e1fc32139d539c", "path": "render/special_shapes_b.json"},
+    {"fnv1a64": "c427dfac7b11db50", "path": "render/special_shapes_c.json"},
     {"fnv1a64": "29782cf0752800f7", "path": "dungeon/cases.json"},
     {"fnv1a64": "b0baa4fd5eda31cf", "path": "aabb/vec3.json"},
     {"fnv1a64": "07a2ecae99abf043", "path": "mth/cases.json"},

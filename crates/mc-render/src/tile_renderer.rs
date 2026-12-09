@@ -249,6 +249,9 @@ pub fn render_face_up(
 }
 
 /// 源 `TileRenderer::renderNorth`（`TileRenderer.cpp:1833-1879`）。
+///
+/// `x_flip`：源 `xFlipTexture`（PORT-RENDER-007 门/床使用），交换 u0/u1。
+#[allow(clippy::too_many_arguments)]
 pub fn render_north(
     t: &mut Tesselator,
     p: &FaceParams,
@@ -257,9 +260,13 @@ pub fn render_north(
     z: f32,
     tex: i32,
     fixed_texture: Option<i32>,
+    x_flip: bool,
 ) {
     let tex = fixed_texture.unwrap_or(tex);
-    let (u0, u1, v0, v1) = compute_uv(tex, p.xx0, p.xx1, true, p.yy0, p.yy1);
+    let (mut u0, mut u1, v0, v1) = compute_uv(tex, p.xx0, p.xx1, true, p.yy0, p.yy1);
+    if x_flip {
+        std::mem::swap(&mut u0, &mut u1);
+    }
 
     let x0 = x + p.xx0;
     let x1 = x + p.xx1;
@@ -274,6 +281,7 @@ pub fn render_north(
 }
 
 /// 源 `TileRenderer::renderSouth`（`TileRenderer.cpp:1882-1930`）。
+#[allow(clippy::too_many_arguments)]
 pub fn render_south(
     t: &mut Tesselator,
     p: &FaceParams,
@@ -282,9 +290,13 @@ pub fn render_south(
     z: f32,
     tex: i32,
     fixed_texture: Option<i32>,
+    x_flip: bool,
 ) {
     let tex = fixed_texture.unwrap_or(tex);
-    let (u0, u1, v0, v1) = compute_uv(tex, p.xx0, p.xx1, true, p.yy0, p.yy1);
+    let (mut u0, mut u1, v0, v1) = compute_uv(tex, p.xx0, p.xx1, true, p.yy0, p.yy1);
+    if x_flip {
+        std::mem::swap(&mut u0, &mut u1);
+    }
 
     let x0 = x + p.xx0;
     let x1 = x + p.xx1;
@@ -299,6 +311,7 @@ pub fn render_south(
 }
 
 /// 源 `TileRenderer::renderWest`（`TileRenderer.cpp:1932-1980`）。
+#[allow(clippy::too_many_arguments)]
 pub fn render_west(
     t: &mut Tesselator,
     p: &FaceParams,
@@ -307,10 +320,14 @@ pub fn render_west(
     z: f32,
     tex: i32,
     fixed_texture: Option<i32>,
+    x_flip: bool,
 ) {
     let tex = fixed_texture.unwrap_or(tex);
     // 侧面用 zz 作 U 轴
-    let (u0, u1, v0, v1) = compute_uv(tex, p.zz0, p.zz1, true, p.yy0, p.yy1);
+    let (mut u0, mut u1, v0, v1) = compute_uv(tex, p.zz0, p.zz1, true, p.yy0, p.yy1);
+    if x_flip {
+        std::mem::swap(&mut u0, &mut u1);
+    }
 
     let x0 = x + p.xx0;
     let y0 = y + p.yy0;
@@ -325,6 +342,7 @@ pub fn render_west(
 }
 
 /// 源 `TileRenderer::renderEast`（`TileRenderer.cpp:1982-2030`）。
+#[allow(clippy::too_many_arguments)]
 pub fn render_east(
     t: &mut Tesselator,
     p: &FaceParams,
@@ -333,9 +351,13 @@ pub fn render_east(
     z: f32,
     tex: i32,
     fixed_texture: Option<i32>,
+    x_flip: bool,
 ) {
     let tex = fixed_texture.unwrap_or(tex);
-    let (u0, u1, v0, v1) = compute_uv(tex, p.zz0, p.zz1, true, p.yy0, p.yy1);
+    let (mut u0, mut u1, v0, v1) = compute_uv(tex, p.zz0, p.zz1, true, p.yy0, p.yy1);
+    if x_flip {
+        std::mem::swap(&mut u0, &mut u1);
+    }
 
     let x1 = x + p.xx1;
     let y0 = y + p.yy0;
@@ -463,6 +485,7 @@ pub fn tesselate_block_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::North),
             fixed_texture,
+            false,
         );
         changed = true;
     }
@@ -482,6 +505,7 @@ pub fn tesselate_block_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::South),
             fixed_texture,
+            false,
         );
         changed = true;
     }
@@ -501,6 +525,7 @@ pub fn tesselate_block_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::West),
             fixed_texture,
+            false,
         );
         changed = true;
     }
@@ -520,6 +545,7 @@ pub fn tesselate_block_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::East),
             fixed_texture,
+            false,
         );
         changed = true;
     }
@@ -1276,6 +1302,738 @@ pub fn tesselate_water_in_world<L: RenderLevel + ?Sized>(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// 楼梯（PORT-RENDER-007）
+// 源 `TileRenderer.cpp:1621-1638`（stairs）、`StairTile.h:57-65`（setBaseShape）、
+// `StairTile.cpp:20-104`（setStepShape）、`:110-196`（setInnerPieceShape）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 源 `StairTile::UPSIDEDOWN_BIT` 与 `DIR_*`（`StairTile.h:24-30`）。
+pub mod stair {
+    pub const UPSIDEDOWN_BIT: i32 = 4;
+    pub const DIR_EAST: i32 = 0;
+    pub const DIR_WEST: i32 = 1;
+    pub const DIR_SOUTH: i32 = 2;
+    pub const DIR_NORTH: i32 = 3;
+}
+
+/// 源 `DoorTile` 位掩码（`DoorTile.h:20-25`）。
+pub mod door {
+    pub const C_DIR_MASK: i32 = 3;
+    pub const C_OPEN_MASK: i32 = 4;
+    pub const C_IS_UPPER_MASK: i32 = 8;
+    pub const C_RIGHT_HINGE_MASK: i32 = 16;
+}
+
+/// 源 `BedTile::HEAD_PIECE_DATA`（`BedTile.h:12`）。
+pub const BED_HEAD_PIECE_DATA: i32 = 0x8;
+
+/// 源 `Direction` 表（`Direction.cpp:4-23`，`Direction.h:10-13` 常量）。
+pub mod direction_tables {
+    /// direction（0=S 1=W 2=N 3=E）→ Facing（2=N 3=S 4=W 5=E）
+    pub const DIRECTION_FACING: [i32; 4] = [3, 4, 2, 5];
+    /// direction → 反方向
+    pub const DIRECTION_OPPOSITE: [i32; 4] = [2, 3, 0, 1];
+}
+
+/// 楼梯邻居查询接口（渲染层不维护方块状态）。
+pub trait StairsLevel: RenderLevel {
+    /// 查询 (x,y,z) 的方块 id 与 data；非楼梯 id 返回调用方约定值。
+    fn get_tile_and_data(&self, x: i32, y: i32, z: i32) -> (i32, i32);
+
+    /// 查询方块渲染形状（`Tile::getRenderShape`；10 = SHAPE_STAIRS）。
+    fn render_shape_of(&self, tile_id: i32) -> i32;
+}
+
+/// 源 `StairTile::isStairs`（`StairTile.h:67-69`）。
+fn stairs_is_stairs<L: StairsLevel + ?Sized>(level: &L, id: i32) -> bool {
+    id > 0 && level.render_shape_of(id) == 10
+}
+
+/// 楼梯形状计算（测试与调用方共用）。
+pub struct StairsShape;
+
+impl StairsShape {
+    /// 源 `StairTile::setBaseShape`（`StairTile.h:57-65`）。
+    pub fn base_shape(data: i32) -> FaceParams {
+        if (data & stair::UPSIDEDOWN_BIT) != 0 {
+            FaceParams::new(0.0, 0.5, 0.0, 1.0, 1.0, 1.0)
+        } else {
+            FaceParams::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)
+        }
+    }
+
+    /// 源 `StairTile::setStepShape`（`StairTile.cpp:20-104`）。返回 (形状, checkInnerPiece)。
+    pub fn step_shape<L: StairsLevel + ?Sized>(
+        level: &L,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> (FaceParams, bool) {
+        let data = level.get_data(x, y, z);
+        let dir = data & 0x3;
+
+        let (bottom, top) = if (data & stair::UPSIDEDOWN_BIT) != 0 {
+            (0.0f32, 0.5f32)
+        } else {
+            (0.5f32, 1.0f32)
+        };
+
+        let (mut west, mut east, mut north, mut south) = (0.0f32, 1.0f32, 0.0f32, 0.5f32);
+        let mut check_inner_piece = true;
+
+        // 源 isLockAttached（StairTile.h:71-78）：该位置是楼梯且 data 相同
+        let lock_attached = |lx: i32, lz: i32, d: i32| -> bool {
+            let (t, td) = level.get_tile_and_data(lx, y, lz);
+            stairs_is_stairs(level, t) && td == d
+        };
+
+        // 背面楼梯判定（源 isStairs(backTile) 且倒置位一致）
+        let back_check = |bx: i32, bz: i32| -> Option<i32> {
+            let (back_tile, back_data) = level.get_tile_and_data(bx, y, bz);
+            if stairs_is_stairs(level, back_tile)
+                && (data & stair::UPSIDEDOWN_BIT) == (back_data & stair::UPSIDEDOWN_BIT)
+            {
+                Some(back_data & 0x3)
+            } else {
+                None
+            }
+        };
+
+        match dir {
+            stair::DIR_EAST => {
+                west = 0.5;
+                south = 1.0;
+                if let Some(back_dir) = back_check(x + 1, z) {
+                    if back_dir == stair::DIR_NORTH && !lock_attached(x, z + 1, data) {
+                        south = 0.5;
+                        check_inner_piece = false;
+                    } else if back_dir == stair::DIR_SOUTH && !lock_attached(x, z - 1, data) {
+                        north = 0.5;
+                        check_inner_piece = false;
+                    }
+                }
+            }
+            stair::DIR_WEST => {
+                east = 0.5;
+                south = 1.0;
+                if let Some(back_dir) = back_check(x - 1, z) {
+                    if back_dir == stair::DIR_NORTH && !lock_attached(x, z + 1, data) {
+                        south = 0.5;
+                        check_inner_piece = false;
+                    } else if back_dir == stair::DIR_SOUTH && !lock_attached(x, z - 1, data) {
+                        north = 0.5;
+                        check_inner_piece = false;
+                    }
+                }
+            }
+            stair::DIR_SOUTH => {
+                north = 0.5;
+                south = 1.0;
+                if let Some(back_dir) = back_check(x, z + 1) {
+                    if back_dir == stair::DIR_WEST && !lock_attached(x + 1, z, data) {
+                        east = 0.5;
+                        check_inner_piece = false;
+                    } else if back_dir == stair::DIR_EAST && !lock_attached(x - 1, z, data) {
+                        west = 0.5;
+                        check_inner_piece = false;
+                    }
+                }
+            }
+            _ => {
+                // DIR_NORTH
+                if let Some(back_dir) = back_check(x, z - 1) {
+                    if back_dir == stair::DIR_WEST && !lock_attached(x + 1, z, data) {
+                        east = 0.5;
+                        check_inner_piece = false;
+                    } else if back_dir == stair::DIR_EAST && !lock_attached(x - 1, z, data) {
+                        west = 0.5;
+                        check_inner_piece = false;
+                    }
+                }
+            }
+        }
+
+        (
+            FaceParams::new(west, bottom, north, east, top, south),
+            check_inner_piece,
+        )
+    }
+
+    /// 源 `StairTile::setInnerPieceShape`（`StairTile.cpp:110-196`）。返回 Some(形状) 或 None。
+    pub fn inner_piece_shape<L: StairsLevel + ?Sized>(
+        level: &L,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<FaceParams> {
+        let data = level.get_data(x, y, z);
+        let dir = data & 0x3;
+
+        let (bottom, top) = if (data & stair::UPSIDEDOWN_BIT) != 0 {
+            (0.0f32, 0.5f32)
+        } else {
+            (0.5f32, 1.0f32)
+        };
+
+        let (mut west, mut east, mut north, mut south) = (0.0f32, 0.5f32, 0.5f32, 1.0f32);
+        let mut has_inner_piece = false;
+
+        let lock_attached = |lx: i32, lz: i32, d: i32| -> bool {
+            let (t, td) = level.get_tile_and_data(lx, y, lz);
+            stairs_is_stairs(level, t) && td == d
+        };
+
+        let mut front_check = |fx: i32, fz: i32| -> Option<(i32, i32, i32)> {
+            let (front_tile, front_data) = level.get_tile_and_data(fx, y, fz);
+            if stairs_is_stairs(level, front_tile)
+                && (data & stair::UPSIDEDOWN_BIT) == (front_data & stair::UPSIDEDOWN_BIT)
+            {
+                // (frontDir, west, east)
+                let (w, e) = if dir == stair::DIR_WEST {
+                    (0.5f32, 1.0f32)
+                } else {
+                    (west, east)
+                };
+                west = w;
+                east = e;
+                Some((front_data & 0x3, 0, 0))
+            } else {
+                None
+            }
+        };
+
+        match dir {
+            stair::DIR_EAST => {
+                if let Some((front_dir, _, _)) = front_check(x - 1, z) {
+                    if front_dir == stair::DIR_NORTH && !lock_attached(x, z - 1, data) {
+                        north = 0.0;
+                        south = 0.5;
+                        has_inner_piece = true;
+                    } else if front_dir == stair::DIR_SOUTH && !lock_attached(x, z + 1, data) {
+                        north = 0.5;
+                        south = 1.0;
+                        has_inner_piece = true;
+                    }
+                }
+            }
+            stair::DIR_WEST => {
+                if let Some((front_dir, _, _)) = front_check(x + 1, z) {
+                    if front_dir == stair::DIR_NORTH && !lock_attached(x, z - 1, data) {
+                        north = 0.0;
+                        south = 0.5;
+                        has_inner_piece = true;
+                    } else if front_dir == stair::DIR_SOUTH && !lock_attached(x, z + 1, data) {
+                        north = 0.5;
+                        south = 1.0;
+                        has_inner_piece = true;
+                    }
+                }
+            }
+            stair::DIR_SOUTH => {
+                if let Some((front_dir, _, _)) = front_check(x, z - 1) {
+                    north = 0.0;
+                    south = 0.5;
+                    if front_dir == stair::DIR_WEST && !lock_attached(x - 1, z, data) {
+                        has_inner_piece = true;
+                    } else if front_dir == stair::DIR_EAST && !lock_attached(x + 1, z, data) {
+                        west = 0.5;
+                        east = 1.0;
+                        has_inner_piece = true;
+                    }
+                }
+            }
+            _ => {
+                // DIR_NORTH
+                if let Some((front_dir, _, _)) = front_check(x, z + 1) {
+                    if front_dir == stair::DIR_WEST && !lock_attached(x - 1, z, data) {
+                        has_inner_piece = true;
+                    } else if front_dir == stair::DIR_EAST && !lock_attached(x + 1, z, data) {
+                        west = 0.5;
+                        east = 1.0;
+                        has_inner_piece = true;
+                    }
+                }
+            }
+        }
+
+        if has_inner_piece {
+            Some(FaceParams::new(west, bottom, north, east, top, south))
+        } else {
+            None
+        }
+    }
+}
+
+/// 楼梯渲染调度（源 `TileRenderer::tesselateStairsInWorld`，`TileRenderer.cpp:1621-1638`）。
+///
+/// 三段：基座 → 台阶 →（可选）内角件，每段独立 `tesselateBlockInWorld`。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_stairs_in_world<L: StairsLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    no_culling: bool,
+    texture: &dyn Fn(BlockFace) -> i32,
+) -> bool {
+    let tess = |t: &mut Tesselator, params: FaceParams| {
+        tesselate_block_in_world(
+            t, level, &params, x, y, z, r, g, b, false, false, no_culling, texture, None,
+        );
+    };
+
+    let base = StairsShape::base_shape(level.get_data(x, y, z));
+    tess(t, base);
+
+    let (step, check_inner_piece) = StairsShape::step_shape(level, x, y, z);
+    tess(t, step);
+
+    if check_inner_piece {
+        if let Some(inner) = StairsShape::inner_piece_shape(level, x, y, z) {
+            tess(t, inner);
+        }
+    }
+
+    true
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 门（PORT-RENDER-007）
+// 源 `DoorTile::setShape`（`DoorTile.cpp:77-104`）、`getTexture`（`:18-41`）、
+// `TileRenderer::tesselateDoorInWorld`（`TileRenderer.cpp:1640-1733`）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 源 `DoorTile::setShape(compositeData)`（`DoorTile.cpp:77-104`）。
+///
+/// r = 3/16；dir × open × rightHinge 16 种组合。默认形状 (0,0,0,1,2,1)。
+pub fn door_set_shape(composite_data: i32) -> FaceParams {
+    let r = 3.0 / 16.0;
+    let dir = composite_data & door::C_DIR_MASK;
+    let is_open = (composite_data & door::C_OPEN_MASK) != 0;
+    let has_right_hinge = (composite_data & door::C_RIGHT_HINGE_MASK) != 0;
+
+    // 源先 setShape(0, 0, 0, 1, 2, 1)（两格高占位），再按组合覆写。
+    // 渲染实际用覆写后的形状；dir 覆盖 0..3 的全部组合（if/else 链完整），
+    // 故默认值不可达——但保留语义：dir 合法时总有覆写。
+    match dir {
+        0 => {
+            if is_open {
+                if !has_right_hinge {
+                    FaceParams::new(0.0, 0.0, 0.0, 1.0, 1.0, r)
+                } else {
+                    FaceParams::new(0.0, 0.0, 1.0 - r, 1.0, 1.0, 1.0)
+                }
+            } else {
+                FaceParams::new(0.0, 0.0, 0.0, r, 1.0, 1.0)
+            }
+        }
+        1 => {
+            if is_open {
+                if !has_right_hinge {
+                    FaceParams::new(1.0 - r, 0.0, 0.0, 1.0, 1.0, 1.0)
+                } else {
+                    FaceParams::new(0.0, 0.0, 0.0, r, 1.0, 1.0)
+                }
+            } else {
+                FaceParams::new(0.0, 0.0, 0.0, 1.0, 1.0, r)
+            }
+        }
+        2 => {
+            if is_open {
+                if !has_right_hinge {
+                    FaceParams::new(0.0, 0.0, 1.0 - r, 1.0, 1.0, 1.0)
+                } else {
+                    FaceParams::new(0.0, 0.0, 0.0, 1.0, 1.0, r)
+                }
+            } else {
+                FaceParams::new(1.0 - r, 0.0, 0.0, 1.0, 1.0, 1.0)
+            }
+        }
+        _ => {
+            // dir == 3
+            if is_open {
+                if !has_right_hinge {
+                    FaceParams::new(0.0, 0.0, 0.0, r, 1.0, 1.0)
+                } else {
+                    FaceParams::new(1.0 - r, 0.0, 0.0, 1.0, 1.0, 1.0)
+                }
+            } else {
+                FaceParams::new(0.0, 0.0, 1.0 - r, 1.0, 1.0, 1.0)
+            }
+        }
+    }
+}
+
+/// 源 `DoorTile::getTexture`（`DoorTile.cpp:18-41`）的位运算部分（纯函数）。
+///
+/// 输入 `tex`（门的基准贴图）、`composite_data`、`face`（0..5）。
+/// 返回可正可负的贴图索引（负值 = x 翻转，`TileRenderer.cpp:1678-1681`）。
+///
+/// `is_upper` / `right_hinge` 由调用方从 compositeData 解出传入
+///（上下扇合并逻辑 `getCompositeData` 是 mc-world 职责）。
+pub fn door_get_texture(tex: i32, composite_data: i32, face: i32) -> i32 {
+    if face == 0 || face == 1 {
+        return tex;
+    }
+
+    let mut texture = tex;
+    if (composite_data & door::C_IS_UPPER_MASK) != 0 {
+        texture -= 16;
+    }
+
+    let dir = composite_data & door::C_DIR_MASK;
+    let is_open = (composite_data & door::C_OPEN_MASK) != 0;
+    // 源 :27-38：先按 dir/face 组合取负，关闭时右铰链**再取负一次**（可抵消）
+    let negate_by_dir = if is_open {
+        (dir == 0 && face == 2)
+            || (dir == 1 && face == 5)
+            || (dir == 2 && face == 3)
+            || (dir == 3 && face == 4)
+    } else {
+        (dir == 0 && face == 5)
+            || (dir == 1 && face == 3)
+            || (dir == 2 && face == 4)
+            || (dir == 3 && face == 2)
+    };
+    if negate_by_dir {
+        texture = -texture;
+    }
+    if !is_open && (composite_data & door::C_RIGHT_HINGE_MASK) != 0 {
+        texture = -texture;
+    }
+
+    texture
+}
+
+/// 门渲染调度（源 `TileRenderer::tesselateDoorInWorld`，`TileRenderer.cpp:1640-1733`）。
+///
+/// 六面无条件渲染（不做剔除），亮度替换用门的形状参数；
+/// `light_emission > 0` 时亮度强制 1.0；负贴图翻转 `xFlipTexture`。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_door_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    params: &FaceParams,
+    tex_base: i32,
+    composite_data: i32,
+    light_emission: i32,
+) -> bool {
+    let c10 = 0.5f32;
+    let c11 = 1.0f32;
+    let c2 = 0.8f32;
+    let c3 = 0.6f32;
+
+    let center_brightness = level.get_brightness(x, y, z);
+    let xf = x as f32;
+    let yf = y as f32;
+    let zf = z as f32;
+
+    // DOWN
+    {
+        let mut br = level.get_brightness(x, y - 1, z);
+        if params.yy0 > 0.0 {
+            br = center_brightness;
+        }
+        if light_emission > 0 {
+            br = 1.0;
+        }
+        t.color_f32_rgb(c10 * br, c10 * br, c10 * br);
+        render_face_down(
+            t,
+            params,
+            xf,
+            yf,
+            zf,
+            door_get_texture(tex_base, composite_data, 0),
+            None,
+        );
+    }
+
+    // UP
+    {
+        let mut br = level.get_brightness(x, y + 1, z);
+        if params.yy1 < 1.0 {
+            br = center_brightness;
+        }
+        if light_emission > 0 {
+            br = 1.0;
+        }
+        t.color_f32_rgb(c11 * br, c11 * br, c11 * br);
+        render_face_up(
+            t,
+            params,
+            xf,
+            yf,
+            zf,
+            door_get_texture(tex_base, composite_data, 1),
+            None,
+        );
+    }
+
+    // 四侧面（负贴图 → x 翻转）
+    {
+        let mut br = level.get_brightness(x, y, z - 1);
+        if params.zz0 > 0.0 {
+            br = center_brightness;
+        }
+        if light_emission > 0 {
+            br = 1.0;
+        }
+        t.color_f32_rgb(c2 * br, c2 * br, c2 * br);
+        let tex = door_get_texture(tex_base, composite_data, 2);
+        let flip = tex < 0;
+        render_north(t, params, xf, yf, zf, tex.abs(), None, flip);
+    }
+
+    {
+        let mut br = level.get_brightness(x, y, z + 1);
+        if params.zz1 < 1.0 {
+            br = center_brightness;
+        }
+        if light_emission > 0 {
+            br = 1.0;
+        }
+        t.color_f32_rgb(c2 * br, c2 * br, c2 * br);
+        let tex = door_get_texture(tex_base, composite_data, 3);
+        let flip = tex < 0;
+        render_south(t, params, xf, yf, zf, tex.abs(), None, flip);
+    }
+
+    {
+        let mut br = level.get_brightness(x - 1, y, z);
+        if params.xx0 > 0.0 {
+            br = center_brightness;
+        }
+        if light_emission > 0 {
+            br = 1.0;
+        }
+        t.color_f32_rgb(c3 * br, c3 * br, c3 * br);
+        let tex = door_get_texture(tex_base, composite_data, 4);
+        let flip = tex < 0;
+        render_west(t, params, xf, yf, zf, tex.abs(), None, flip);
+    }
+
+    {
+        let mut br = level.get_brightness(x + 1, y, z);
+        if params.xx1 < 1.0 {
+            br = center_brightness;
+        }
+        if light_emission > 0 {
+            br = 1.0;
+        }
+        t.color_f32_rgb(c3 * br, c3 * br, c3 * br);
+        let tex = door_get_texture(tex_base, composite_data, 5);
+        let flip = tex < 0;
+        render_east(t, params, xf, yf, zf, tex.abs(), None, flip);
+    }
+
+    true
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 床（PORT-RENDER-007）
+// 源 `TileRenderer::tesselateBedInWorld`（`TileRenderer.cpp:1447-1619`）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 源 `BedTile::isHeadPiece`（`BedTile.cpp:207-209`）。
+pub fn bed_is_head_piece(data: i32) -> bool {
+    (data & BED_HEAD_PIECE_DATA) != 0
+}
+
+/// 床方向（`DirectionalTile::getDirection`，`DirectionalTile.h:9-11`）。
+pub fn bed_direction(data: i32) -> i32 {
+    data & 3
+}
+
+/// 床渲染（源 `TileRenderer::tesselateBedInWorld`，`TileRenderer.cpp:1447-1619`）。
+///
+/// `params` 为 `updateShape` 后的形状（`BedTile::setShape`：yy1 = 9/16）。
+///
+/// 结构：木底（DOWN 面 y+3/16）→ 床顶（UV 按方向旋转）→ 四侧面（跳过与头件相接的边）。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_bed_in_world<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    params: &FaceParams,
+    data: i32,
+    no_culling: bool,
+    texture: &dyn Fn(BlockFace) -> i32,
+) -> bool {
+    let c10 = 0.5f32;
+    let c11 = 1.0f32;
+    let c2 = 0.8f32;
+    let c3 = 0.6f32;
+
+    let direction = bed_direction(data);
+    let is_head = bed_is_head_piece(data);
+    let center_brightness = level.get_brightness(x, y, z);
+    let xf = x as f32;
+    let yf = y as f32;
+    let zf = z as f32;
+
+    // ---- 木底（源 :1475-1498）----
+    {
+        t.color_f32_rgb(
+            c10 * center_brightness,
+            c10 * center_brightness,
+            c10 * center_brightness,
+        );
+        let tex = texture(BlockFace::Down);
+        let xt = ((tex & 0xf) << 4) as f32;
+        let yt = (tex & 0xf0) as f32;
+
+        let u0 = xt / 256.0;
+        let u1 = (xt + 16.0 - 0.01) / 256.0;
+        let v0 = yt / 256.0;
+        let v1 = (yt + 16.0 - 0.01) / 256.0;
+
+        let x0 = xf + params.xx0;
+        let x1 = xf + params.xx1;
+        let y0 = yf + params.yy0 + 3.0 / 16.0;
+        let z0 = zf + params.zz0;
+        let z1 = zf + params.zz1;
+
+        t.vertex_uv(x0, y0, z1, u0, v1);
+        t.vertex_uv(x0, y0, z0, u0, v0);
+        t.vertex_uv(x1, y0, z0, u1, v0);
+        t.vertex_uv(x1, y0, z1, u1, v1);
+    }
+
+    // ---- 床顶（源 :1500-1558）----
+    let brightness = level.get_brightness(x, y + 1, z);
+    t.color_f32_rgb(c11 * brightness, c11 * brightness, c11 * brightness);
+
+    let tex_up = texture(BlockFace::Up);
+    let xt = ((tex_up & 0xf) << 4) as f32;
+    let yt = (tex_up & 0xf0) as f32;
+
+    let u0 = xt / 256.0;
+    let u1 = (xt + 16.0) / 256.0; // ★ 不减 0.01
+    let v0 = yt / 256.0;
+    let v1 = (yt + 16.0) / 256.0;
+
+    // 默认 WEST 不旋转
+    let (mut tl_u, mut tl_v) = (u0, v0);
+    let (mut tr_u, mut tr_v) = (u1, v0);
+    let (mut bl_u, mut bl_v) = (u0, v1);
+    let (mut br_u, mut br_v) = (u1, v1);
+
+    if direction == 0 {
+        // SOUTH：90° 顺时针
+        tr_u = u0;
+        tl_v = v1;
+        bl_u = u1;
+        br_v = v0;
+    } else if direction == 2 {
+        // NORTH：90° 逆时针
+        tl_u = u1;
+        tr_v = v1;
+        br_u = u0;
+        bl_v = v0;
+    } else if direction == 3 {
+        // EAST：180°
+        tl_u = u1;
+        tr_v = v1;
+        br_u = u0;
+        bl_v = v0;
+        tr_u = u0;
+        tl_v = v1;
+        bl_u = u1;
+        br_v = v0;
+    }
+
+    let x0 = xf + params.xx0;
+    let x1 = xf + params.xx1;
+    let y1 = yf + params.yy1;
+    let z0 = zf + params.zz0;
+    let z1 = zf + params.zz1;
+
+    t.vertex_uv(x1, y1, z1, bl_u, bl_v);
+    t.vertex_uv(x1, y1, z0, tl_u, tl_v);
+    t.vertex_uv(x0, y1, z0, tr_u, tr_v);
+    t.vertex_uv(x0, y1, z1, br_u, br_v);
+
+    // ---- 四侧面（源 :1560-1616）----
+    // 跳过与头/尾相接的边
+    let mut skip_edge = direction_tables::DIRECTION_FACING[direction as usize];
+    if is_head {
+        skip_edge = direction_tables::DIRECTION_FACING
+            [direction_tables::DIRECTION_OPPOSITE[direction as usize] as usize];
+    }
+
+    let changed = true;
+
+    // NORTH 面（Facing::NORTH = 2）
+    if skip_edge != 2 && (no_culling || level.should_render_face(x, y, z - 1, BlockFace::North)) {
+        let mut br = level.get_brightness(x, y, z - 1);
+        if params.zz0 > 0.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(c2 * br, c2 * br, c2 * br);
+        let flip = flip_edge_for(direction, 2);
+        render_north(t, params, xf, yf, zf, texture(BlockFace::North), None, flip);
+    }
+
+    // SOUTH 面（Facing::SOUTH = 3）
+    if skip_edge != 3 && (no_culling || level.should_render_face(x, y, z + 1, BlockFace::South)) {
+        let mut br = level.get_brightness(x, y, z + 1);
+        if params.zz1 < 1.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(c2 * br, c2 * br, c2 * br);
+        let flip = flip_edge_for(direction, 3);
+        render_south(t, params, xf, yf, zf, texture(BlockFace::South), None, flip);
+    }
+
+    // WEST 面（Facing::WEST = 4）
+    if skip_edge != 4 && (no_culling || level.should_render_face(x - 1, y, z, BlockFace::West)) {
+        let mut br = level.get_brightness(x - 1, y, z);
+        if params.xx0 > 0.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(c3 * br, c3 * br, c3 * br);
+        let flip = flip_edge_for(direction, 4);
+        render_west(t, params, xf, yf, zf, texture(BlockFace::West), None, flip);
+    }
+
+    // EAST 面（Facing::EAST = 5）
+    if skip_edge != 5 && (no_culling || level.should_render_face(x + 1, y, z, BlockFace::East)) {
+        let mut br = level.get_brightness(x + 1, y, z);
+        if params.xx1 < 1.0 {
+            br = center_brightness;
+        }
+        t.color_f32_rgb(c3 * br, c3 * br, c3 * br);
+        let flip = flip_edge_for(direction, 5);
+        render_east(t, params, xf, yf, zf, texture(BlockFace::East), None, flip);
+    }
+
+    changed
+}
+
+/// 源 flipEdge 逻辑（`TileRenderer.cpp:1566-1579`）：
+/// flipEdge 默认 WEST(4)；SOUTH→EAST(5)、EAST→NORTH(2)、WEST→SOUTH(3)、NORTH 保持默认。
+/// 该面 == flipEdge 时 `xFlipTexture = true`（`:1586, 1596, 1605, 1614`）。
+fn flip_edge_for(direction: i32, face: i32) -> bool {
+    let flip_edge = match direction {
+        0 => 5, // SOUTH → Facing::EAST
+        1 => 3, // WEST → Facing::SOUTH
+        3 => 2, // EAST → Facing::NORTH
+        _ => 4, // NORTH → 默认 Facing::WEST
+    };
+    flip_edge == face
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // 仙人掌/栅栏/栅栏门（PORT-RENDER-006）
 // 源 `TileRenderer.cpp:1088-1195`（cactus）、`:1197-1250`（fence）、`:1252-1445`（gate）
 // 源 `FenceTile.h:102-114`（connectsTo）、`FenceGateTile.h:89-95`（isOpen/getDirection）
@@ -1429,6 +2187,7 @@ pub fn tesselate_cactus_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::North),
             fixed_texture,
+            false,
         );
         t.add_offset(0.0, 0.0, -s);
         changed = true;
@@ -1450,6 +2209,7 @@ pub fn tesselate_cactus_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::South),
             fixed_texture,
+            false,
         );
         t.add_offset(0.0, 0.0, s);
         changed = true;
@@ -1471,6 +2231,7 @@ pub fn tesselate_cactus_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::West),
             fixed_texture,
+            false,
         );
         t.add_offset(-s, 0.0, 0.0);
         changed = true;
@@ -1492,6 +2253,7 @@ pub fn tesselate_cactus_in_world<L: RenderLevel + ?Sized>(
             zf,
             texture(BlockFace::East),
             fixed_texture,
+            false,
         );
         t.add_offset(s, 0.0, 0.0);
         changed = true;

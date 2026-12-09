@@ -11,7 +11,7 @@
 | M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | 🔵 待评审 | 常量/数学/NBT/区块存储全部完成并对拍 |
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
-| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | 特殊形状 004/005/006 完成待评审；007（楼梯/门/床）进行中 |
+| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | 特殊形状 004~007 完成待评审；008（薄栅栏/分发器）进行中 |
 | M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
 | M5 | 联机 | ⬜ 未开始 | |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
@@ -35,7 +35,7 @@
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🟡 | PORT-RENDER-007 | - | 6/17 | Tesselator + TileRenderer + ChunkMesh + 特殊形状A + 水 + 仙人掌/栅栏（L0，变异 16/19/13/10/9/5 全过）；007~008 待开，wgpu 后端待开 |
+| 渲染管线 | mc-render | 🟡 | PORT-RENDER-008 | - | 7/17 | Tesselator + TileRenderer + ChunkMesh + 特殊形状A + 水 + 仙人掌/栅栏 + 楼梯/门/床（L0，变异全过）；008 待开，wgpu 后端待开 |
 | 区块网格 | mc-render | ⬜ | - | - | - | 脏标记重建 |
 | GUI/屏幕 | mc-client | ⬜ | - | - | - | 26 个 Screen |
 | 主循环/输入 | mc-client | ⬜ | - | - | - | |
@@ -364,6 +364,18 @@
 | 关键发现 | C++ 复刻仙人掌必须逐面调用 + `t.xo/t.zo` 偏移模拟 `addOffset`（六面一体调用无法表达内缩） |
 | 关键发现 | 栅栏恒返回 `true`（非实际 changed）；孤立栅栏强制 vertical → 3 段 108 顶点，全连 5 段 180 顶点 |
 | 关键发现 | 栅栏门开/关都是 8 段（2 边柱 + 6 门板），顶点数相同但形状不同——golden 对拍锁定坐标 |
+| 门禁 | fmt / clippy -D warnings / cargo test --workspace / golden verify 全绿 |
+
+## M3 证据（PORT-RENDER-007 · 楼梯/门/床）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 136 用例（楼梯 10 场景 × 2 亮度 × 2 贴图 / 门 16 composite × 2 上下扇 × 2 × 2 / 床 2 头尾 × 4 方向 × 2 × 2），全部顶点逐位比较 |
+| 变异测试 | 3/3 通过；注入验证（床 flipEdge 映射错）被 golden 对拍捕获 |
+| 关键发现 | `DoorTile::getTexture` 关闭时铰链位**再取负一次**（与 dir/face 组合叠加，dir=2+face=4+hinge 三次中两次 → 正）；重构合并成单次取负会被 golden 捕获 |
+| 关键发现 | 床 flipEdge 映射：NORTH→WEST、SOUTH→EAST、EAST→NORTH、WEST→SOUTH（源默认 WEST） |
+| 关键发现 | 测试夹具必须覆写 `RenderLevel::get_data`（默认 0 会让楼梯 dir 恒为 EAST） |
+| 接口扩展 | `render_north/south/west/east` 增加 `x_flip` 参数（源 `xFlipTexture`），002 回归通过 |
 | 门禁 | fmt / clippy -D warnings / cargo test --workspace / golden verify 全绿 |
 
 ## 更新规则（摘要）

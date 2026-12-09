@@ -2034,6 +2034,449 @@ fn flip_edge_for(direction: i32, face: i32) -> bool {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// 薄栅栏（PORT-RENDER-008）
+// 源 `TileRenderer.cpp:2301-2747`（tesselateThinFenceInWorld）
+// 源 `ThinFenceTile.h:125-127`（attachsTo）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 薄栅栏所需的额外世界查询。
+pub trait ThinFenceLevel: RenderLevel {
+    /// 源 `Level::isEmptyTile(x, y, z)`。
+    fn is_empty_tile(&self, x: i32, y: i32, z: i32) -> bool;
+
+    /// 源 `Tile::solid[tile] || tile == glass->id` 的调用侧封装
+    /// （`attachsTo` 中除自身 id 外的部分）。`self_id` 单独比较。
+    fn thin_fence_solid_or_glass(&self, tile_id: i32) -> bool;
+}
+
+/// 源 `ThinFenceTile::attachsTo`（`ThinFenceTile.h:125-127`）。
+fn thin_fence_attachs_to<L: ThinFenceLevel + ?Sized>(
+    level: &L,
+    tile_id: i32,
+    self_id: i32,
+    glass_id: i32,
+) -> bool {
+    tile_id == self_id || tile_id == glass_id || level.thin_fence_solid_or_glass(tile_id)
+}
+
+/// 薄栅栏渲染（源 `TileRenderer::tesselateThinFenceInWorld`，`:2301-2747`）。
+///
+/// **双轴面板**：东西向（z=z1 平面）与南北向（x=x1 平面）独立判断，
+/// 孤立时两个全宽面板都渲染。分支内含 up/down 顶底小面与相邻空气的半步小面
+/// （`noZFightingOffset = 0.01`）。
+#[allow(clippy::too_many_arguments)]
+pub fn tesselate_thin_fence_in_world<L: ThinFenceLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    self_id: i32,
+    glass_id: i32,
+    tex: i32,
+    edge_tex: i32,
+) -> bool {
+    const DEPTH: i32 = 128;
+    const NO_Z_FIGHTING_OFFSET: f32 = 0.01;
+
+    let br = level.get_brightness(x, y, z);
+    let col = level.get_color(x, y, z);
+    let r = ((col >> 16) & 0xff) as f32 / 255.0;
+    let g = ((col >> 8) & 0xff) as f32 / 255.0;
+    let b = (col & 0xff) as f32 / 255.0;
+    t.color_f32_rgb(br * r, br * g, br * b);
+
+    let xt = ((tex & 0xf) << 4) as f32;
+    let yt = (tex & 0xf0) as f32;
+    let u0 = xt / 256.0;
+    let u1 = (xt + 7.99) / 256.0;
+    let u2 = (xt + 15.99) / 256.0;
+    let v0 = yt / 256.0;
+    let v2 = (yt + 15.99) / 256.0;
+
+    let xet = ((edge_tex & 0xf) << 4) as f32;
+    let yet = (edge_tex & 0xf0) as f32;
+    let iu0 = (xet + 7.0) / 256.0;
+    let iu1 = (xet + 8.99) / 256.0;
+    let iv0 = yet / 256.0;
+    let iv1 = (yet + 8.0) / 256.0;
+    let iv2 = (yet + 15.99) / 256.0;
+
+    let x0 = x as f32;
+    let x1 = x0 + 0.5;
+    let x2 = x0 + 1.0;
+    let y0 = y as f32 + 0.001;
+    let y1 = y0 + 1.0 - 0.002;
+    let z0 = z as f32;
+    let z1 = z0 + 0.5;
+    let z2 = z0 + 1.0;
+    let ix0 = x0 + 0.5 - 1.0 / 16.0;
+    let ix1 = x0 + 0.5 + 1.0 / 16.0;
+    let iz0 = z0 + 0.5 - 1.0 / 16.0;
+    let iz1 = z0 + 0.5 + 1.0 / 16.0;
+
+    let n = thin_fence_attachs_to(level, level.get_tile(x, y, z - 1), self_id, glass_id);
+    let s = thin_fence_attachs_to(level, level.get_tile(x, y, z + 1), self_id, glass_id);
+    let w = thin_fence_attachs_to(level, level.get_tile(x - 1, y, z), self_id, glass_id);
+    let e = thin_fence_attachs_to(level, level.get_tile(x + 1, y, z), self_id, glass_id);
+
+    let up = level.should_render_face(x, y + 1, z, BlockFace::Up);
+    let down = level.should_render_face(x, y - 1, z, BlockFace::Down);
+
+    // ---- 东西向面板 ----
+    if (w && e) || (!w && !e && !n && !s) {
+        t.vertex_uv(x0, y1, z1, u0, v0);
+        t.vertex_uv(x0, y0, z1, u0, v2);
+        t.vertex_uv(x2, y0, z1, u2, v2);
+        t.vertex_uv(x2, y1, z1, u2, v0);
+
+        t.vertex_uv(x2, y1, z1, u0, v0);
+        t.vertex_uv(x2, y0, z1, u0, v2);
+        t.vertex_uv(x0, y0, z1, u2, v2);
+        t.vertex_uv(x0, y1, z1, u2, v0);
+
+        if up {
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+        } else {
+            if y < DEPTH - 1 && level.is_empty_tile(x - 1, y + 1, z) {
+                t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+                t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+                t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+            }
+            if y < DEPTH - 1 && level.is_empty_tile(x + 1, y + 1, z) {
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+                t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+
+                t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+                t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+            }
+        }
+        if down {
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+        } else {
+            if y > 1 && level.is_empty_tile(x - 1, y - 1, z) {
+                t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+                t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+                t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+            }
+            if y > 1 && level.is_empty_tile(x + 1, y - 1, z) {
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+                t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+
+                t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+                t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+                t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+            }
+        }
+    } else if w && !e {
+        // 半步朝西
+        t.vertex_uv(x0, y1, z1, u0, v0);
+        t.vertex_uv(x0, y0, z1, u0, v2);
+        t.vertex_uv(x1, y0, z1, u1, v2);
+        t.vertex_uv(x1, y1, z1, u1, v0);
+
+        t.vertex_uv(x1, y1, z1, u0, v0);
+        t.vertex_uv(x1, y0, z1, u0, v2);
+        t.vertex_uv(x0, y0, z1, u1, v2);
+        t.vertex_uv(x0, y1, z1, u1, v0);
+
+        if !s && !n {
+            t.vertex_uv(x1, y1, iz1, iu0, iv0);
+            t.vertex_uv(x1, y0, iz1, iu0, iv2);
+            t.vertex_uv(x1, y0, iz0, iu1, iv2);
+            t.vertex_uv(x1, y1, iz0, iu1, iv0);
+
+            t.vertex_uv(x1, y1, iz0, iu0, iv0);
+            t.vertex_uv(x1, y0, iz0, iu0, iv2);
+            t.vertex_uv(x1, y0, iz1, iu1, iv2);
+            t.vertex_uv(x1, y1, iz1, iu1, iv0);
+        }
+
+        if up || (y < DEPTH - 1 && level.is_empty_tile(x - 1, y + 1, z)) {
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x0, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+        }
+        if down || (y > 1 && level.is_empty_tile(x - 1, y - 1, z)) {
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv2);
+            t.vertex_uv(x0, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv2);
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+        }
+    } else if !w && e {
+        // 半步朝东
+        t.vertex_uv(x1, y1, z1, u1, v0);
+        t.vertex_uv(x1, y0, z1, u1, v2);
+        t.vertex_uv(x2, y0, z1, u2, v2);
+        t.vertex_uv(x2, y1, z1, u2, v0);
+
+        t.vertex_uv(x2, y1, z1, u1, v0);
+        t.vertex_uv(x2, y0, z1, u1, v2);
+        t.vertex_uv(x1, y0, z1, u2, v2);
+        t.vertex_uv(x1, y1, z1, u2, v0);
+
+        if !s && !n {
+            t.vertex_uv(x1, y1, iz0, iu0, iv0);
+            t.vertex_uv(x1, y0, iz0, iu0, iv2);
+            t.vertex_uv(x1, y0, iz1, iu1, iv2);
+            t.vertex_uv(x1, y1, iz1, iu1, iv0);
+
+            t.vertex_uv(x1, y1, iz1, iu0, iv0);
+            t.vertex_uv(x1, y0, iz1, iu0, iv2);
+            t.vertex_uv(x1, y0, iz0, iu1, iv2);
+            t.vertex_uv(x1, y1, iz0, iu1, iv0);
+        }
+
+        if up || (y < DEPTH - 1 && level.is_empty_tile(x + 1, y + 1, z)) {
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x1, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+            t.vertex_uv(x2, y1 + NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+        }
+        if down || (y > 1 && level.is_empty_tile(x + 1, y - 1, z)) {
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv0);
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz1, iu1, iv1);
+            t.vertex_uv(x1, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv1);
+            t.vertex_uv(x2, y0 - NO_Z_FIGHTING_OFFSET, iz0, iu0, iv0);
+        }
+    }
+
+    // ---- 南北向面板 ----
+    if (n && s) || (!w && !e && !n && !s) {
+        // 南北直通
+        t.vertex_uv(x1, y1, z2, u0, v0);
+        t.vertex_uv(x1, y0, z2, u0, v2);
+        t.vertex_uv(x1, y0, z0, u2, v2);
+        t.vertex_uv(x1, y1, z0, u2, v0);
+
+        t.vertex_uv(x1, y1, z0, u0, v0);
+        t.vertex_uv(x1, y0, z0, u0, v2);
+        t.vertex_uv(x1, y0, z2, u2, v2);
+        t.vertex_uv(x1, y1, z2, u2, v0);
+
+        if up {
+            t.vertex_uv(ix1, y1, z2, iu1, iv2);
+            t.vertex_uv(ix1, y1, z0, iu1, iv0);
+            t.vertex_uv(ix0, y1, z0, iu0, iv0);
+            t.vertex_uv(ix0, y1, z2, iu0, iv2);
+
+            t.vertex_uv(ix1, y1, z0, iu1, iv2);
+            t.vertex_uv(ix1, y1, z2, iu1, iv0);
+            t.vertex_uv(ix0, y1, z2, iu0, iv0);
+            t.vertex_uv(ix0, y1, z0, iu0, iv2);
+        } else {
+            if y < DEPTH - 1 && level.is_empty_tile(x, y + 1, z - 1) {
+                t.vertex_uv(ix0, y1, z0, iu1, iv0);
+                t.vertex_uv(ix0, y1, z1, iu1, iv1);
+                t.vertex_uv(ix1, y1, z1, iu0, iv1);
+                t.vertex_uv(ix1, y1, z0, iu0, iv0);
+
+                t.vertex_uv(ix0, y1, z1, iu1, iv0);
+                t.vertex_uv(ix0, y1, z0, iu1, iv1);
+                t.vertex_uv(ix1, y1, z0, iu0, iv1);
+                t.vertex_uv(ix1, y1, z1, iu0, iv0);
+            }
+            if y < DEPTH - 1 && level.is_empty_tile(x, y + 1, z + 1) {
+                t.vertex_uv(ix0, y1, z1, iu0, iv1);
+                t.vertex_uv(ix0, y1, z2, iu0, iv2);
+                t.vertex_uv(ix1, y1, z2, iu1, iv2);
+                t.vertex_uv(ix1, y1, z1, iu1, iv1);
+
+                t.vertex_uv(ix0, y1, z2, iu0, iv1);
+                t.vertex_uv(ix0, y1, z1, iu0, iv2);
+                t.vertex_uv(ix1, y1, z1, iu1, iv2);
+                t.vertex_uv(ix1, y1, z2, iu1, iv1);
+            }
+        }
+        if down {
+            t.vertex_uv(ix1, y0, z2, iu1, iv2);
+            t.vertex_uv(ix1, y0, z0, iu1, iv0);
+            t.vertex_uv(ix0, y0, z0, iu0, iv0);
+            t.vertex_uv(ix0, y0, z2, iu0, iv2);
+
+            t.vertex_uv(ix1, y0, z0, iu1, iv2);
+            t.vertex_uv(ix1, y0, z2, iu1, iv0);
+            t.vertex_uv(ix0, y0, z2, iu0, iv0);
+            t.vertex_uv(ix0, y0, z0, iu0, iv2);
+        } else {
+            if y > 1 && level.is_empty_tile(x, y - 1, z - 1) {
+                t.vertex_uv(ix0, y0, z0, iu1, iv0);
+                t.vertex_uv(ix0, y0, z1, iu1, iv1);
+                t.vertex_uv(ix1, y0, z1, iu0, iv1);
+                t.vertex_uv(ix1, y0, z0, iu0, iv0);
+
+                t.vertex_uv(ix0, y0, z1, iu1, iv0);
+                t.vertex_uv(ix0, y0, z0, iu1, iv1);
+                t.vertex_uv(ix1, y0, z0, iu0, iv1);
+                t.vertex_uv(ix1, y0, z1, iu0, iv0);
+            }
+            if y > 1 && level.is_empty_tile(x, y - 1, z + 1) {
+                t.vertex_uv(ix0, y0, z1, iu0, iv1);
+                t.vertex_uv(ix0, y0, z2, iu0, iv2);
+                t.vertex_uv(ix1, y0, z2, iu1, iv2);
+                t.vertex_uv(ix1, y0, z1, iu1, iv1);
+
+                t.vertex_uv(ix0, y0, z2, iu0, iv1);
+                t.vertex_uv(ix0, y0, z1, iu0, iv2);
+                t.vertex_uv(ix1, y0, z1, iu1, iv2);
+                t.vertex_uv(ix1, y0, z2, iu1, iv1);
+            }
+        }
+    } else if n && !s {
+        // 半步朝北
+        t.vertex_uv(x1, y1, z0, u0, v0);
+        t.vertex_uv(x1, y0, z0, u0, v2);
+        t.vertex_uv(x1, y0, z1, u1, v2);
+        t.vertex_uv(x1, y1, z1, u1, v0);
+
+        t.vertex_uv(x1, y1, z1, u0, v0);
+        t.vertex_uv(x1, y0, z1, u0, v2);
+        t.vertex_uv(x1, y0, z0, u1, v2);
+        t.vertex_uv(x1, y1, z0, u1, v0);
+
+        if !e && !w {
+            t.vertex_uv(ix0, y1, z1, iu0, iv0);
+            t.vertex_uv(ix0, y0, z1, iu0, iv2);
+            t.vertex_uv(ix1, y0, z1, iu1, iv2);
+            t.vertex_uv(ix1, y1, z1, iu1, iv0);
+
+            t.vertex_uv(ix1, y1, z1, iu0, iv0);
+            t.vertex_uv(ix1, y0, z1, iu0, iv2);
+            t.vertex_uv(ix0, y0, z1, iu1, iv2);
+            t.vertex_uv(ix0, y1, z1, iu1, iv0);
+        }
+
+        if up || (y < DEPTH - 1 && level.is_empty_tile(x, y + 1, z - 1)) {
+            t.vertex_uv(ix0, y1, z0, iu1, iv0);
+            t.vertex_uv(ix0, y1, z1, iu1, iv1);
+            t.vertex_uv(ix1, y1, z1, iu0, iv1);
+            t.vertex_uv(ix1, y1, z0, iu0, iv0);
+
+            t.vertex_uv(ix0, y1, z1, iu1, iv0);
+            t.vertex_uv(ix0, y1, z0, iu1, iv1);
+            t.vertex_uv(ix1, y1, z0, iu0, iv1);
+            t.vertex_uv(ix1, y1, z1, iu0, iv0);
+        }
+
+        if down || (y > 1 && level.is_empty_tile(x, y - 1, z - 1)) {
+            t.vertex_uv(ix0, y0, z0, iu1, iv0);
+            t.vertex_uv(ix0, y0, z1, iu1, iv1);
+            t.vertex_uv(ix1, y0, z1, iu0, iv1);
+            t.vertex_uv(ix1, y0, z0, iu0, iv0);
+
+            t.vertex_uv(ix0, y0, z1, iu1, iv0);
+            t.vertex_uv(ix0, y0, z0, iu1, iv1);
+            t.vertex_uv(ix1, y0, z0, iu0, iv1);
+            t.vertex_uv(ix1, y0, z1, iu0, iv0);
+        }
+    } else if !n && s {
+        // 半步朝南
+        t.vertex_uv(x1, y1, z1, u1, v0);
+        t.vertex_uv(x1, y0, z1, u1, v2);
+        t.vertex_uv(x1, y0, z2, u2, v2);
+        t.vertex_uv(x1, y1, z2, u2, v0);
+
+        t.vertex_uv(x1, y1, z2, u1, v0);
+        t.vertex_uv(x1, y0, z2, u1, v2);
+        t.vertex_uv(x1, y0, z1, u2, v2);
+        t.vertex_uv(x1, y1, z1, u2, v0);
+
+        if !e && !w {
+            t.vertex_uv(ix1, y1, z1, iu0, iv0);
+            t.vertex_uv(ix1, y0, z1, iu0, iv2);
+            t.vertex_uv(ix0, y0, z1, iu1, iv2);
+            t.vertex_uv(ix0, y1, z1, iu1, iv0);
+
+            t.vertex_uv(ix0, y1, z1, iu0, iv0);
+            t.vertex_uv(ix0, y0, z1, iu0, iv2);
+            t.vertex_uv(ix1, y0, z1, iu1, iv2);
+            t.vertex_uv(ix1, y1, z1, iu1, iv0);
+        }
+
+        if up || (y < DEPTH - 1 && level.is_empty_tile(x, y + 1, z + 1)) {
+            t.vertex_uv(ix0, y1, z1, iu0, iv1);
+            t.vertex_uv(ix0, y1, z2, iu0, iv2);
+            t.vertex_uv(ix1, y1, z2, iu1, iv2);
+            t.vertex_uv(ix1, y1, z1, iu1, iv1);
+
+            t.vertex_uv(ix0, y1, z2, iu0, iv1);
+            t.vertex_uv(ix0, y1, z1, iu0, iv2);
+            t.vertex_uv(ix1, y1, z1, iu1, iv2);
+            t.vertex_uv(ix1, y1, z2, iu1, iv1);
+        }
+        if down || (y > 1 && level.is_empty_tile(x, y - 1, z + 1)) {
+            t.vertex_uv(ix0, y0, z1, iu0, iv1);
+            t.vertex_uv(ix0, y0, z2, iu0, iv2);
+            t.vertex_uv(ix1, y0, z2, iu1, iv2);
+            t.vertex_uv(ix1, y0, z1, iu1, iv1);
+
+            t.vertex_uv(ix0, y0, z2, iu0, iv1);
+            t.vertex_uv(ix0, y0, z1, iu0, iv2);
+            t.vertex_uv(ix1, y0, z1, iu1, iv2);
+            t.vertex_uv(ix1, y0, z2, iu1, iv1);
+        }
+    }
+
+    true
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // 仙人掌/栅栏/栅栏门（PORT-RENDER-006）
 // 源 `TileRenderer.cpp:1088-1195`（cactus）、`:1197-1250`（fence）、`:1252-1445`（gate）
 // 源 `FenceTile.h:102-114`（connectsTo）、`FenceGateTile.h:89-95`（isOpen/getDirection）

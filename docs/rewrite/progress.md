@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-09（**M3 纹理图集 011 完成**：PORT-RENDER-004~011 待评审；M3 剩余 Culler/排序、GUI/实体渲染）
+> 最后更新：2026-12-09（**M3 视锥剔除 012 完成**：PORT-RENDER-004~012 待评审；M3 剩余遮挡查询、GUI/实体渲染）
 
 ## 总览
 
@@ -11,7 +11,7 @@
 | M0 | 骨架：workspace、CI、golden 基础设施、git 基线 | 🔵 待评审 | PORT-CORE-001；CI 与 golden 生成器本地全绿 |
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | 🔵 待评审 | 常量/数学/NBT/区块存储全部完成并对拍 |
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
-| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | 004~011 完成待评审（特殊形状 + wgpu 上传/管线/纹理）；M3 剩余 Culler/排序与 GUI/实体渲染 |
+| M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | 004~012 完成待评审（特殊形状 + wgpu 全链路 + 视锥剔除/排序）；M3 剩余遮挡查询、GUI/实体渲染 |
 | M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
 | M5 | 联机 | ⬜ 未开始 | |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
@@ -35,7 +35,7 @@
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🔵 | PORT-RENDER-011 | - | 11/17 | 特殊形状 004~008 + wgpu 009/010/011（上传 + 离屏渲染 + terrain.png 纹理图集，解码哈希锁定）；窗口表面下一卡 |
+| 渲染管线 | mc-render | 🔵 | PORT-RENDER-012 | - | 12/17 | 特殊形状 004~008 + wgpu 009~011 + 视锥剔除/排序 012（Frustum 四判定 L0 逐位 + 排序加权）；遮挡查询下一卡 |
 | 区块网格 | mc-render | ⬜ | - | - | - | 脏标记重建 |
 | GUI/屏幕 | mc-client | ⬜ | - | - | - | 26 个 Screen |
 | 主循环/输入 | mc-client | ⬜ | - | - | - | |
@@ -421,6 +421,18 @@
 | 关键发现 | 解码失败缓存 InvalidId 语义（:60-78）——本卡以 Result 表达，缓存语义留 mc-client 接线 |
 | 依赖 | image 0.25（workspace.dependencies，白名单「图像：image 替代 libpng」，仅 png feature） |
 | 门禁 | fmt / clippy -D warnings（--all-features）/ cargo test --workspace（含 --no-default-features）/ golden verify 全绿 |
+
+## M3 证据（PORT-RENDER-012 · 视锥剔除与区块排序）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 84 用例：3 矩阵场景（单位/正交/平移）× 24 平面分量逐位 + 12 判定（点/球/cube/cubeFull 四向 × 边界采样） |
+| 变异测试 | 4/4 通过；注入验证（cubeInFrustum 比较方向反）被 golden 对拍捕获 |
+| 关键发现 | `cubeInFrustum`（全≤0 剔除）与 `cubeFullyInFrustum`（全>0 保留）比较方向**相反**——写反即剔除逻辑全错 |
+| 关键发现 | normalize 用 `Mth::invSqrt`（Quake 魔数）——不得替换为 1/sqrt（位模式差） |
+| 关键发现 | 排序加权 ×10 仅当 d>1024（32²）且区块 y<64；`distanceToSqr` 复用 Chunk.cpp:187-193 公式 |
+| 关键发现 | 源 `m_Frustum[16][16]` 声明过大（应 [6][4]）但仅用 [6][4] 区域——行为无差，已按 [6][4] 建模 |
+| 门禁 | fmt / clippy -D warnings（--all-features，含 neg_cmp_op 豁免）/ cargo test --workspace / golden verify 全绿 |
 
 ## 更新规则（摘要）
 

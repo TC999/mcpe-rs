@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"face": 1, "hit": 1, "kind": "clip_ray", "name": "diag_hit", "px": "41080000", "py": "40a00000", "pz": "41080000", "tile_x": 8, "tile_y": 4, "tile_z": 8},
+    {"face": 1, "hit": 1, "kind": "clip_ray", "name": "straight_dn", "px": "41080000", "py": "40a00000", "pz": "41080000", "tile_x": 8, "tile_y": 4, "tile_z": 8},
+    {"hit": 0, "kind": "clip_ray", "name": "miss_sky"},
+    {"face": 1, "hit": 1, "kind": "clip_ray", "name": "solid_only", "px": "41080000", "py": "40a00000", "pz": "41080000", "tile_x": 8, "tile_y": 4, "tile_z": 8},
+    {"hit": 0, "kind": "clip_ray", "name": "liquid_pick"},
+    {"hit": 0, "kind": "clip_ray", "name": "long_walk"},
+    {"face": 4, "hit": 1, "kind": "clip_ray", "name": "x_hit", "px": "00000000", "py": "40900000", "pz": "41080000", "tile_x": 0, "tile_y": 4, "tile_z": 8}
+  ]
+}

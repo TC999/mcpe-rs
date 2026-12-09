@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-09（**M3 视锥剔除 012 完成**：PORT-RENDER-004~012 待评审；M3 剩余遮挡查询、GUI/实体渲染）
+> 最后更新：2026-12-09（**M3 射线拾取 023 完成**：PORT-RENDER-004~012 + PORT-WORLD-023 待评审；「可走可放」判定链就绪）
 
 ## 总览
 
@@ -27,7 +27,7 @@
 | 区块/Level | mc-world | 🔵 | PORT-WORLD-001 | - | 1/1 | 四段序列化整块对拍通过；LevelChunk 实体/光照待开 |
 | 世界生成 | mc-world | 🔵 | PORT-WORLD-015 | - | 12/12 | 完整地形 + 12 个 Feature 全部完成并对拍 |
 | 光照 | mc-world | ⬜ | - | - | - | 原版有缺陷，按正确语义 |
-| 物理/AABB | mc-world | ✅ | PORT-WORLD-022 | - | 9/9 | **M2 完成**：几何 L0 + 碰撞箱全形状 + 射线拾取 + `Entity::move` |
+| 物理/AABB | mc-world | 🔵 | PORT-WORLD-023 | - | 13/13 | **M2 完成 + 射线拾取**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip` DDA/`Tile::clip`（023 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 物品/合成/容器 | mc-world | ⬜ | - | - | - | 原版半成品，按完整实现 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
@@ -433,6 +433,17 @@
 | 关键发现 | 排序加权 ×10 仅当 d>1024（32²）且区块 y<64；`distanceToSqr` 复用 Chunk.cpp:187-193 公式 |
 | 关键发现 | 源 `m_Frustum[16][16]` 声明过大（应 [6][4]）但仅用 [6][4] 区域——行为无差，已按 [6][4] 建模 |
 | 门禁 | fmt / clippy -D warnings（--all-features，含 neg_cmp_op 豁免）/ cargo test --workspace / golden verify 全绿 |
+
+## M3 证据（PORT-WORLD-023 · 射线拾取 Level::clip）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 7 场景（垂直命中/水平 face=4/天空 miss/solidOnly/水 data=1 不可拾取/对角/liquid=true 可拾取）全部 HitResult 字段逐位；另有 Tile::clip 半格形状（顶面/侧面）与 Vec3::clip 语义单元 |
+| 变异测试 | 4/4 通过：face 配对反（x_hit 用例捕获）、y 回退方向反均被捕获 |
+| 关键发现 | face 编号语义是「进入方向」：向 +x 行进 face=4（WEST）；face 5/1/3 时 tile 坐标回退（源 Level.cpp:925-938） |
+| 关键发现 | `Vec3::clipX` 阈值是**平方** `xd*xd < 1e-7`；NaN 起点在 clipX 层穿透（源行为），由 `Level::clip:854` 的 `x != x` 检查拦截 |
+| 关键发现 | DDA 起点在格边界（y=10.0）时首步 yDist=0——face=1 从 UP 面离开起点格 |
+| 门禁 | fmt / clippy -D warnings / cargo test --workspace / golden verify 全绿（files=40） |
 
 ## 更新规则（摘要）
 

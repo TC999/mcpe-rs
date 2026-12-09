@@ -8,6 +8,7 @@ pub mod collision;
 pub mod data_layer;
 pub mod entity_move;
 pub mod feature;
+pub mod hit_result;
 pub mod level_source;
 pub mod material;
 pub mod phys;

@@ -2,6 +2,10 @@
 resolver = "2"
 members = ["crates/mc-core", "crates/mc-world", "crates/mc-net", "crates/mc-render", "crates/mc-client", "crates/mc-server", "crates/mc-platform", "crates/mc-tools"]
 
+[workspace.dependencies]
+# PORT-RENDER-009：渲染后端（02-architecture §12 白名单；ADR-001）
+wgpu = "22.1.0"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

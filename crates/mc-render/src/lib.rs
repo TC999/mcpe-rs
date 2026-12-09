@@ -2,5 +2,7 @@
 //! 对应源 `cpp/handheld/src/client/renderer`。
 
 pub mod chunk_mesh;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod tesselator;
 pub mod tile_renderer;

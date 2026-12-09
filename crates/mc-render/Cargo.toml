@@ -11,7 +11,17 @@ mc-world = { path = "../mc-world" }
 
 [features]
 default = ["gpu"]
-gpu = []
+gpu = ["dep:wgpu"]
+
+[dev-dependencies]
+pollster = "0.4"
+
+[[test]]
+name = "gpu_upload"
+required-features = ["gpu"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true, optional = true }
 
 [lints]
 workspace = true

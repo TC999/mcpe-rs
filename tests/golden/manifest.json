@@ -13,6 +13,7 @@
     {"fnv1a64": "54bcf1a3426278c8", "path": "collision/dynamic.json"},
     {"fnv1a64": "673e51b243bfbbfd", "path": "collision/stairs.json"},
     {"fnv1a64": "c169387d161ec717", "path": "collision/clip_ray.json"},
+    {"fnv1a64": "eb2b9dee195ab2b5", "path": "gamemode/cases.json"},
     {"fnv1a64": "5a124001f6410704", "path": "collision/level_clip.json"},
     {"fnv1a64": "f8d9071714e317bf", "path": "entity/move.json"},
     {"fnv1a64": "7336c17eafc11895", "path": "render/tesselator.json"},

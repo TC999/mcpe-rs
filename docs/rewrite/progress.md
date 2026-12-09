@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-09（**M3 射线拾取 023 完成**：PORT-RENDER-004~012 + PORT-WORLD-023 待评审；「可走可放」判定链就绪）
+> 最后更新：2026-12-09（**M3 GameMode 核心 024 完成**：PORT-RENDER-004~012 + PORT-WORLD-023/024 待评审；剩余光照引擎、GUI/实体渲染）
 
 ## 总览
 
@@ -27,7 +27,7 @@
 | 区块/Level | mc-world | 🔵 | PORT-WORLD-001 | - | 1/1 | 四段序列化整块对拍通过；LevelChunk 实体/光照待开 |
 | 世界生成 | mc-world | 🔵 | PORT-WORLD-015 | - | 12/12 | 完整地形 + 12 个 Feature 全部完成并对拍 |
 | 光照 | mc-world | ⬜ | - | - | - | 原版有缺陷，按正确语义 |
-| 物理/AABB | mc-world | 🔵 | PORT-WORLD-023 | - | 13/13 | **M2 完成 + 射线拾取**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip` DDA/`Tile::clip`（023 待评审） |
+| 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 物品/合成/容器 | mc-world | ⬜ | - | - | - | 原版半成品，按完整实现 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
@@ -444,6 +444,17 @@
 | 关键发现 | `Vec3::clipX` 阈值是**平方** `xd*xd < 1e-7`；NaN 起点在 clipX 层穿透（源行为），由 `Level::clip:854` 的 `x != x` 检查拦截 |
 | 关键发现 | DDA 起点在格边界（y=10.0）时首步 yDist=0——face=1 从 UP 面离开起点格 |
 | 门禁 | fmt / clippy -D warnings / cargo test --workspace / golden verify 全绿（files=40） |
+
+## M3 证据（PORT-WORLD-024 · GameMode 核心语义）
+
+| 项 | 结果 |
+|---|---|
+| 对拍 | 11 场景（destroy: 普通/immutable/leaves/plant/bow/air；use: bedrock 短路/tile_use 优先/creative 恢复/survival 消耗/空手）返回值 + destroy 调用点 + post_aux/count + useOn 调用点全对拍 |
+| 变异测试 | 4/4 捕获：creative 恢复漏（消耗语义可观测后）、tile_use 优先级降级等 |
+| 关键发现 | `:91` 的 item 重取覆盖入参（selected 槽位）；creative 分支 aux/count **先备份后恢复**（破坏性使用不消耗）——mock 加 count-- 语义后恢复才可观测 |
+| 关键发现 | `immutableWorld` 豁免 = leaves 或 plant material；invisible_bedrock(95) 在 tile->use 之前短路 |
+| 依赖登记 | setTile 的光照/邻居传播（`LevelChunk::setTile:79-93`）由 trait 实现方提供——光照卡（⬜）前置依赖 |
+| 门禁 | fmt / clippy / cargo test / golden verify 全绿（files=41） |
 
 ## 更新规则（摘要）
 

@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"changed": 1, "kind": "gamemode", "name": "destroy_plain", "op": "destroy", "post_aux": -99, "post_count": -99, "placed_tile": -1, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": 1},
+    {"changed": 0, "kind": "gamemode", "name": "destroy_immutable", "op": "destroy", "post_aux": -99, "post_count": -99, "placed_tile": -1, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": -1},
+    {"changed": 1, "kind": "gamemode", "name": "destroy_leaves", "op": "destroy", "post_aux": -99, "post_count": -99, "placed_tile": -1, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": 18},
+    {"changed": 1, "kind": "gamemode", "name": "destroy_plant", "op": "destroy", "post_aux": -99, "post_count": -99, "placed_tile": -1, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": 6},
+    {"changed": 0, "kind": "gamemode", "name": "destroy_bow", "op": "destroy", "post_aux": -99, "post_count": -99, "placed_tile": -1, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": -1},
+    {"changed": 0, "kind": "gamemode", "name": "destroy_air", "op": "destroy", "post_aux": -99, "post_count": -99, "placed_tile": -1, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": -1},
+    {"changed": 0, "kind": "gamemode", "name": "use_bedrock", "op": "use", "post_aux": 1, "post_count": 64, "placed_tile": -99, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": -1},
+    {"changed": 1, "kind": "gamemode", "name": "use_tile_use", "op": "use", "post_aux": -99, "post_count": -99, "placed_tile": -99, "tile_use_called": 1, "use_on_called": 0, "destroyed_tile": -1},
+    {"changed": 1, "kind": "gamemode", "name": "use_creative", "op": "use", "post_aux": 3, "post_count": 17, "placed_tile": 0, "tile_use_called": 0, "use_on_called": 1, "destroyed_tile": -1},
+    {"changed": 1, "kind": "gamemode", "name": "use_survival", "op": "use", "post_aux": 3, "post_count": 16, "placed_tile": 0, "tile_use_called": 0, "use_on_called": 1, "destroyed_tile": -1},
+    {"changed": 0, "kind": "gamemode", "name": "use_null_item", "op": "use", "post_aux": -99, "post_count": -99, "placed_tile": -99, "tile_use_called": 0, "use_on_called": 0, "destroyed_tile": -1}
+  ]
+}

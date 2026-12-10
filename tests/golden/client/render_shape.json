@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {"args": "1", "case": "canrender", "i": 0, "op": "state"},
+    {"args": "1", "case": "canrender", "i": 1, "op": "state"},
+    {"args": "1", "case": "canrender", "i": 2, "op": "state"},
+    {"args": "1", "case": "canrender", "i": 3, "op": "state"},
+    {"args": "1", "case": "canrender", "i": 4, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 5, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 6, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 7, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 8, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 9, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 10, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 11, "op": "state"},
+    {"args": "0", "case": "canrender", "i": 12, "op": "state"},
+    {"args": "1", "case": "held3d", "i": 0, "op": "state"},
+    {"args": "0", "case": "held3d", "i": 1, "op": "state"},
+    {"args": "0", "case": "held3d", "i": 2, "op": "state"},
+    {"args": "0", "case": "held3d", "i": 3, "op": "state"},
+    {"args": "0", "case": "held3d", "i": 4, "op": "state"}
+  ]
+}

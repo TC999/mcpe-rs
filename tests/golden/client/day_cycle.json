@@ -1,0 +1,17 @@
+{
+  "cases": [
+    {"args": "3f48d74c", "case": "td", "i": 0, "op": "state"},
+    {"args": "3791aaaa", "case": "td", "i": 1, "op": "state"},
+    {"args": "3e5cabeb", "case": "td", "i": 2, "op": "state"},
+    {"args": "3f000123", "case": "td", "i": 3, "op": "state"},
+    {"args": "3e109091:3ea8a8a9:3f400000", "case": "sky", "i": 0, "op": "state"},
+    {"args": "3dc0c0bc:3e60e0dc:3efffffa", "case": "sky", "i": 1, "op": "state"},
+    {"args": "00000000:00000000:00000000", "case": "sky", "i": 2, "op": "state"},
+    {"args": "3f800000:3f800000:3f800000", "case": "cloud", "i": 0, "op": "state"},
+    {"args": "3efffffa:3efffffa:3efffffa", "case": "cloud", "i": 1, "op": "state"},
+    {"args": "00000000:00000000:00000000", "case": "cloud", "i": 2, "op": "state"},
+    {"args": "3f008081:3f5adadb:3f800000", "case": "fogdim", "i": 0, "op": "state"},
+    {"args": "3e883648:3ee7fc72:3f07ae11", "case": "fogdim", "i": 1, "op": "state"},
+    {"args": "3cf6b949:3d5219c8:3d75c28f", "case": "fogdim", "i": 2, "op": "state"}
+  ]
+}

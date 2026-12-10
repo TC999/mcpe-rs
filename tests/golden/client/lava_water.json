@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "49", "case": "lava", "i": 0, "op": "state"},
+    {"args": "108", "case": "lava", "i": 1, "op": "state"},
+    {"args": "108", "case": "lava", "i": 2, "op": "state"},
+    {"args": "-1", "case": "lava", "i": 3, "op": "state"},
+    {"args": "-1", "case": "lava", "i": 4, "op": "state"},
+    {"args": "-1", "case": "lava", "i": 5, "op": "state"},
+    {"args": "-1", "case": "lava", "i": 6, "op": "state"}
+  ]
+}

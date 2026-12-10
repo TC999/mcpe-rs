@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {"args": "00000000", "case": "qio", "i": 0, "op": "state"},
+    {"args": "41480000", "case": "qio", "i": 1, "op": "state"},
+    {"args": "42af0000", "case": "qio", "i": 2, "op": "state"},
+    {"args": "c2200000", "case": "qio", "i": 3, "op": "state"},
+    {"args": "c1700000", "case": "tween_init", "i": 0, "op": "state"},
+    {"args": "c2340000", "case": "tween_init", "i": 1, "op": "state"},
+    {"args": "00000000:c2c80000:c2c80000:00000000:3f800000:1:0", "case": "snap", "i": 0, "op": "state"},
+    {"args": "0:c2c80000:c2c80000:0:2:00000000", "case": "snap_done", "i": 0, "op": "state"},
+    {"args": "40e66666:0", "case": "fast", "i": 0, "op": "state"},
+    {"args": "40666667:0", "case": "fast", "i": 1, "op": "state"},
+    {"args": "3fcccccd:0", "case": "fast", "i": 2, "op": "state"},
+    {"args": "41900000:41a00000:3f800000:1", "case": "snap2", "i": 0, "op": "state"},
+    {"args": "429e0000:41a00000:40e00000:1", "case": "snap2", "i": 1, "op": "state"},
+    {"args": "1:0:430c0000", "case": "cap_mode", "i": 0, "op": "state"},
+    {"args": "-1:0:00000000:00000000", "case": "step_left", "i": 0, "op": "state"},
+    {"args": "0:0:00000000:00000000", "case": "step_left", "i": 1, "op": "state"},
+    {"args": "2:1:c35c0000:40700000", "case": "step_left", "i": 2, "op": "state"},
+    {"args": "-1:0:00000000:00000000", "case": "step_right", "i": 0, "op": "state"},
+    {"args": "0:1:41a00000:c0700000", "case": "step_right", "i": 1, "op": "state"},
+    {"args": "2:0:41a00000:c0700000", "case": "step_right", "i": 2, "op": "state"},
+    {"args": "World A:2026-01-01:worlda:Creative:gui/default_world.png|World B:2026-02-02:worldb:Survival:gui/default_world.png:sel=0", "case": "commit", "i": 0, "op": "state"}
+  ]
+}

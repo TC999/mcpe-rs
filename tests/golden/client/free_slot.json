@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"args": "3", "case": "free", "i": 0, "op": "state"},
+    {"args": "-1", "case": "free", "i": 1, "op": "state"},
+    {"args": "4", "case": "free", "i": 2, "op": "state"},
+    {"args": "-1", "case": "free", "i": 3, "op": "state"},
+    {"args": "3:0:1", "case": "add", "i": 0, "op": "state"},
+    {"args": "-1:3", "case": "add_nofree", "i": 0, "op": "state"}
+  ]
+}

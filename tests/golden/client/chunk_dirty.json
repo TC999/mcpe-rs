@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"args": "0", "case": "dirty", "i": 0, "op": "state"},
+    {"args": "1", "case": "dirty", "i": 1, "op": "state"},
+    {"args": "0", "case": "dirty", "i": 2, "op": "state"},
+    {"args": "43480000:43480000", "case": "dist", "i": 0, "op": "state"},
+    {"args": "43800000:44800000", "case": "dist", "i": 1, "op": "state"},
+    {"args": "41d80000:42580000", "case": "dist", "i": 2, "op": "state"},
+    {"args": "1", "case": "layer", "i": 0, "op": "state"},
+    {"args": "2", "case": "layer", "i": 1, "op": "state"},
+    {"args": "0", "case": "layer", "i": 2, "op": "state"},
+    {"args": "2", "case": "layer", "i": 3, "op": "state"},
+    {"args": "1", "case": "layer", "i": 4, "op": "state"},
+    {"args": "0", "case": "layer", "i": 5, "op": "state"}
+  ]
+}

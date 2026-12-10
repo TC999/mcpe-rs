@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"args": "1:1", "case": "attrs", "i": 0, "op": "state"},
+    {"args": "0:1", "case": "attrs", "i": 1, "op": "state"},
+    {"args": "0:0", "case": "attrs", "i": 2, "op": "state"},
+    {"args": "0:0", "case": "attrs", "i": 3, "op": "state"},
+    {"args": "1:1", "case": "attrs", "i": 4, "op": "state"}
+  ]
+}

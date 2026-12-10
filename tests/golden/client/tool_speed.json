@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"args": "41000000", "case": "pickaxe", "i": 0, "op": "state"},
+    {"args": "41000000", "case": "pickaxe", "i": 1, "op": "state"},
+    {"args": "3f800000", "case": "pickaxe", "i": 2, "op": "state"},
+    {"args": "3f800000", "case": "pickaxe", "i": 3, "op": "state"},
+    {"args": "40c00000", "case": "pickaxe", "i": 4, "op": "state"},
+    {"args": "3f800000", "case": "pickaxe", "i": 5, "op": "state"},
+    {"args": "40000000", "case": "weapon", "i": 0, "op": "state"},
+    {"args": "3f800000", "case": "weapon", "i": 1, "op": "state"},
+    {"args": "40600000", "case": "weapon", "i": 2, "op": "state"},
+    {"args": "3f800000", "case": "weapon", "i": 3, "op": "state"},
+    {"args": "3f800000", "case": "base", "i": 0, "op": "state"}
+  ]
+}

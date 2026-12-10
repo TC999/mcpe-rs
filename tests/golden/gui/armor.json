@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {"args": "pane=10,32,128x200|148,32,20x20;148,56,20x20;148,80,20x20;148,104,20x20|bg=183,32,122x200|slot=20x20|frame=130x202", "case": "layout", "i": 0, "op": "state"},
+    {"args": "pane=10,32,224x280|244,32,20x20;244,56,20x20;244,80,20x20;244,104,20x20|bg=285,32,174x280|slot=20x20|frame=226x282", "case": "layout", "i": 1, "op": "state"},
+    {"args": "1:10:15", "case": "update_items", "i": 0, "op": "state"},
+    {"args": "1:10:-1:1:-1", "case": "add_item", "i": 0, "op": "state"},
+    {"args": "-1:20:0", "case": "take_full", "i": 0, "op": "state"},
+    {"args": "1", "case": "can_move", "i": 0, "op": "state"},
+    {"args": "0", "case": "can_move", "i": 1, "op": "state"},
+    {"args": "0", "case": "can_move", "i": 2, "op": "state"},
+    {"args": "1", "case": "can_move", "i": 3, "op": "state"},
+    {"args": "close", "case": "click", "i": 0, "op": "state"},
+    {"args": "take:0", "case": "click", "i": 1, "op": "state"},
+    {"args": "take:3", "case": "click", "i": 2, "op": "state"},
+    {"args": "none", "case": "click", "i": 3, "op": "state"},
+    {"args": "take:1", "case": "click", "i": 4, "op": "state"},
+    {"args": "take:2", "case": "click", "i": 5, "op": "state"}
+  ]
+}

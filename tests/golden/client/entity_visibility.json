@@ -1,0 +1,17 @@
+{
+  "cases": [
+    {"args": "40400000", "case": "getsize", "i": 0, "op": "state"},
+    {"args": "3f800000", "case": "getsize", "i": 1, "op": "state"},
+    {"args": "c0400000", "case": "getsize", "i": 2, "op": "state"},
+    {"args": "1", "case": "dist", "i": 0, "op": "state"},
+    {"args": "1", "case": "dist", "i": 1, "op": "state"},
+    {"args": "0", "case": "dist", "i": 2, "op": "state"},
+    {"args": "1", "case": "dist", "i": 3, "op": "state"},
+    {"args": "0", "case": "dist", "i": 4, "op": "state"},
+    {"args": "0", "case": "scale", "i": 0, "op": "state"},
+    {"args": "1", "case": "scale", "i": 1, "op": "state"},
+    {"args": "1", "case": "tiny", "i": 0, "op": "state"},
+    {"args": "0", "case": "tiny", "i": 1, "op": "state"},
+    {"args": "0", "case": "boundary", "i": 0, "op": "state"}
+  ]
+}

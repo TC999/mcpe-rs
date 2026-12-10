@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"args": "3e333334:3e666666:3e8ccccd", "case": "fog", "i": 0, "op": "state"},
+    {"args": "3f19999a:3f2ccccc:3f400000", "case": "fog", "i": 1, "op": "state"},
+    {"args": "3c23d70a:3c23d70a:3dcccccd", "case": "fog", "i": 2, "op": "state"},
+    {"args": "3e99999a:3d4ccccd:00000000", "case": "fog", "i": 3, "op": "state"},
+    {"args": "3e5cac08:3e570a3d:3e7ae148", "case": "fog", "i": 4, "op": "state"}
+  ]
+}

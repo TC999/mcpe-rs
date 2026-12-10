@@ -1,0 +1,13 @@
+{
+  "cases": [
+    {"args": "10", "case": "size", "i": 0, "op": "state"},
+    {"args": "-999", "case": "item", "i": 0, "op": "state"},
+    {"args": "13", "case": "item", "i": 1, "op": "state"},
+    {"args": "19", "case": "item", "i": 2, "op": "state"},
+    {"args": "17", "case": "item", "i": 3, "op": "state"},
+    {"args": "0", "case": "item", "i": 4, "op": "state"},
+    {"args": "15", "case": "item", "i": 5, "op": "state"},
+    {"args": "-999", "case": "item", "i": 6, "op": "state"},
+    {"args": "15", "case": "item", "i": 7, "op": "state"}
+  ]
+}

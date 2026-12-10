@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"args": "5", "case": "atk", "i": 0, "op": "state"},
+    {"args": "1", "case": "atk", "i": 1, "op": "state"},
+    {"args": "1", "case": "destroy", "i": 0, "op": "state"},
+    {"args": "0", "case": "destroy", "i": 1, "op": "state"},
+    {"args": "1", "case": "destroy", "i": 2, "op": "state"},
+    {"args": "0", "case": "destroy", "i": 3, "op": "state"},
+    {"args": "41000000", "case": "speed", "i": 0, "op": "state"},
+    {"args": "3f800000", "case": "speed", "i": 1, "op": "state"},
+    {"args": "41000000", "case": "speed", "i": 2, "op": "state"},
+    {"args": "3f800000", "case": "speed", "i": 3, "op": "state"}
+  ]
+}

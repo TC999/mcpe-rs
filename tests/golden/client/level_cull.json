@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"args": "4", "case": "cull", "i": 0, "op": "state"},
+    {"args": "3", "case": "cull", "i": 1, "op": "state"},
+    {"args": "4", "case": "cull", "i": 2, "op": "state"},
+    {"args": "1", "case": "has_chunk", "i": 0, "op": "state"},
+    {"args": "0", "case": "has_chunk", "i": 1, "op": "state"},
+    {"args": "0", "case": "has_chunk", "i": 2, "op": "state"},
+    {"args": "1", "case": "has_chunk", "i": 3, "op": "state"},
+    {"args": "0", "case": "has_chunk", "i": 4, "op": "state"},
+    {"args": "0,4", "case": "render_select", "i": 0, "op": "state"},
+    {"args": "2,0,4", "case": "render_third", "i": 0, "op": "state"},
+    {"args": "0,4", "case": "render_vis", "i": 0, "op": "state"}
+  ]
+}

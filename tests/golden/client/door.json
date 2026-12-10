@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {"args": "1", "case": "dir", "i": 0, "op": "state"},
+    {"args": "2", "case": "dir", "i": 1, "op": "state"},
+    {"args": "2", "case": "dir", "i": 2, "op": "state"},
+    {"args": "3", "case": "dir", "i": 3, "op": "state"},
+    {"args": "0", "case": "dir", "i": 4, "op": "state"},
+    {"args": "1", "case": "dir", "i": 5, "op": "state"},
+    {"args": "0,1", "case": "axis", "i": 0, "op": "state"},
+    {"args": "-1,0", "case": "axis", "i": 1, "op": "state"},
+    {"args": "0,-1", "case": "axis", "i": 2, "op": "state"},
+    {"args": "1,0", "case": "axis", "i": 3, "op": "state"},
+    {"args": "1", "case": "flip", "i": 0, "op": "state"},
+    {"args": "0", "case": "flip", "i": 1, "op": "state"},
+    {"args": "1", "case": "flip", "i": 2, "op": "state"},
+    {"args": "0", "case": "flip", "i": 3, "op": "state"},
+    {"args": "0,8", "case": "data", "i": 0, "op": "state"},
+    {"args": "1,8", "case": "data", "i": 1, "op": "state"},
+    {"args": "2,9", "case": "data", "i": 2, "op": "state"},
+    {"args": "3,9", "case": "data", "i": 3, "op": "state"},
+    {"args": "-1", "case": "useon", "i": 0, "op": "state"},
+    {"args": "64", "case": "useon", "i": 1, "op": "state"},
+    {"args": "-1", "case": "useon", "i": 2, "op": "state"},
+    {"args": "71", "case": "useon", "i": 3, "op": "state"},
+    {"args": "-1", "case": "useon", "i": 4, "op": "state"}
+  ]
+}

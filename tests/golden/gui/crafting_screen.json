@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {"args": "bh=56|4,4,56x56;4,61,56x56;4,118,56x56;4,175,56x56|craft=223,20,92x62|close=301,0,19x19|pane=64,6,156x228|frame=158x232", "case": "layout", "i": 0, "op": "state"},
+    {"args": "bh=50|4,4,50x50;4,55,50x50;4,106,50x50;4,157,50x50;4,208,50x50;4,259,50x50|craft=383,20,92x62|close=461,0,19x19|pane=58,6,322x308|frame=324x312", "case": "layout", "i": 1, "op": "state"},
+    {"args": "bh=56|4,4,56x56;4,61,56x56;4,118,56x56|craft=223,20,92x62|close=301,0,19x19|pane=64,6,156x228|frame=158x232", "case": "layout", "i": 2, "op": "state"},
+    {"args": "Wool White Wool", "case": "sort_text", "i": 0, "op": "state"},
+    {"args": "ZDye Red Dye", "case": "sort_text", "i": 1, "op": "state"},
+    {"args": "Stick", "case": "sort_text", "i": 2, "op": "state"},
+    {"args": "0,2", "case": "categories", "i": 0, "op": "state"},
+    {"args": "0,1,2", "case": "categories", "i": 1, "op": "state"},
+    {"args": "none", "case": "categories", "i": 2, "op": "state"},
+    {"args": "none", "case": "categories", "i": 3, "op": "state"},
+    {"args": "0|100@0/3,|0", "case": "recheck", "i": 0, "op": "state"},
+    {"args": "0|100@0/9,|0", "case": "recheck", "i": 1, "op": "state"},
+    {"args": "1|35@4/4,|1", "case": "recheck", "i": 2, "op": "state"},
+    {"args": "1|35@4/5,|0", "case": "recheck", "i": 3, "op": "state"},
+    {"args": "1|100@0/2,|0", "case": "recheck", "i": 4, "op": "state"}
+  ]
+}

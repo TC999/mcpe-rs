@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"args": "hello|world", "case": "words", "i": 0, "op": "state"},
+    {"args": "a|b|c", "case": "words", "i": 1, "op": "state"},
+    {"args": "one|two|three|four", "case": "words", "i": 2, "op": "state"},
+    {"args": "single", "case": "words", "i": 3, "op": "state"},
+    {"args": "[aa bb ]|[cc dd ]", "case": "wrap", "i": 0, "op": "state"},
+    {"args": "[aa bb cc dd ]", "case": "wrap", "i": 1, "op": "state"},
+    {"args": "[aaaaaaaaaa ]|[bb ]", "case": "wrap", "i": 2, "op": "state"},
+    {"args": "[aaa ]|[bbbb ]", "case": "wrap", "i": 3, "op": "state"}
+  ]
+}

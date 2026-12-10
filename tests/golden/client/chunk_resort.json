@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "0", "case": "fold", "i": 0, "op": "state"},
+    {"args": "48", "case": "fold", "i": 1, "op": "state"},
+    {"args": "256", "case": "fold", "i": 2, "op": "state"},
+    {"args": "-240", "case": "fold", "i": 3, "op": "state"},
+    {"args": "80:240:0:112:80:240", "case": "bounds", "i": 0, "op": "state"},
+    {"args": "-48:16:0:112:-48:16", "case": "bounds", "i": 1, "op": "state"},
+    {"args": "176:336:0:112:176:336", "case": "bounds", "i": 2, "op": "state"}
+  ]
+}

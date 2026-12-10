@@ -1,0 +1,21 @@
+{
+  "cases": [
+    {"args": "00000000", "case": "rot", "i": 0, "op": "state"},
+    {"args": "43340000", "case": "rot", "i": 1, "op": "state"},
+    {"args": "00000000", "case": "rot", "i": 2, "op": "state"},
+    {"args": "42b40000", "case": "rot", "i": 3, "op": "state"},
+    {"args": "c2b40000", "case": "rot", "i": 4, "op": "state"},
+    {"args": "00000000", "case": "rot", "i": 5, "op": "state"},
+    {"args": "3f800000:00000000:00000000", "case": "translate", "i": 0, "op": "state"},
+    {"args": "00000000:00000000:00000000", "case": "translate", "i": 1, "op": "state"},
+    {"args": "00000000:00000000:bf800000", "case": "translate", "i": 2, "op": "state"},
+    {"args": "00000000:00000000:00000000", "case": "translate", "i": 3, "op": "state"},
+    {"args": "3e800000", "case": "openness", "i": 0, "op": "state"},
+    {"args": "3f59999a", "case": "openness", "i": 1, "op": "state"},
+    {"args": "3ecccccd", "case": "openness", "i": 2, "op": "state"},
+    {"args": "3eccccce", "case": "openness", "i": 3, "op": "state"},
+    {"args": "80000000", "case": "lid", "i": 0, "op": "state"},
+    {"args": "bfafede0", "case": "lid", "i": 1, "op": "state"},
+    {"args": "bfc90fdb", "case": "lid", "i": 2, "op": "state"}
+  ]
+}

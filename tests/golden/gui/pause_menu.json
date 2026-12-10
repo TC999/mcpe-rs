@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {"args": "1:Back to game:200:24:0|2:Quit to title:200:24:0|9999999::26:20:1|9999999::26:20:1|9999999::26:20:1|tabs:0,1", "case": "init", "i": 0, "op": "state"},
+    {"args": "1:Back to game:200:24:0|2:Quit to title:200:24:0|9999999::26:20:1|9999999::26:20:1|9999999::26:20:1|3:Quit and copy map:200:24:0|tabs:0,1,5", "case": "init", "i": 1, "op": "state"},
+    {"args": "1:Back to game:66:26:0|2:Quit to title:66:26:0|9999999::26:20:1|9999999::26:20:1|9999999::26:20:1|3:Quit and copy map:66:26:0|tabs:0,1,5", "case": "init", "i": 2, "op": "state"},
+    {"args": "1:Back to game:200:24:0|2:Quit to title:200:24:0|9999999::26:20:1|9999999::26:20:1|9999999::26:20:1|4::200:24:0|tabs:0,1,5", "case": "init", "i": 3, "op": "state"},
+    {"args": "1:80,48:160x24|2:80,80:160x24|9999999:4,8:26x20|9999999:34,8:26x20|9999999:64,8:26x20|3:80,112:160x24", "case": "layout", "i": 0, "op": "state"},
+    {"args": "close", "case": "click", "i": 0, "op": "state"},
+    {"args": "leave_game", "case": "click", "i": 1, "op": "state"},
+    {"args": "leave_game_save_local", "case": "click", "i": 2, "op": "state"},
+    {"args": "toggle_server_visibility", "case": "click", "i": 3, "op": "state"},
+    {"args": "toggle_option", "case": "click", "i": 4, "op": "state"},
+    {"args": "none", "case": "click", "i": 5, "op": "state"},
+    {"args": "Server is visible", "case": "server_text", "i": 0, "op": "state"},
+    {"args": "Server is invisible", "case": "server_text", "i": 1, "op": "state"},
+    {"args": "160:24:1", "case": "title", "i": 0, "op": "state"}
+  ]
+}

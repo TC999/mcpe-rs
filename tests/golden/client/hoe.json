@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "1:0", "case": "hoe", "i": 0, "op": "state"},
+    {"args": "1:0", "case": "hoe", "i": 1, "op": "state"},
+    {"args": "1:1", "case": "hoe", "i": 2, "op": "state"},
+    {"args": "0:0", "case": "hoe", "i": 3, "op": "state"},
+    {"args": "0:0", "case": "hoe", "i": 4, "op": "state"},
+    {"args": "0:0", "case": "hoe", "i": 5, "op": "state"},
+    {"args": "1:0", "case": "hoe", "i": 6, "op": "state"}
+  ]
+}

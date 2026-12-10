@@ -2,9 +2,15 @@
 //! 对应源 `cpp/handheld/src/client/renderer`。
 
 pub mod chunk_mesh;
+pub mod entity_model;
+pub mod entity_render;
 pub mod frustum;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod model;
+pub mod occlusion;
+pub mod sky_clouds;
 pub mod tesselator;
 pub mod texture;
 pub mod tile_renderer;
+pub mod transform;

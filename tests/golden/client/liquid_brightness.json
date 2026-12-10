@@ -1,0 +1,8 @@
+{
+  "cases": [
+    {"args": "3f4ccccd", "case": "bright", "i": 0, "op": "state"},
+    {"args": "3f666666", "case": "bright", "i": 1, "op": "state"},
+    {"args": "3f000000", "case": "bright", "i": 2, "op": "state"},
+    {"args": "3f800000", "case": "bright", "i": 3, "op": "state"}
+  ]
+}

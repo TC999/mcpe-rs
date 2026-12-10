@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"args": "0:66x26|1:34x26|2:66x26,3:66x26,4:66x26,5:66x26|panes=4", "case": "compose", "i": 0, "op": "state"},
+    {"args": "close=286,0 header=0,0,286x26 cats=0,26;0,52;0,78;0,104|pane0=66,26,254x61|group=66,27,254x60|item=76,37,249x20", "case": "layout", "i": 0, "op": "state"},
+    {"args": "close=446,0 header=0,0,446x26 cats=0,26;0,52;0,78;0,104|pane0=66,26,414x61|group=66,27,414x60|item=76,37,409x20", "case": "layout", "i": 1, "op": "state"},
+    {"args": "1000:0", "case": "select", "i": 0, "op": "state"},
+    {"args": "0010:2", "case": "select", "i": 1, "op": "state"},
+    {"args": "0001:3", "case": "select", "i": 2, "op": "state"},
+    {"args": "close", "case": "click", "i": 0, "op": "state"},
+    {"args": "category:0", "case": "click", "i": 1, "op": "state"},
+    {"args": "category:3", "case": "click", "i": 2, "op": "state"},
+    {"args": "none", "case": "click", "i": 3, "op": "state"},
+    {"args": "none", "case": "click", "i": 4, "op": "state"}
+  ]
+}

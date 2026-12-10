@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {"args": "7", "case": "wheel", "i": 0, "op": "state"},
+    {"args": "1", "case": "wheel", "i": 1, "op": "state"},
+    {"args": "2", "case": "wheel", "i": 2, "op": "state"},
+    {"args": "2", "case": "wheel", "i": 3, "op": "state"},
+    {"args": "7", "case": "wheel", "i": 4, "op": "state"},
+    {"args": "guiClick:100,200", "case": "mouse", "i": 0, "op": "state"},
+    {"args": "guiClick:0,0", "case": "mouse", "i": 1, "op": "state"},
+    {"args": "guiClick:319,239", "case": "mouse", "i": 2, "op": "state"},
+    {"args": "setKey,guiKey,select|sel=4|fly=0|np=0|third=0|ao=0|vd=2|creative=0|time=0|hp=20", "case": "keys", "i": 0, "op": "state"},
+    {"args": "setKey,guiKey,fly|sel=4|fly=1|np=1|third=0|ao=0|vd=2|creative=0|time=0|hp=20", "case": "keys", "i": 1, "op": "state"},
+    {"args": "setKey,guiKey,third|sel=4|fly=1|np=1|third=1|ao=0|vd=2|creative=0|time=0|hp=20", "case": "keys", "i": 2, "op": "state"},
+    {"args": "setKey,guiKey,ao|sel=4|fly=1|np=1|third=1|ao=1|vd=2|creative=0|time=0|hp=20", "case": "keys", "i": 3, "op": "state"},
+    {"args": "setKey,guiKey,vd|sel=4|fly=1|np=1|third=1|ao=1|vd=3|creative=0|time=0|hp=20", "case": "keys", "i": 4, "op": "state"},
+    {"args": "setKey,guiKey,vd|sel=4|fly=1|np=1|third=1|ao=1|vd=0|creative=0|time=0|hp=20", "case": "keys", "i": 5, "op": "state"},
+    {"args": "setKey,guiKey,creative|sel=4|fly=1|np=1|third=1|ao=1|vd=0|creative=1|time=0|hp=20", "case": "keys", "i": 6, "op": "state"},
+    {"args": "setKey,guiKey,time|sel=4|fly=1|np=1|third=1|ao=1|vd=0|creative=1|time=1000|hp=20", "case": "keys", "i": 7, "op": "state"},
+    {"args": "setKey,guiKey,reset,heal|sel=4|fly=1|np=1|third=1|ao=1|vd=0|creative=1|time=1000|hp=120", "case": "keys", "i": 8, "op": "state"},
+    {"args": "setKey,guiKey,reload,heal|sel=4|fly=1|np=1|third=1|ao=1|vd=0|creative=1|time=1000|hp=2", "case": "keys", "i": 9, "op": "state"},
+    {"args": "setKey,guiKey|sel=4|fly=1|np=1|third=1|ao=1|vd=0|creative=1|time=1000|hp=2", "case": "keys", "i": 10, "op": "state"},
+    {"args": "setKey,guiKey,creative|sel=4|fly=1|np=1|third=1|ao=1|vd=0|creative=0|time=1000|hp=2", "case": "keys", "i": 11, "op": "state"},
+    {"args": "setKey", "case": "up", "i": 0, "op": "state"}
+  ]
+}

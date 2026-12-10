@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"args": "0", "case": "slot", "i": 0, "op": "state"},
+    {"args": "2", "case": "slot2", "i": 0, "op": "state"},
+    {"args": "-1", "case": "slot3", "i": 0, "op": "state"},
+    {"args": "3", "case": "slot4", "i": 0, "op": "state"},
+    {"args": "1", "case": "slot5", "i": 0, "op": "state"},
+    {"args": "1", "case": "slot6", "i": 0, "op": "state"}
+  ]
+}

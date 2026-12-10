@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {"args": "hdr=0,0,160x26|hdrChest=160,0,160x26|close=301,0,19x19|inv=16,30,128x204|chest=176,30,128x204|bbox=16,30,288x204", "case": "layout", "i": 0, "op": "state"},
+    {"args": "hdr=0,0,240x26|hdrChest=240,0,240x26|close=461,0,19x19|inv=8,30,224x284|chest=248,30,224x284|bbox=8,30,464x284", "case": "layout", "i": 1, "op": "state"},
+    {"args": "hdr=0,0,165x26|hdrChest=165,0,165x26|close=311,0,19x19|inv=2,30,160x204|chest=167,30,160x204|bbox=2,30,325x204", "case": "layout", "i": 2, "op": "state"},
+    {"args": "10@15,0@0|left=0", "case": "merge", "i": 0, "op": "state"},
+    {"args": "10@64,10@64|left=2", "case": "merge", "i": 1, "op": "state"},
+    {"args": "10@64,10@64|left=36", "case": "merge", "i": 2, "op": "state"},
+    {"args": "1:5:5:0", "case": "handle", "i": 0, "op": "state"},
+    {"args": "1:9:1:0", "case": "handle", "i": 1, "op": "state"},
+    {"args": "1:9:1:0", "case": "handle", "i": 2, "op": "state"},
+    {"args": "1:6:4:6", "case": "handle", "i": 3, "op": "state"},
+    {"args": "1:0:10:0", "case": "handle", "i": 4, "op": "state"},
+    {"args": "1:1:99:0", "case": "handle", "i": 5, "op": "state"},
+    {"args": "1:5:5:0", "case": "handle", "i": 6, "op": "state"},
+    {"args": "0:10:0:10", "case": "handle", "i": 7, "op": "state"}
+  ]
+}

@@ -60,7 +60,9 @@ pub fn sin(x: f32) -> f32 {
 /// `Mth::cos(x)`（源 `Mth.cpp:54-60`）：偏移 `65536/4` 后查同一张表。
 #[inline]
 pub fn cos(x: f32) -> f32 {
-    let index = (((x * SIN_SCALE) as i32 + 65536 / 4) & 0xFFFF) as usize;
+    // 源 `Mth.cpp:57`：`_sin[(int)(x * _sinScale + 65536 / 4) & 65535]` ——
+    // 先加 16384 再截断；对负数 x，与「先截断再加」相差 1 个索引（PORT-RENDER-014 对拍发现）。
+    let index = (((x * SIN_SCALE + 65536.0 / 4.0) as i32) & 0xFFFF) as usize;
     sin_table_at(index)
 }
 
@@ -253,6 +255,22 @@ pub fn abs_max_signed(a: f32, b: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 源 `Mth.cpp:57` 的 cos 索引是「先加 65536/4 再截断」，负数输入下与
+    /// 「先截断再加」相差 1 个索引（PORT-RENDER-014 对拍发现）。
+    #[test]
+    fn cos_negative_uses_source_index_formula() {
+        init_mth();
+        for x in [-0.149f32, -1.0, -3.5, -6.0, 0.7f32, 2.5] {
+            let idx = (((x * SIN_SCALE + 65536.0 / 4.0) as i32) & 0xFFFF) as usize;
+            let expect = sin_table_at(idx);
+            assert_eq!(
+                cos(x).to_bits(),
+                expect.to_bits(),
+                "cos({x}) 与源索引公式不一致"
+            );
+        }
+    }
 
     #[test]
     fn constants_match_source_literals() {

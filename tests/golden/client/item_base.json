@@ -1,0 +1,7 @@
+{
+  "cases": [
+    {"args": "1:0", "case": "base", "i": 0, "op": "state"},
+    {"args": "5:1", "case": "base", "i": 1, "op": "state"},
+    {"args": "2:0", "case": "base", "i": 2, "op": "state"}
+  ]
+}

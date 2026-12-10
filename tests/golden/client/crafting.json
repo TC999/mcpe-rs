@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {"args": "1", "case": "shaped", "i": 0, "op": "state"},
+    {"args": "1", "case": "shaped", "i": 1, "op": "state"},
+    {"args": "1", "case": "shaped", "i": 2, "op": "state"},
+    {"args": "0", "case": "shaped", "i": 3, "op": "state"},
+    {"args": "0", "case": "shaped", "i": 4, "op": "state"},
+    {"args": "1", "case": "aux", "i": 0, "op": "state"},
+    {"args": "0", "case": "aux", "i": 1, "op": "state"},
+    {"args": "1", "case": "aux", "i": 2, "op": "state"},
+    {"args": "1", "case": "shapeless", "i": 0, "op": "state"},
+    {"args": "0", "case": "shapeless", "i": 1, "op": "state"},
+    {"args": "0", "case": "shapeless", "i": 2, "op": "state"},
+    {"args": "1", "case": "shapeless", "i": 3, "op": "state"},
+    {"args": "0", "case": "shapeless", "i": 4, "op": "state"},
+    {"args": "1", "case": "shapeless", "i": 5, "op": "state"},
+    {"args": "0", "case": "size", "i": 0, "op": "state"},
+    {"args": "0", "case": "size", "i": 1, "op": "state"},
+    {"args": "1", "case": "size", "i": 2, "op": "state"},
+    {"args": "4", "case": "size", "i": 3, "op": "state"}
+  ]
+}

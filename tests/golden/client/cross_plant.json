@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"args": "3e888889:3f2aaaab:3e088889", "case": "color", "i": 0, "op": "state"},
+    {"args": "3f800000:3f800000:3f800000", "case": "color", "i": 1, "op": "state"},
+    {"args": "00000000:3d909091:3e50d0d1", "case": "color", "i": 2, "op": "state"},
+    {"args": "-1289424836:bdeeeeee:be317e4b:be19999a", "case": "grass", "i": 0, "op": "state"},
+    {"args": "-1771463212:3d4cccd0:bdf5c290:bd4ccccc", "case": "grass", "i": 1, "op": "state"},
+    {"args": "-1665259214:3e5dddde:bd5a740d:3e19999a", "case": "grass", "i": 2, "op": "state"}
+  ]
+}

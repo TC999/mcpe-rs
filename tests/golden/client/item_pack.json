@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {"args": "-5@1,0@1,10@3,20@1,|c10=3,c20=1,c-5=1", "case": "add", "i": 0, "op": "state"},
+    {"args": "2", "case": "mult", "i": 0, "op": "state"},
+    {"args": "0", "case": "mult", "i": 1, "op": "state"},
+    {"args": "0", "case": "mult", "i": 2, "op": "state"},
+    {"args": "0", "case": "mult", "i": 3, "op": "state"},
+    {"args": "50", "case": "mult", "i": 4, "op": "state"},
+    {"args": "99", "case": "mult", "i": 5, "op": "state"},
+    {"args": "99", "case": "mult", "i": 6, "op": "state"},
+    {"args": "511:511", "case": "encode", "i": 0, "op": "state"},
+    {"args": "12291:12287", "case": "encode", "i": 1, "op": "state"},
+    {"args": "17923:17919", "case": "encode", "i": 2, "op": "state"},
+    {"args": "22531:22527", "case": "encode", "i": 3, "op": "state"},
+    {"args": "130559:130559", "case": "encode", "i": 4, "op": "state"},
+    {"args": "131075:131071", "case": "encode", "i": 5, "op": "state"},
+    {"args": "0:0", "case": "decode", "i": 0, "op": "state"},
+    {"args": "0:1", "case": "decode", "i": 1, "op": "state"},
+    {"args": "1:-1", "case": "decode", "i": 2, "op": "state"},
+    {"args": "5:7", "case": "decode", "i": 3, "op": "state"}
+  ]
+}

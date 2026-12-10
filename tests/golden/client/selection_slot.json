@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "0", "case": "select", "i": 0, "op": "state"},
+    {"args": "8", "case": "select", "i": 1, "op": "state"},
+    {"args": "3", "case": "select", "i": 2, "op": "state"},
+    {"args": "3", "case": "select", "i": 3, "op": "state"},
+    {"args": "2", "case": "select", "i": 4, "op": "state"},
+    {"args": "5", "case": "select", "i": 5, "op": "state"},
+    {"args": "9", "case": "size", "i": 0, "op": "state"}
+  ]
+}

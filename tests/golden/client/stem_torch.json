@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"args": "1:3f4ccccd", "case": "stem", "i": 0, "op": "state"},
+    {"args": "2:3f000000:3f4ccccd", "case": "stem", "i": 1, "op": "state"},
+    {"args": "409e0000", "case": "stemY", "i": 0, "op": "state"},
+    {"args": "3f700000:3f7ffd71:3d800000:3dffeb85|3f770000:3db00000:3f790000:3dc00000", "case": "torchuv", "i": 0, "op": "state"},
+    {"args": "3d800000:3f200000", "case": "torchconst", "i": 0, "op": "state"}
+  ]
+}

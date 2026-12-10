@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {"args": "3e19999a:3e298c2c:3e3b2514:3e4ea96d:3e646e48:3e7cdd85:3e8c3e55:3e9bfb3d:3eae147b:3ec31d10:3edbdbdc:3ef964bf:3f0ea0ea:3f24dd2f:3f4129e4:3f666666", "case": "ramp", "i": 0, "op": "state"},
+    {"args": "10", "case": "propagate", "i": 0, "op": "state"},
+    {"args": "12", "case": "propagate", "i": 1, "op": "state"},
+    {"args": "14", "case": "propagate", "i": 2, "op": "state"},
+    {"args": "15", "case": "propagate", "i": 3, "op": "state"},
+    {"args": "15", "case": "propagate", "i": 4, "op": "state"},
+    {"args": "0", "case": "edge", "i": 0, "op": "state"},
+    {"args": "none", "case": "edge", "i": 1, "op": "state"},
+    {"args": "none", "case": "edge", "i": 2, "op": "state"},
+    {"args": "15", "case": "edge", "i": 3, "op": "state"},
+    {"args": "5", "case": "edge", "i": 4, "op": "state"},
+    {"args": "0", "case": "edge", "i": 5, "op": "state"},
+    {"args": "1", "case": "isday", "i": 0, "op": "state"},
+    {"args": "1", "case": "isday", "i": 1, "op": "state"},
+    {"args": "0", "case": "isday", "i": 2, "op": "state"},
+    {"args": "0", "case": "isday", "i": 3, "op": "state"}
+  ]
+}

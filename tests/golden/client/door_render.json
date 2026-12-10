@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"args": "3ecccccd", "case": "bright", "i": 0, "op": "state"},
+    {"args": "3f666666", "case": "bright", "i": 1, "op": "state"},
+    {"args": "3f800000", "case": "bright", "i": 2, "op": "state"},
+    {"args": "3f800000", "case": "bright", "i": 3, "op": "state"},
+    {"args": "00000000", "case": "bright", "i": 4, "op": "state"},
+    {"args": "3e99999a", "case": "bright", "i": 5, "op": "state"},
+    {"args": "15:0", "case": "tex", "i": 0, "op": "state"},
+    {"args": "0:0", "case": "tex", "i": 1, "op": "state"},
+    {"args": "15:1", "case": "tex", "i": 2, "op": "state"},
+    {"args": "1:1", "case": "tex", "i": 3, "op": "state"}
+  ]
+}

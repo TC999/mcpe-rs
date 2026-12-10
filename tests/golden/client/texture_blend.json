@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"args": "0x7f7f7f7f", "case": "smooth", "i": 0, "op": "state"},
+    {"args": "0x6030180c", "case": "smooth", "i": 1, "op": "state"},
+    {"args": "0x005e80a2", "case": "smooth", "i": 2, "op": "state"},
+    {"args": "0x80008711", "case": "smooth", "i": 3, "op": "state"},
+    {"args": "0xffffffff", "case": "crisp", "i": 0, "op": "state"},
+    {"args": "0xff351a0d", "case": "crisp", "i": 1, "op": "state"},
+    {"args": "0x005e80a2", "case": "crisp", "i": 2, "op": "state"},
+    {"args": "0xff008711", "case": "crisp", "i": 3, "op": "state"},
+    {"args": "0:0", "case": "dyntex", "i": 0, "op": "state"},
+    {"args": "32:48", "case": "dyntex", "i": 1, "op": "state"},
+    {"args": "288:288", "case": "dyntex", "i": 2, "op": "state"},
+    {"args": "80:16", "case": "dyntex", "i": 3, "op": "state"}
+  ]
+}

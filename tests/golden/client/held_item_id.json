@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"args": "203", "case": "remap", "i": 0, "op": "state"},
+    {"args": "217", "case": "remap", "i": 1, "op": "state"},
+    {"args": "222", "case": "remap", "i": 2, "op": "state"},
+    {"args": "229", "case": "remap", "i": 3, "op": "state"},
+    {"args": "235", "case": "remap", "i": 4, "op": "state"},
+    {"args": "1", "case": "remap", "i": 5, "op": "state"},
+    {"args": "3ebffae1:3ea00000:3e000000:3e3ff5c2", "case": "uv", "i": 0, "op": "state"},
+    {"args": "1", "case": "render3d", "i": 0, "op": "state"},
+    {"args": "0", "case": "render3d", "i": 1, "op": "state"},
+    {"args": "0", "case": "render3d", "i": 2, "op": "state"},
+    {"args": "0", "case": "render3d", "i": 3, "op": "state"},
+    {"args": "0", "case": "render3d", "i": 4, "op": "state"}
+  ]
+}

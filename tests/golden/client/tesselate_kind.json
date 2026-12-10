@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {"args": "Block", "case": "kind", "i": 0, "op": "state"},
+    {"args": "Water", "case": "kind", "i": 1, "op": "state"},
+    {"args": "Cactus", "case": "kind", "i": 2, "op": "state"},
+    {"args": "Cross", "case": "kind", "i": 3, "op": "state"},
+    {"args": "Stem", "case": "kind", "i": 4, "op": "state"},
+    {"args": "Row", "case": "kind", "i": 5, "op": "state"},
+    {"args": "Torch", "case": "kind", "i": 6, "op": "state"},
+    {"args": "Ladder", "case": "kind", "i": 7, "op": "state"},
+    {"args": "Door", "case": "kind", "i": 8, "op": "state"},
+    {"args": "Stairs", "case": "kind", "i": 9, "op": "state"},
+    {"args": "Fence", "case": "kind", "i": 10, "op": "state"},
+    {"args": "FenceGate", "case": "kind", "i": 11, "op": "state"},
+    {"args": "None", "case": "kind", "i": 12, "op": "state"},
+    {"args": "None", "case": "kind", "i": 13, "op": "state"}
+  ]
+}

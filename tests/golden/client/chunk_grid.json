@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"args": "5:8:5:200", "case": "grid", "i": 0, "op": "state"},
+    {"args": "11:8:11:968", "case": "grid", "i": 1, "op": "state"},
+    {"args": "26:8:26:5408", "case": "grid", "i": 2, "op": "state"},
+    {"args": "26:8:26:5408", "case": "grid", "i": 3, "op": "state"},
+    {"args": "0", "case": "coord", "i": 0, "op": "state"},
+    {"args": "287", "case": "coord", "i": 1, "op": "state"},
+    {"args": "962", "case": "coord", "i": 2, "op": "state"},
+    {"args": "967", "case": "coord", "i": 3, "op": "state"}
+  ]
+}

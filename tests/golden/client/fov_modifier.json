@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"args": "3f800000", "case": "fov", "i": 0, "op": "state"},
+    {"args": "3f8ccccd", "case": "fov", "i": 1, "op": "state"},
+    {"args": "3fc00000", "case": "fov", "i": 2, "op": "state"},
+    {"args": "3fc00000", "case": "fov", "i": 3, "op": "state"},
+    {"args": "3f766666", "case": "fov", "i": 4, "op": "state"},
+    {"args": "3f59999a", "case": "fov", "i": 5, "op": "state"}
+  ]
+}

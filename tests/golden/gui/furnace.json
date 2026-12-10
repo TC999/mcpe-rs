@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {"args": "pane=10,32,128x200|ing=189,36|fuel=189,76|res=249,56|desc=42b40000|marker=24x24|close=301,0", "case": "layout", "i": 0, "op": "state"},
+    {"args": "pane=10,32,192x280|ing=301,36|fuel=301,76|res=361,56|desc=42b40000|marker=24x24|close=461,0", "case": "layout", "i": 1, "op": "state"},
+    {"args": "2:100@9:200@10", "case": "update_items", "i": 0, "op": "state"},
+    {"args": "1", "case": "allowed", "i": 0, "op": "state"},
+    {"args": "1", "case": "can_move", "i": 0, "op": "state"},
+    {"args": "0", "case": "allowed", "i": 1, "op": "state"},
+    {"args": "0", "case": "can_move", "i": 1, "op": "state"},
+    {"args": "1", "case": "allowed", "i": 2, "op": "state"},
+    {"args": "1", "case": "can_move", "i": 2, "op": "state"},
+    {"args": "0", "case": "allowed", "i": 3, "op": "state"},
+    {"args": "0", "case": "can_move", "i": 3, "op": "state"},
+    {"args": "1", "case": "allowed", "i": 4, "op": "state"},
+    {"args": "0", "case": "can_move", "i": 4, "op": "state"},
+    {"args": "1", "case": "allowed", "i": 5, "op": "state"},
+    {"args": "1", "case": "can_move", "i": 5, "op": "state"},
+    {"args": "1:0", "case": "click", "i": 0, "op": "state"},
+    {"args": "1:1", "case": "click", "i": 1, "op": "state"},
+    {"args": "1:1", "case": "click", "i": 2, "op": "state"},
+    {"args": "0:0", "case": "click", "i": 3, "op": "state"},
+    {"args": "0:1", "case": "click", "i": 4, "op": "state"},
+    {"args": "0:0", "case": "click", "i": 5, "op": "state"}
+  ]
+}

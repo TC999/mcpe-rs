@@ -1,0 +1,23 @@
+{
+  "cases": [
+    {"args": "replace:0:213:160:0:0:1:0", "case": "set", "i": 0, "op": "state"},
+    {"args": "ignored:0:-1:-1:0:0:1:0", "case": "set", "i": 1, "op": "state"},
+    {"args": "replace:1:213:160:1:0:1:0", "case": "set", "i": 2, "op": "state"},
+    {"args": "replace:1:-1:-1:0:1:0:0", "case": "set", "i": 3, "op": "state"},
+    {"args": "scheduled:0:-1:-1:0:0:0:1", "case": "set", "i": 4, "op": "state"},
+    {"args": "none", "case": "consume", "i": 0, "op": "state"},
+    {"args": "after:0:1", "case": "consume", "i": 1, "op": "state"},
+    {"args": "none", "case": "consume", "i": 2, "op": "state"},
+    {"args": "replace:0:213:160:0:0:1:1", "case": "set", "i": 5, "op": "state"},
+    {"args": "consume:replace:1:213:160:1:0", "case": "consume2", "i": 0, "op": "state"},
+    {"args": "after:1:0", "case": "consume2", "i": 1, "op": "state"},
+    {"args": "game_mode_tick,input,gui_tick,game_renderer_tick,level_renderer_tick,level_tick_entities,level_tick,animate_tick,textures_load_bind,textures_tick,particles_tick,multitouch_reset", "case": "tick", "i": 0, "op": "state"},
+    {"args": "game_mode_tick,input,gui_tick,game_renderer_tick,level_renderer_tick,level_tick_entities,level_tick,animate_tick,textures_load_bind,particles_tick,screen_tick,multitouch_reset", "case": "tick", "i": 1, "op": "state"},
+    {"args": "game_mode_tick,input,gui_tick,game_renderer_tick,level_renderer_tick,level_tick_entities,level_tick,textures_load_bind,textures_tick,particles_tick,screen_tick,multitouch_reset", "case": "tick", "i": 2, "op": "state"},
+    {"args": "input,gui_tick,textures_load_bind,particles_tick,multitouch_reset", "case": "tick", "i": 3, "op": "state"},
+    {"args": "game_mode_tick,input,gui_tick", "case": "tick", "i": 4, "op": "state"},
+    {"args": "input,gui_tick,level_generated,textures_load_bind,textures_tick,particles_tick,multitouch_reset", "case": "tick", "i": 5, "op": "state"},
+    {"args": "game_mode_tick,input,gui_tick,game_renderer_tick,level_renderer_tick,level_tick_entities,level_tick,animate_tick,textures_load_bind,particles_tick,multitouch_reset", "case": "tick", "i": 6, "op": "state"},
+    {"args": "death_screen", "case": "tick", "i": 100, "op": "state"}
+  ]
+}

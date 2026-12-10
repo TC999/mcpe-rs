@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"args": "40a00000", "case": "lerp", "i": 0, "op": "state"},
+    {"args": "40a00000", "case": "lerp", "i": 1, "op": "state"},
+    {"args": "41000000", "case": "lerp", "i": 2, "op": "state"},
+    {"args": "28", "case": "suppress", "i": 0, "op": "state"},
+    {"args": "1", "case": "collect", "i": 0, "op": "state"},
+    {"args": "0", "case": "collect", "i": 1, "op": "state"},
+    {"args": "0", "case": "collect", "i": 2, "op": "state"},
+    {"args": "0", "case": "collect", "i": 3, "op": "state"},
+    {"args": "1", "case": "collect", "i": 4, "op": "state"},
+    {"args": "0", "case": "collect", "i": 5, "op": "state"},
+    {"args": "0", "case": "collect", "i": 6, "op": "state"},
+    {"args": "0", "case": "collect", "i": 7, "op": "state"}
+  ]
+}

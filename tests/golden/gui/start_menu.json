@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {"args": "80,117:80,145:80,175:162,175:162,175:258:130", "case": "layout", "i": 0, "op": "state"},
+    {"args": "160,157:160,185:160,215:242,215:242,215:418:210", "case": "layout", "i": 1, "op": "state"},
+    {"args": "enable:111", "case": "license", "i": 0, "op": "state"},
+    {"args": "open_invalid:000", "case": "license", "i": 1, "op": "state"},
+    {"args": "disable:000", "case": "license", "i": 2, "op": "state"},
+    {"args": "disable:000", "case": "license", "i": 3, "op": "state"},
+    {"args": "select_world", "case": "click", "i": 0, "op": "state"},
+    {"args": "join_game", "case": "click", "i": 1, "op": "state"},
+    {"args": "options", "case": "click", "i": 2, "op": "state"},
+    {"args": "none", "case": "click", "i": 3, "op": "state"},
+    {"args": "buy", "case": "click", "i": 4, "op": "state"},
+    {"args": "none", "case": "click", "i": 5, "op": "state"},
+    {"args": "43000000:42100000:00000000:00000000:3f800000:ffffffff", "case": "title", "i": 0, "op": "v"},
+    {"args": "43400000:42100000:00000000:3f800000:3f800000:ffffffff", "case": "title", "i": 1, "op": "v"},
+    {"args": "43400000:40800000:00000000:3f800000:00000000:ffffffff", "case": "title", "i": 2, "op": "v"},
+    {"args": "43000000:42100000:00000000:00000000:3f800000:ffffffff", "case": "title", "i": 3, "op": "v"},
+    {"args": "43400000:40800000:00000000:3f800000:00000000:ffffffff", "case": "title", "i": 4, "op": "v"},
+    {"args": "43000000:40800000:00000000:00000000:00000000:ffffffff", "case": "title", "i": 5, "op": "v"}
+  ]
+}

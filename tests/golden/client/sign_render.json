@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"args": "80000000", "case": "standrot", "i": 0, "op": "state"},
+    {"args": "c2b40000", "case": "standrot", "i": 1, "op": "state"},
+    {"args": "c3340000", "case": "standrot", "i": 2, "op": "state"},
+    {"args": "c3a8c000", "case": "standrot", "i": 3, "op": "state"},
+    {"args": "40b00000:42720000:40f00000:c2b40000", "case": "standxf", "i": 0, "op": "state"},
+    {"args": "c3340000", "case": "wallrot", "i": 0, "op": "state"},
+    {"args": "c2b40000", "case": "wallrot", "i": 1, "op": "state"},
+    {"args": "42b40000", "case": "wallrot", "i": 2, "op": "state"},
+    {"args": "80000000", "case": "wallrot", "i": 3, "op": "state"},
+    {"args": "40b00000:42720000:40f00000:c3340000|00000000:bea00000:bee00000", "case": "wallxf", "i": 0, "op": "state"},
+    {"args": "3c360b62|00000000:3eaaaaab:3d3f258c", "case": "textlayer", "i": 0, "op": "state"},
+    {"args": "c1a00000:c1200000:00000000:41200000", "case": "lines", "i": 0, "op": "state"}
+  ]
+}

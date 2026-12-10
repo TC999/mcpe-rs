@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "41700000:c0200000:40200000:427a0000:c0200000", "case": "prepare", "i": 0, "op": "state"},
+    {"args": "41f00000:40a00000:41200000:428c0000:c1200000", "case": "prepare", "i": 1, "op": "state"},
+    {"args": "00000000:1", "case": "cull", "i": 0, "op": "state"},
+    {"args": "457f335d:1", "case": "cull", "i": 1, "op": "state"},
+    {"args": "45800000:0", "case": "cull", "i": 2, "op": "state"},
+    {"args": "461c4000:0", "case": "cull", "i": 3, "op": "state"},
+    {"args": "41180000:426f0000:c0a80000", "case": "pos", "i": 0, "op": "state"}
+  ]
+}

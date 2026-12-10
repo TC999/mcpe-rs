@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {"args": "0:0", "case": "state", "i": 0, "op": "state"},
+    {"args": "0:1", "case": "state", "i": 1, "op": "state"},
+    {"args": "0:2", "case": "state", "i": 2, "op": "state"},
+    {"args": "0:3", "case": "state", "i": 3, "op": "state"},
+    {"args": "1:0", "case": "state", "i": 4, "op": "state"},
+    {"args": "1:1", "case": "state", "i": 5, "op": "state"},
+    {"args": "1:2", "case": "state", "i": 6, "op": "state"},
+    {"args": "1:3", "case": "state", "i": 7, "op": "state"},
+    {"args": "0:0", "case": "state", "i": 8, "op": "state"},
+    {"args": "5:60:8", "case": "head", "i": 0, "op": "state"},
+    {"args": "4:60:7", "case": "head", "i": 1, "op": "state"},
+    {"args": "5:60:7", "case": "head", "i": 2, "op": "state"},
+    {"args": "5:60:6", "case": "head", "i": 3, "op": "state"},
+    {"args": "6:60:7", "case": "head", "i": 4, "op": "state"},
+    {"args": "5:60:8", "case": "head", "i": 5, "op": "state"},
+    {"args": "1", "case": "sleep", "i": 0, "op": "state"},
+    {"args": "1", "case": "sleep", "i": 1, "op": "state"},
+    {"args": "0", "case": "sleep", "i": 2, "op": "state"},
+    {"args": "0", "case": "sleep", "i": 3, "op": "state"},
+    {"args": "1", "case": "sleep", "i": 4, "op": "state"}
+  ]
+}

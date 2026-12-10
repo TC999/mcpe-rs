@@ -1,0 +1,6 @@
+{
+  "cases": [
+    {"args": "fff0f0f0:fff0f0f0", "case": "color", "i": 0, "op": "state"},
+    {"args": "c0635558:c0aaaaaa", "case": "color", "i": 1, "op": "state"}
+  ]
+}

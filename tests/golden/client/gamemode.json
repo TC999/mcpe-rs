@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {"args": "1", "case": "start", "i": 0, "op": "state"},
+    {"args": "0", "case": "start", "i": 1, "op": "state"},
+    {"args": "1", "case": "start", "i": 2, "op": "state"},
+    {"args": "1", "case": "start", "i": 3, "op": "state"},
+    {"args": "0", "case": "destroy", "i": 0, "op": "state"},
+    {"args": "1", "case": "destroy", "i": 1, "op": "state"},
+    {"args": "1", "case": "destroy", "i": 2, "op": "state"},
+    {"args": "0", "case": "destroy", "i": 3, "op": "state"},
+    {"args": "1", "case": "destroy", "i": 4, "op": "state"},
+    {"args": "0", "case": "destroy", "i": 5, "op": "state"},
+    {"args": "0", "case": "use", "i": 0, "op": "state"},
+    {"args": "1", "case": "use", "i": 1, "op": "state"},
+    {"args": "0", "case": "use", "i": 2, "op": "state"},
+    {"args": "1", "case": "use", "i": 3, "op": "state"},
+    {"args": "0", "case": "use", "i": 4, "op": "state"},
+    {"args": "1", "case": "use", "i": 5, "op": "state"}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"args": "1", "case": "inst", "i": 0, "op": "state"},
+    {"args": "0", "case": "inst", "i": 1, "op": "state"},
+    {"args": "0", "case": "inst", "i": 2, "op": "state"},
+    {"args": "1", "case": "inst", "i": 3, "op": "state"},
+    {"args": "1", "case": "inst", "i": 4, "op": "state"},
+    {"args": "0", "case": "inst", "i": 5, "op": "state"},
+    {"args": "1", "case": "static", "i": 0, "op": "state"},
+    {"args": "0", "case": "static", "i": 1, "op": "state"},
+    {"args": "0", "case": "static", "i": 2, "op": "state"},
+    {"args": "1", "case": "static", "i": 3, "op": "state"},
+    {"args": "0", "case": "static", "i": 4, "op": "state"},
+    {"args": "0", "case": "static", "i": 5, "op": "state"}
+  ]
+}

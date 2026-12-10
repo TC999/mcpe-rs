@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
 }
 
 fn field<'a>(line: &'a str, key: &str) -> &'a str {
@@ -35,7 +37,7 @@ struct GmLevel {
     use_called: bool,
     use_on_called: bool,
     use_on_result: bool,
-    destroy_calls: Vec<(i32, i32, i32, i32)>,   // (tile, x, y, z)
+    destroy_calls: Vec<(i32, i32, i32, i32)>, // (tile, x, y, z)
 }
 
 impl GmLevel {
@@ -141,17 +143,149 @@ fn golden_gamemode_matches_cpp() {
         use_on_result: bool,
     }
     let cases = [
-        SC { name: "destroy_plain",    op: "destroy", creative: false, immutable: false, bow: false, tile_at: 1,  item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: false, use_on_result: false },
-        SC { name: "destroy_immutable",op: "destroy", creative: false, immutable: true,  bow: false, tile_at: 1,  item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: false, use_on_result: false },
-        SC { name: "destroy_leaves",   op: "destroy", creative: false, immutable: true,  bow: false, tile_at: 18, item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: false, use_on_result: false },
-        SC { name: "destroy_plant",    op: "destroy", creative: false, immutable: true,  bow: false, tile_at: 6,  item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: false, use_on_result: false },
-        SC { name: "destroy_bow",      op: "destroy", creative: false, immutable: false, bow: true,  tile_at: 1,  item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: false, use_on_result: false },
-        SC { name: "destroy_air",      op: "destroy", creative: false, immutable: false, bow: false, tile_at: 0,  item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: false, use_on_result: false },
-        SC { name: "use_bedrock",      op: "use",     creative: false, immutable: false, bow: false, tile_at: 95, item_aux: 1,  item_count: 64, item_present: true,  tile_use_result: false, use_on_result: false },
-        SC { name: "use_tile_use",     op: "use",     creative: false, immutable: false, bow: false, tile_at: 23, item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: true,  use_on_result: false },
-        SC { name: "use_creative",     op: "use",     creative: true,  immutable: false, bow: false, tile_at: 0,  item_aux: 3,  item_count: 17, item_present: true,  tile_use_result: false, use_on_result: true },
-        SC { name: "use_survival",     op: "use",     creative: false, immutable: false, bow: false, tile_at: 0,  item_aux: 3,  item_count: 17, item_present: true,  tile_use_result: false, use_on_result: true },
-        SC { name: "use_null_item",    op: "use",     creative: false, immutable: false, bow: false, tile_at: 0,  item_aux: 0,  item_count: 0,  item_present: false, tile_use_result: false, use_on_result: false },
+        SC {
+            name: "destroy_plain",
+            op: "destroy",
+            creative: false,
+            immutable: false,
+            bow: false,
+            tile_at: 1,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: false,
+            use_on_result: false,
+        },
+        SC {
+            name: "destroy_immutable",
+            op: "destroy",
+            creative: false,
+            immutable: true,
+            bow: false,
+            tile_at: 1,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: false,
+            use_on_result: false,
+        },
+        SC {
+            name: "destroy_leaves",
+            op: "destroy",
+            creative: false,
+            immutable: true,
+            bow: false,
+            tile_at: 18,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: false,
+            use_on_result: false,
+        },
+        SC {
+            name: "destroy_plant",
+            op: "destroy",
+            creative: false,
+            immutable: true,
+            bow: false,
+            tile_at: 6,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: false,
+            use_on_result: false,
+        },
+        SC {
+            name: "destroy_bow",
+            op: "destroy",
+            creative: false,
+            immutable: false,
+            bow: true,
+            tile_at: 1,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: false,
+            use_on_result: false,
+        },
+        SC {
+            name: "destroy_air",
+            op: "destroy",
+            creative: false,
+            immutable: false,
+            bow: false,
+            tile_at: 0,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: false,
+            use_on_result: false,
+        },
+        SC {
+            name: "use_bedrock",
+            op: "use",
+            creative: false,
+            immutable: false,
+            bow: false,
+            tile_at: 95,
+            item_aux: 1,
+            item_count: 64,
+            item_present: true,
+            tile_use_result: false,
+            use_on_result: false,
+        },
+        SC {
+            name: "use_tile_use",
+            op: "use",
+            creative: false,
+            immutable: false,
+            bow: false,
+            tile_at: 23,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: true,
+            use_on_result: false,
+        },
+        SC {
+            name: "use_creative",
+            op: "use",
+            creative: true,
+            immutable: false,
+            bow: false,
+            tile_at: 0,
+            item_aux: 3,
+            item_count: 17,
+            item_present: true,
+            tile_use_result: false,
+            use_on_result: true,
+        },
+        SC {
+            name: "use_survival",
+            op: "use",
+            creative: false,
+            immutable: false,
+            bow: false,
+            tile_at: 0,
+            item_aux: 3,
+            item_count: 17,
+            item_present: true,
+            tile_use_result: false,
+            use_on_result: true,
+        },
+        SC {
+            name: "use_null_item",
+            op: "use",
+            creative: false,
+            immutable: false,
+            bow: false,
+            tile_at: 0,
+            item_aux: 0,
+            item_count: 0,
+            item_present: false,
+            tile_use_result: false,
+            use_on_result: false,
+        },
     ];
 
     assert_eq!(lines.len(), cases.len(), "用例数不匹配");
@@ -184,27 +318,27 @@ fn golden_gamemode_matches_cpp() {
                 -1 => assert!(lv.destroy_calls.is_empty(), "[{}] 不应有 destroy", sc.name),
                 t => {
                     assert_eq!(lv.destroy_calls.len(), 1, "[{}] 应有一次 destroy", sc.name);
-                    assert_eq!(lv.destroy_calls[0].0, t, "[{}] destroy tile 不匹配", sc.name);
+                    assert_eq!(
+                        lv.destroy_calls[0].0, t,
+                        "[{}] destroy tile 不匹配",
+                        sc.name
+                    );
                 }
             }
         } else {
             let item = if sc.item_present {
-                Some(ItemRef { id: 1, aux: sc.item_aux, count: sc.item_count })
+                Some(ItemRef {
+                    id: 1,
+                    aux: sc.item_aux,
+                    count: sc.item_count,
+                })
             } else {
                 None
             };
 
             // 用可变 ItemRef 传递（creative 恢复需要写回）
             let mut item_mut = item;
-            let r = gm.use_item_on(
-                &mut lv,
-                item_mut.as_mut(),
-                8,
-                4,
-                8,
-                1,
-                (8.5, 5.5, 8.5),
-            );
+            let r = gm.use_item_on(&mut lv, item_mut.as_mut(), 8, 4, 8, 1, (8.5, 5.5, 8.5));
             assert_eq!(r, want_changed, "[{}] 返回值不匹配", sc.name);
 
             // tile_use 优先级：golden 的 tile_use_called 对拍
@@ -233,7 +367,11 @@ fn golden_gamemode_matches_cpp() {
 
             // useOn 调用对拍（creative/survival 都调用；bedrock/tile_use 短路则不调用）
             let want_use_on = field_i32(line, "use_on_called") == 1;
-            assert_eq!(lv.use_on_called, want_use_on, "[{}] useOn 调用不匹配", sc.name);
+            assert_eq!(
+                lv.use_on_called, want_use_on,
+                "[{}] useOn 调用不匹配",
+                sc.name
+            );
         }
     }
 }

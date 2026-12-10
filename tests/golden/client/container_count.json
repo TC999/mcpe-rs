@@ -1,0 +1,7 @@
+{
+  "cases": [
+    {"args": "3", "case": "empty", "i": 0, "op": "state"},
+    {"args": "3", "case": "linked", "i": 0, "op": "state"},
+    {"args": "0", "case": "empty", "i": 1, "op": "state"}
+  ]
+}

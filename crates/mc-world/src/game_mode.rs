@@ -25,6 +25,7 @@ pub trait GameModeLevel {
 
     /// 源 `ItemInstance::useOn`（`:105/:110`）——物品在方块上的使用（放置等）。
     /// 消耗语义（count--）由实现方执行；creative 分支由 GameMode 恢复 aux/count。
+    #[allow(clippy::too_many_arguments)]
     fn tile_item_use_on(
         &mut self,
         tile_id: i32,
@@ -37,11 +38,6 @@ pub trait GameModeLevel {
         click_y: f32,
         click_z: f32,
     ) -> bool;
-
-    /// 源 `ItemInstance::useOn`（`:105/:110`）——物品在方块上的使用
-    /// （放置方块等）；`tile_id` 为当前目标格 id（0=空气）。
-    /// 消耗语义（count--）由实现方执行，creative 分支由本卡恢复。
-
 
     /// 源 `t == Tile::invisible_bedrock->id`（`:97`）。
     fn tile_is_invisible_bedrock(&self, tile_id: i32) -> bool;
@@ -86,7 +82,7 @@ impl GameMode {
         face: i32,
     ) -> bool {
         if bow_held {
-            return false;   // 源 :49-50（无显式 return，直接跳过 destroy）
+            return false; // 源 :49-50（无显式 return，直接跳过 destroy）
         }
         self.destroy_block(level, x, y, z, face)
     }
@@ -110,10 +106,11 @@ impl GameMode {
         }
 
         // 源 :61-66：immutableWorld 豁免 leaves/plant
-        if self.immutable_world {
-            if !level.tile_is_leaves(old_tile) && !level.tile_material_is_plant(old_tile) {
-                return false;
-            }
+        if self.immutable_world
+            && !level.tile_is_leaves(old_tile)
+            && !level.tile_material_is_plant(old_tile)
+        {
+            return false;
         }
 
         // 源 :70-71：data 先取（setTile 前旧值）

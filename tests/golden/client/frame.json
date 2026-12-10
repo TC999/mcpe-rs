@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"args": "poll_mouse,turn,render_level,setup_gui_screen,hud_render,input_holder_render,player_input_render|1:3fc00000:3f000000|33,16|110|0|3f99999a:bf4ccccd", "case": "frame", "i": 0, "op": "state"},
+    {"args": "poll_mouse,turn,render_level,setup_gui_screen,input_holder_render,player_input_render|1:3fc00000:3f000000|33,16|110|0|3f99999a:bf4ccccd", "case": "frame", "i": 1, "op": "state"},
+    {"args": "poll_mouse,setup_gui_screen,screen_render|0:00000000:00000000|33,16|010|0|3f99999a:bf4ccccd", "case": "frame", "i": 2, "op": "state"},
+    {"args": "poll_mouse,turn,render_level,setup_gui_screen,hud_render,screen_render|1:3fc00000:3f000000|33,16|110|0|3f99999a:bf4ccccd", "case": "frame", "i": 3, "op": "state"},
+    {"args": "poll_mouse,turn,setup_gui_screen,input_holder_render,player_input_render|1:3fc00000:3f000000|33,16|010|0|3f99999a:bf4ccccd", "case": "frame", "i": 4, "op": "state"},
+    {"args": "poll_mouse,viewport_reset,gui_screen_clear,screen_render,screen_sleep|0:00000000:00000000|33,16|110|15|3f99999a:bf4ccccd", "case": "frame", "i": 5, "op": "state"},
+    {"args": "poll_mouse,turn,render_level,setup_gui_screen,hud_render,input_holder_render,player_input_render|1:3fc00000:3f000000|-9999,-9999|110|0|3f99999a:bf4ccccd", "case": "frame", "i": 6, "op": "state"},
+    {"args": "poll_mouse,turn,render_level,setup_gui_screen,hud_render,input_holder_render,player_input_render|1:3fc00000:3f000000|100,50|110|0|3f99999a:bf4ccccd", "case": "frame", "i": 7, "op": "state"},
+    {"args": "poll_mouse,turn,render_level,setup_gui_screen,hud_render,input_holder_render,player_input_render|1:3fc00000:bf000000|33,16|110|0|3f99999a:bf4ccccd", "case": "frame", "i": 8, "op": "state"},
+    {"args": "poll_mouse,turn,render_level,setup_gui_screen,hud_render,input_holder_render,player_input_render|1:3ff00000:3f200000|33,16|110|0|3f99999a:bf4ccccd", "case": "frame", "i": 9, "op": "state"}
+  ]
+}

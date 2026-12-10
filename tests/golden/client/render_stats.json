@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "C: 3/10. F: 5, O: 1, E: 2\n", "case": "stats1", "i": 0, "op": "state"},
+    {"args": "C: 0/0. F: 0, O: 0, E: 0\n", "case": "stats1", "i": 1, "op": "state"},
+    {"args": "E: 7/20. B: 5, I: 8", "case": "stats2", "i": 0, "op": "state"},
+    {"args": "E: 0/0. B: 0, I: 0", "case": "stats2", "i": 1, "op": "state"},
+    {"args": "3f0b020d:3f028f5c:3f3851ec", "case": "anaglyph", "i": 0, "op": "state"},
+    {"args": "3dcccccd:3e4ccccd:3f800000", "case": "clamp", "i": 0, "op": "state"},
+    {"args": "3dcccccd:3e4ccccd:3f4ccccd", "case": "clamp", "i": 1, "op": "state"}
+  ]
+}

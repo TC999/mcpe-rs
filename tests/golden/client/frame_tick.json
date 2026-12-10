@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"args": "00000000", "case": "rot_last", "i": 0, "op": "state"},
+    {"args": "40073e86", "case": "rot_last", "i": 1, "op": "state"},
+    {"args": "c0073e86", "case": "rot_last", "i": 2, "op": "state"},
+    {"args": "3ecccccd", "case": "rot_last", "i": 3, "op": "state"},
+    {"args": "3cedb7e4", "case": "rot_last", "i": 4, "op": "state"},
+    {"args": "3f800000:3f0ccccd", "case": "fog", "i": 0, "op": "state"},
+    {"args": "3f800000:3e428f5c", "case": "fog", "i": 1, "op": "state"},
+    {"args": "3f800000:3dcccccd", "case": "fog", "i": 2, "op": "state"},
+    {"args": "3f6eeeef:3f6740da", "case": "fog", "i": 3, "op": "state"},
+    {"args": "3f000000,3f800000,40000000,40400000,40800000,40a00000|3f0ccccd", "case": "save", "i": 0, "op": "state"}
+  ]
+}

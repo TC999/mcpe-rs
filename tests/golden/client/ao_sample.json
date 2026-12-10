@@ -1,0 +1,8 @@
+{
+  "cases": [
+    {"args": "3f399999:3f2ccccd:3f200000:3f2ccccd", "case": "corners", "i": 0, "op": "state"},
+    {"args": "3f200000:3f0ccccd:3f133333:3f266667", "case": "corners", "i": 1, "op": "state"},
+    {"args": "3f399999:3f0ccccd:3f133333:3f266667", "case": "corners", "i": 2, "op": "state"},
+    {"args": "3f399999:3f2ccccd:3f133333:3f266667", "case": "corners", "i": 3, "op": "state"}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"args": "none", "case": "frame", "i": 0, "op": "state"},
+    {"args": "none", "case": "frame", "i": 1, "op": "state"},
+    {"args": "213,160,141,c2b40000|progress_indicator,toolbar,chat_messages,item_name", "case": "frame", "i": 2, "op": "state"},
+    {"args": "213,160,141,c2b40000|progress_indicator,hearts,bubbles,toolbar,chat_messages,item_name", "case": "frame", "i": 3, "op": "state"},
+    {"args": "213,160,141,c2b40000|progress_indicator,sleep_animation,toolbar,chat_messages,item_name", "case": "frame", "i": 4, "op": "state"},
+    {"args": "213,160,141,c2b40000|progress_indicator,hearts,bubbles,sleep_animation,toolbar,chat_messages,item_name", "case": "frame", "i": 5, "op": "state"},
+    {"args": "1:1:1:3d4ccccd:1:1", "case": "tick", "i": 0, "op": "state"},
+    {"args": "0:0:2:3dcccccd:1:2", "case": "tick", "i": 1, "op": "state"},
+    {"args": "1:0:3:3e19999a:1:3", "case": "tick", "i": 2, "op": "state"},
+    {"args": "56789@0;Z01234@0;TUVWXY@0;NOPQRS@0;GHIJKLM@0;ABCDEF@0", "case": "add_message", "i": 0, "op": "state"},
+    {"args": "30:m34:0", "case": "cap", "i": 0, "op": "state"}
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"args": "1:1:1", "case": "contains", "i": 0, "op": "state"},
+    {"args": "1:0:0", "case": "contains", "i": 1, "op": "state"},
+    {"args": "0:1:0", "case": "contains", "i": 2, "op": "state"},
+    {"args": "0:0:1", "case": "contains", "i": 3, "op": "state"},
+    {"args": "1:1:1", "case": "contains", "i": 4, "op": "state"},
+    {"args": "1:1:1", "case": "contains", "i": 5, "op": "state"},
+    {"args": "1:1:1", "case": "contains", "i": 6, "op": "state"},
+    {"args": "1:1:1", "case": "contains", "i": 7, "op": "state"}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "3f600000:3f6ffd71:00000000:3d7fd70a", "case": "uv", "i": 0, "op": "state"},
+    {"args": "3f600000:3f67fd71:00000000:3cffae14", "case": "uv", "i": 1, "op": "state"},
+    {"args": "3f600000:3f6ffd71:00000000:3d7fd70a", "case": "uv", "i": 2, "op": "state"},
+    {"args": "3f600000:3f6ffd71:00000000:3d7fd70a", "case": "uv", "i": 3, "op": "state"},
+    {"args": "3f740000:3f7bfd71:3da00000:3ddfeb85", "case": "uv", "i": 4, "op": "state"},
+    {"args": "40a33333:40c66666:40e9999a:40bccccd:40c66666:40f66666", "case": "verts", "i": 0, "op": "state"},
+    {"args": "407c0000", "case": "rowY", "i": 0, "op": "state"}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "cases": [
+    {"args": "3f000000", "case": "factor", "i": 0, "op": "state"},
+    {"args": "3f800000", "case": "factor", "i": 1, "op": "state"},
+    {"args": "3f4ccccd", "case": "factor", "i": 2, "op": "state"},
+    {"args": "3f4ccccd", "case": "factor", "i": 3, "op": "state"},
+    {"args": "3f19999a", "case": "factor", "i": 4, "op": "state"},
+    {"args": "3f19999a", "case": "factor", "i": 5, "op": "state"},
+    {"args": "3e99999a:3e666667:3e19999a", "case": "shade", "i": 0, "op": "state"},
+    {"args": "3f19999a:3ee66667:3e99999a", "case": "shade", "i": 1, "op": "state"},
+    {"args": "3ef5c290:3eb851ec:3e75c290", "case": "shade", "i": 2, "op": "state"},
+    {"args": "3ef5c290:3eb851ec:3e75c290", "case": "shade", "i": 3, "op": "state"},
+    {"args": "3eb851ec:3e8a3d71:3e3851ec", "case": "shade", "i": 4, "op": "state"},
+    {"args": "3eb851ec:3e8a3d71:3e3851ec", "case": "shade", "i": 5, "op": "state"},
+    {"args": "3d800000", "case": "inset", "i": 0, "op": "state"}
+  ]
+}

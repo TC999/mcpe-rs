@@ -29,6 +29,9 @@ pub const DATA_SHARED_FLAGS_ID: i32 = 0;
 pub const DATA_AIR_SUPPLY_ID: i32 = 1;
 
 /// 伤害事件（源 EntityEvent.h 的 HURT/DEATH）。
+#[path = "anim.rs"]
+pub mod anim;
+
 pub mod entity_event {
     pub const HURT: i32 = 32;
     pub const DEATH: i32 = 3;
@@ -82,6 +85,23 @@ pub struct Mob {
     pub walking_speed: f32,
     pub run_speed: f32,
     pub flying_speed: f32,
+    // ---- 动画字段（PORT-WORLD-034，源 Mob.h:163-246 的动画/攻击子集）----
+    pub arrow_count: i32,
+    pub remove_arrow_time: i32,
+    pub walk_anim_speed_o: f32,
+    pub walk_anim_speed: f32,
+    pub walk_anim_pos: f32,
+    pub anim_step: f32,
+    pub y_body_rot: f32,
+    pub y_body_rot_o: f32,
+    pub o_attack_anim: f32,
+    pub attack_anim: f32,
+    pub swinging: bool,
+    pub swing_time: i32,
+    pub look_time: i32,
+    pub fall_time: f32,
+    pub tilt: f32,
+    pub o_tilt: f32,
 }
 
 impl Mob {
@@ -106,6 +126,22 @@ impl Mob {
             walking_speed: 0.1,
             run_speed: 0.7,
             flying_speed: 0.02,
+            arrow_count: 0,
+            remove_arrow_time: 0,
+            walk_anim_speed_o: 0.0,
+            walk_anim_speed: 0.0,
+            walk_anim_pos: 0.0,
+            anim_step: 0.0,
+            y_body_rot: 0.0,
+            y_body_rot_o: 0.0,
+            o_attack_anim: 0.0,
+            attack_anim: 0.0,
+            swinging: false,
+            swing_time: 0,
+            look_time: 0,
+            fall_time: 0.0,
+            tilt: 0.0,
+            o_tilt: 0.0,
         };
         // 源 :76 blocksBuilding = true
         mob.entity.blocks_building = true;

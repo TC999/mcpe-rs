@@ -910,4 +910,18 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | PORT-WORLD-034 Mob 动画/travel → Player → 怪物/动物 → 存档 |
+| 下一步 | ~~PORT-WORLD-034 Mob 动画~~（已完成，见下节）→ 035 travel/AI → Player → 怪物/动物 → 存档 |
+
+---
+
+## M4 证据（PORT-WORLD-034 · Mob 动画与视觉向量）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 18/18 通过：rotlerp 归一/钳 5 组 + lookAt 目标角精确 atan2（yRot=-90/xRot=+3.605）+ swing 周期（9 次 update，swingTime -1 起）+ attackAnim 环绕插值 + getViewVector 俯仰/偏航/插值 + armor absorb dmgSpill 跨次累积 + checkDespawn 96² 边界 + tick 动画（yBodyRot 收敛/behind 翻转 walkSpeed）+ walkAnim 平滑 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | swing 周期：swing() 设 swingTime=-1，第 9 次 update_attack_anim 才 ++到 8 重置（渲染帧 swingTime 0..7 共 8 帧） |
+| 关键发现 | lookAt 的 xRot = -rotlerp(...)（俯仰方向反转）；目标 bb 中心低于头部时 xRot 为正 |
+| 关键发现 | behind 判定 headDiff < -90 || headDiff >= 90 含 >=90 边界 |
+| 已知未覆盖 | travel move 碰撞集成与 aiStep 推挤（035）、updateAi level 查询、音效（trait） |
+| 下一步 | PORT-WORLD-035 travel/AI → Player → 怪物/动物 → 存档 |

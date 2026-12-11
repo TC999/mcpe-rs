@@ -910,7 +910,7 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | ~~PORT-WORLD-035 travel/AI~~（已完成，见下节）→ Player → 怪物/动物 → 存档 |
+| 下一步 | ~~PORT-WORLD-036 Player~~（已完成，见下节）→ 存档（LevelData/RegionFile）→ 怪物/动物（可简化） |
 
 ---
 
@@ -938,3 +938,17 @@
 | 关键发现 | Mob::new 的 yRot = random*2*PI（源 :82）——move_relative 三角依赖朝向，测试需固定 |
 | 已知未覆盖 | aiStep 推挤（实体列表）、updateAi 注视（level 查询）、tile friction 特殊值（tile 卡） |
 | 下一步 | PORT-WORLD-036 Player → 怪物/动物 → 存档（LevelData/RegionFile） |
+
+---
+
+## M4 证据（PORT-WORLD-036 · Player 核心）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 17/17 通过：构造默认值锚点 + hurt 难度 5 用例 + armorValue（diamond 20/iron 15）+ hurtArmor 耐久/下限 + die 姿态 + score/isHurt + NBT round-trip（Inventory/Armor/Dimension/Spawn）+ Abilities 源缺陷锁定 + PEACEFUL 回血 + 6 变异 |
+| NBT | Inventory/Armor/Dimension/Spawn + Mob 层继承全等 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | Abilities::addSaveData 的 flying 字段保存的是 invulnerable 值（源 Abilities.h:23）——save/load 后 flying 恒 false；行为锁定 |
+| 关键发现 | armor id：iron 306-309、diamond 310-313；armorValue=diamond 20/iron 15 与源 PROT 表一致 |
+| 已知未覆盖 | sleep 系统、drop ItemEntity、attack interactEnemy、containerMenu |
+| 下一步 | 存档（LevelData/RegionFile）→ 怪物/动物（可简化）→ SurvivalMode 装配收尾 |

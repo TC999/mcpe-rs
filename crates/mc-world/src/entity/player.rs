@@ -1,0 +1,474 @@
+//! Player 核心（PORT-WORLD-036）。
+//!
+//! 源 world/entity/player/Player.h/.cpp + Abilities.h：构造默认值、hurt 难度调整、
+//! armor 4 槽、die/travel 覆写、awardKillScore、NBT（Inventory/Armor/Dimension/Spawn）。
+//! 睡眠系统/drop ItemEntity/attack 交互/容器菜单属后续卡（差异登记）。
+
+use super::EntityIdCounter;
+use super::{Mob, MobLevel};
+use crate::inventory::Inventory;
+use crate::item_instance::ItemInstance;
+use crate::item_table::item;
+use mc_core::nbt::Tag;
+use mc_core::random::Random;
+use std::collections::BTreeMap;
+
+/// 源 Player::MAX_HEALTH（Player.h:43）。
+pub const MAX_HEALTH: i32 = 20;
+/// 源 Player::getHeadHeight（:652-654）。
+pub const PLAYER_HEAD_HEIGHT: f32 = 0.12;
+/// 源 NUM_ARMOR（Player.h:190）。
+pub const NUM_ARMOR: usize = 4;
+/// 源 MAX_NAME_LENGTH（Player.h:42）。
+pub const MAX_NAME_LENGTH: usize = 16;
+
+/// 源 Difficulty（Difficulty.h——PEACEFUL/EASY/NORMAL/HARD）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difficulty {
+    Peaceful,
+    Easy,
+    Normal,
+    Hard,
+}
+
+/// 源 Abilities（Abilities.h:8-45）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Abilities {
+    pub invulnerable: bool,
+    pub flying: bool,
+    pub mayfly: bool,
+    pub instabuild: bool,
+}
+
+impl Abilities {
+    /// 源 addSaveData（:19-28）。注意：源 :23 flying 写的是 invulnerable（源缺陷，保留）。
+    pub fn add_save_data(&self, parent: &mut BTreeMap<String, Tag>) {
+        let mut tag: BTreeMap<String, Tag> = BTreeMap::new();
+        tag.insert(
+            "invulnerable".to_string(),
+            Tag::Byte(self.invulnerable as i8),
+        );
+        // 源 :23 putBoolean("flying", invulnerable)——flying 字段写的是 invulnerable 值
+        tag.insert("flying".to_string(), Tag::Byte(self.invulnerable as i8));
+        tag.insert("mayfly".to_string(), Tag::Byte(self.mayfly as i8));
+        tag.insert("instabuild".to_string(), Tag::Byte(self.instabuild as i8));
+        parent.insert("abilities".to_string(), Tag::Compound(tag));
+    }
+
+    /// 源 loadSaveData（:30-39）——load 无源缺陷（四项各读各的）。
+    pub fn load_save_data(&mut self, parent: &BTreeMap<String, Tag>) {
+        if let Some(Tag::Compound(tag)) = parent.get("abilities") {
+            if let Some(Tag::Byte(v)) = tag.get("invulnerable") {
+                self.invulnerable = *v != 0;
+            }
+            if let Some(Tag::Byte(v)) = tag.get("flying") {
+                self.flying = *v != 0;
+            }
+            if let Some(Tag::Byte(v)) = tag.get("mayfly") {
+                self.mayfly = *v != 0;
+            }
+            if let Some(Tag::Byte(v)) = tag.get("instabuild") {
+                self.instabuild = *v != 0;
+            }
+        }
+    }
+}
+
+/// 源 Player 战斗/状态核心（组合 Mob；渲染/网络字段属客户端层）。
+#[derive(Debug, Clone)]
+pub struct Player {
+    pub mob: Mob,
+    pub abilities: Abilities,
+    pub user_type: i8,
+    pub score: i32,
+    pub o_bob: f32,
+    pub bob: f32,
+    pub name: String,
+    pub dimension: i32,
+    /// 源 foodData.foodLevel（SimpleFoodData）。
+    pub food_level: i32,
+    pub inventory: Inventory,
+    /// 源 armor[4] 值数组。
+    pub armor: [ItemInstance; NUM_ARMOR],
+    pub use_item: ItemInstance,
+    pub use_item_duration: i32,
+    pub respawn_pos: (i32, i32, i32),
+    pub has_respawn_position: bool,
+    pub bed_position: (i32, i32, i32),
+    pub player_is_sleeping: bool,
+}
+
+impl Player {
+    /// 源构造（Player.cpp:27-67）。spawn_pos 经参数（源 level->getSharedSpawnPos）。
+    pub fn new(
+        counter: &EntityIdCounter,
+        random: &mut Random,
+        is_creative: bool,
+        spawn_pos: (i32, i32, i32),
+    ) -> Self {
+        let mut p = Player {
+            mob: Mob::new(counter, random),
+            abilities: Abilities::default(),
+            user_type: 0,
+            score: 0,
+            o_bob: 0.0,
+            bob: 0.0,
+            name: String::new(),
+            dimension: 0,
+            food_level: 0,
+            inventory: Inventory::new(is_creative),
+            armor: [
+                ItemInstance::null(),
+                ItemInstance::null(),
+                ItemInstance::null(),
+                ItemInstance::null(),
+            ],
+            use_item: ItemInstance::null(),
+            use_item_duration: 0,
+            respawn_pos: (0, -1, 0),
+            has_respawn_position: false,
+            bed_position: (0, 0, 0),
+            player_is_sleeping: false,
+        };
+        // 源 :42 canRemove = false
+        p.mob.entity.can_remove = false;
+        // 源 :53 heightOffset = 1.62
+        p.mob.entity.height_offset = 1.62;
+        // 源 :56 moveTo(spawn + 0.5, +1, +0.5, 0, 0)
+        p.mob.entity.move_to(
+            spawn_pos.0 as f32 + 0.5,
+            spawn_pos.1 as f32 + 1.0,
+            spawn_pos.2 as f32 + 0.5,
+            0.0,
+            0.0,
+        );
+        // 源 :58 health = MAX_HEALTH
+        p.mob.health = MAX_HEALTH;
+        // 源 :61 flameTime = 20
+        p.mob.entity.flame_time = 20;
+        p
+    }
+
+    /// 源 _init()（:483-488）。
+    pub fn init(&mut self) {
+        self.o_bob = 0.0;
+        self.bob = 0.0;
+        self.mob.swinging = false;
+        self.mob.swing_time = 0;
+        self.score = 0;
+    }
+
+    /// 源 reset()（:478-481）。
+    pub fn reset(&mut self) {
+        self.mob.reset();
+        self.init();
+    }
+
+    /// 源 getMaxHealth()（:257-259）。
+    pub fn max_health(&self) -> i32 {
+        MAX_HEALTH
+    }
+
+    /// 源 getHeadHeight()（:652-654）。
+    pub fn head_height(&self) -> f32 {
+        PLAYER_HEAD_HEIGHT
+    }
+
+    /// 源 isHurt()（:661-663）。
+    pub fn is_hurt(&self) -> bool {
+        self.mob.health > 0 && self.mob.health < self.max_health()
+    }
+
+    /// 源 isPlayer()（:791）。
+    pub fn is_player(&self) -> bool {
+        true
+    }
+
+    /// 源 isShootable/isCreativeModeAllowed（:499-505）。
+    pub fn is_shootable(&self) -> bool {
+        true
+    }
+    pub fn is_creative_mode_allowed(&self) -> bool {
+        true
+    }
+
+    /// 源 getWalkingSpeedModifier()（:490-492）：覆盖 Mob 的 0.7。
+    pub fn walking_speed_modifier(&self) -> f32 {
+        1.0
+    }
+
+    /// 源 awardKillScore(victim, score)（:495-497）。
+    pub fn award_kill_score(&mut self, score: i32) {
+        self.score += score;
+    }
+
+    /// 源 getScore()（:457-459）。
+    pub fn score(&self) -> i32 {
+        self.score
+    }
+
+    /// 源 hurt(source, dmg)（:665-694）。is_hostile：源 BaseEnemy/Arrow 判定。
+    pub fn hurt(
+        &mut self,
+        dmg: i32,
+        is_hostile: bool,
+        difficulty: Difficulty,
+        level: &mut impl MobLevel,
+        random: &mut Random,
+    ) -> bool {
+        if self.abilities.invulnerable {
+            return false;
+        }
+        self.mob.no_action_time = 0;
+        if self.mob.health <= 0 {
+            return false;
+        }
+        let mut dmg = dmg;
+        if is_hostile {
+            match difficulty {
+                Difficulty::Peaceful => dmg = 0,
+                Difficulty::Easy => dmg = dmg / 3 + 1,
+                Difficulty::Hard => dmg = dmg * 3 / 2,
+                Difficulty::Normal => {}
+            }
+        }
+        if dmg == 0 {
+            return false;
+        }
+        self.mob.hurt_base(dmg, None, level, random)
+    }
+
+    /// 源 setArmor(slot, item)（:881-887）。
+    pub fn set_armor(&mut self, slot: usize, item: Option<&ItemInstance>) {
+        self.armor[slot] = item.copied().unwrap_or_else(ItemInstance::null);
+    }
+
+    /// 源 getArmor(slot)（:878）。
+    pub fn get_armor(&self, slot: usize) -> ItemInstance {
+        self.armor[slot]
+    }
+
+    /// 源 hurtArmor(dmg)（:889-902）。
+    pub fn hurt_armor(&mut self, dmg: i32) {
+        let dmg = if dmg / 4 < 1 { 1 } else { dmg / 4 };
+        for item in &mut self.armor {
+            if !ItemInstance::is_armor_item(Some(item)) {
+                continue;
+            }
+            item.hurt(dmg);
+            if item.count == 0 {
+                item.set_null();
+            }
+        }
+    }
+
+    /// 源 getArmorValue()（:911-922）。
+    pub fn armor_value(&self) -> i32 {
+        let mut val = 0;
+        for inst in self.armor.iter() {
+            if !ItemInstance::is_armor_item(Some(inst)) {
+                continue;
+            }
+            if let Some(def) = item(inst.id) {
+                if let crate::item_table::ItemKind::Armor { material, slot, .. } = def.kind {
+                    val += material.defense_for_slot(slot);
+                }
+            }
+        }
+        val
+    }
+
+    /// 源 getArmorTypeHash()（:904-909）。
+    pub fn armor_type_hash(&self) -> i32 {
+        self.armor[0].id
+            + (self.armor[1].id << 8)
+            + (self.armor[2].id << 16)
+            + (self.armor[3].id << 24)
+    }
+
+    /// 源 die(source)（:461-476）。
+    pub fn die(&mut self, has_source: bool, level: &mut impl MobLevel) {
+        self.mob.die(has_source, level);
+        self.mob.entity.set_size(0.2, 0.2);
+        let (x, y, z) = (self.mob.entity.x, self.mob.entity.y, self.mob.entity.z);
+        self.mob.entity.set_pos(x, y, z);
+        self.mob.entity.yd = 0.1;
+        if has_source {
+            let angle = (self.mob.hurt_dir + self.mob.entity.y_rot) * mth_pi() / 180.0;
+            self.mob.entity.xd = -mth_cos(angle) * 0.1;
+            self.mob.entity.zd = -mth_sin(angle) * 0.1;
+        } else {
+            self.mob.entity.xd = 0.0;
+            self.mob.entity.zd = 0.0;
+        }
+        self.mob.entity.height_offset = 0.1;
+    }
+
+    /// 源 travel(xa, ya) 覆写（:364-375）。委托 travel.rs 的 travel（Mob::travel）。
+    pub fn travel_flying_aware(
+        &mut self,
+        level: &mut impl super::travel::TravelLevel,
+        xa: f32,
+        ya: f32,
+    ) {
+        if self.abilities.flying {
+            let ydo = self.mob.entity.yd;
+            let ofs = self.mob.flying_speed;
+            self.mob.flying_speed = 0.05;
+            self.mob.travel(level, xa, ya);
+            self.mob.entity.yd = ydo * 0.6;
+            self.mob.flying_speed = ofs;
+        } else {
+            self.mob.travel(level, xa, ya);
+        }
+    }
+
+    /// 源 aiStep 的 PEACEFUL 回血段（:426-428）。
+    #[allow(clippy::collapsible_if)] // 源为嵌套 if
+    pub fn peaceful_regen(&mut self, difficulty: Difficulty) {
+        if difficulty == Difficulty::Peaceful && self.mob.health < MAX_HEALTH {
+            if self.mob.entity.tick_count % (12 * 20) == 0 {
+                self.mob.heal(1);
+            }
+        }
+    }
+
+    /// 源 getRespawnPosition/setRespawnPosition（:777-789）。
+    pub fn respawn_position(&self) -> (i32, i32, i32) {
+        self.respawn_pos
+    }
+
+    pub fn set_respawn_position(&mut self, pos: (i32, i32, i32)) {
+        self.has_respawn_position = pos.1 >= 0;
+        self.respawn_pos = pos;
+    }
+
+    /// 源 hasRespawnPosition()。
+    pub fn has_respawn_position(&self) -> bool {
+        self.has_respawn_position
+    }
+
+    /// 源 addAdditonalSaveData（:607-631）。sleep 系统简化（差异登记）。
+    pub fn add_additional_save_data(&self, entity_tag: &mut BTreeMap<String, Tag>) {
+        self.mob.add_additional_save_data(entity_tag);
+
+        // Inventory：36+9 槽 ListTag（Slot byte + ItemInstance）
+        let mut item_tags: Vec<Tag> = Vec::new();
+        for (i, it) in self.inventory.base.items.iter().enumerate() {
+            if let Some(inst) = it {
+                if !inst.is_null() {
+                    let mut slot_map: BTreeMap<String, Tag> = BTreeMap::new();
+                    slot_map.insert("Slot".to_string(), Tag::Byte(i as i8));
+                    if let Tag::Compound(inst_map) = inst.save() {
+                        for (k, v) in inst_map {
+                            slot_map.insert(k, v);
+                        }
+                    }
+                    item_tags.push(Tag::Compound(slot_map));
+                }
+            }
+        }
+        entity_tag.insert(
+            "Inventory".to_string(),
+            Tag::List {
+                element_type: mc_core::nbt::TagType::Compound,
+                items: item_tags,
+            },
+        );
+
+        // Armor：4 槽
+        let mut armor_tags: Vec<Tag> = Vec::new();
+        for (i, it) in self.armor.iter().enumerate() {
+            if !it.is_null() {
+                let mut slot_map: BTreeMap<String, Tag> = BTreeMap::new();
+                slot_map.insert("Slot".to_string(), Tag::Byte(i as i8));
+                if let Tag::Compound(inst_map) = it.save() {
+                    for (k, v) in inst_map {
+                        slot_map.insert(k, v);
+                    }
+                }
+                armor_tags.push(Tag::Compound(slot_map));
+            }
+        }
+        entity_tag.insert(
+            "Armor".to_string(),
+            Tag::List {
+                element_type: mc_core::nbt::TagType::Compound,
+                items: armor_tags,
+            },
+        );
+
+        entity_tag.insert("Dimension".to_string(), Tag::Int(self.dimension));
+        entity_tag.insert("SpawnX".to_string(), Tag::Int(self.respawn_pos.0));
+        entity_tag.insert("SpawnY".to_string(), Tag::Int(self.respawn_pos.1));
+        entity_tag.insert("SpawnZ".to_string(), Tag::Int(self.respawn_pos.2));
+    }
+
+    /// 源 readAdditionalSaveData（:568-605）。sleep 系统简化（差异登记）。
+    pub fn read_additional_save_data(&mut self, entity_tag: &BTreeMap<String, Tag>) {
+        self.mob.read_additional_save_data(entity_tag);
+
+        if let Some(Tag::List { items, .. }) = entity_tag.get("Inventory") {
+            for t in items {
+                if let Tag::Compound(tag) = t {
+                    let slot = match tag.get("Slot") {
+                        Some(Tag::Byte(v)) => (*v as u8) as usize,
+                        _ => continue,
+                    };
+                    if slot < self.inventory.base.items.len() {
+                        match ItemInstance::from_tag(&Tag::Compound(tag.clone())) {
+                            Some(loaded) => self.inventory.base.items[slot] = Some(loaded),
+                            None => self.inventory.base.items[slot] = None,
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(Tag::List { items, .. }) = entity_tag.get("Armor") {
+            for t in items {
+                if let Tag::Compound(tag) = t {
+                    let slot = match tag.get("Slot") {
+                        Some(Tag::Byte(v)) => (*v as u8) as usize,
+                        _ => continue,
+                    };
+                    if slot < NUM_ARMOR {
+                        match ItemInstance::from_tag(&Tag::Compound(tag.clone())) {
+                            Some(loaded) => self.armor[slot] = loaded,
+                            None => self.armor[slot] = ItemInstance::null(),
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(Tag::Int(v)) = entity_tag.get("Dimension") {
+            self.dimension = *v;
+        }
+        let mut spawn_found = true;
+        for key in ["SpawnX", "SpawnY", "SpawnZ"] {
+            if !entity_tag.contains_key(key) {
+                spawn_found = false;
+            }
+        }
+        if spawn_found {
+            if let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))) = (
+                entity_tag.get("SpawnX"),
+                entity_tag.get("SpawnY"),
+                entity_tag.get("SpawnZ"),
+            ) {
+                self.respawn_pos = (*x, *y, *z);
+            }
+        }
+        self.has_respawn_position = self.respawn_pos.1 >= 0;
+    }
+}
+
+/// 源 Mth::PI 的本地重导出（die 的三角用）。
+fn mth_pi() -> f32 {
+    mc_core::mth::PI
+}
+fn mth_cos(x: f32) -> f32 {
+    mc_core::mth::cos(x)
+}
+fn mth_sin(x: f32) -> f32 {
+    mc_core::mth::sin(x)
+}

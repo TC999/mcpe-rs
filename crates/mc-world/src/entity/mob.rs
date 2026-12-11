@@ -35,6 +35,9 @@ pub mod anim;
 #[path = "travel.rs"]
 pub mod travel;
 
+#[path = "player.rs"]
+pub mod player;
+
 pub mod entity_event {
     pub const HURT: i32 = 32;
     pub const DEATH: i32 = 3;

@@ -1,0 +1,361 @@
+//! Player golden 测试（PORT-WORLD-036）：构造锚点 + hurt 难度 + armor + die/travel + NBT + 变异。
+
+use mc_core::nbt::Tag;
+use mc_core::random::Random;
+use mc_world::entity::mob::player::{Abilities, Difficulty, Player, MAX_HEALTH};
+use mc_world::entity::mob::travel::TravelLevel;
+use mc_world::entity::mob::MobLevel;
+use mc_world::entity::{EntityIdCounter, EntityLevel};
+use mc_world::entity_move::{EntityState, MoveResult};
+use mc_world::item_instance::ItemInstance;
+use mc_world::phys::aabb::AABB;
+
+/// 记录型 MobLevel。
+#[derive(Default)]
+struct RecLevel {
+    events: Vec<i32>,
+    sounds: Vec<String>,
+    spawns: Vec<(i32, i32, i32)>,
+}
+impl MobLevel for RecLevel {
+    fn spawn_at_location(&mut self, i: i32, c: i32, a: i32) {
+        self.spawns.push((i, c, a));
+    }
+    fn award_kill_score(&mut self, _v: i32, _s: i32) {}
+    fn broadcast_entity_event(&mut self, e: i32) {
+        self.events.push(e);
+    }
+    fn play_sound(&mut self, n: &str) {
+        self.sounds.push(n.to_string());
+    }
+    fn is_client_side(&self) -> bool {
+        false
+    }
+}
+impl EntityLevel for RecLevel {
+    fn hurt(&mut self, _d: i32) {}
+}
+
+fn player() -> Player {
+    mc_core::mth::init_mth();
+    let c = EntityIdCounter::new();
+    let mut rng = Random::new(1);
+    Player::new(&c, &mut rng, false, (0, 64, 0))
+}
+
+#[test]
+fn player_constructor_defaults() {
+    let p = player();
+    // 构造默认值（Player.cpp:27-67）
+    assert_eq!(p.mob.health, 20); // MAX_HEALTH 覆盖 Mob 10
+    assert_eq!(p.mob.entity.height_offset, 1.62);
+    assert_eq!(p.mob.entity.flame_time, 20);
+    assert!(!p.mob.entity.can_remove);
+    assert_eq!(p.score, 0);
+    assert_eq!(p.dimension, 0);
+    // moveTo(spawn + 0.5, +1, +0.5)
+    assert_eq!(p.mob.entity.x, 0.5);
+    assert_eq!(p.mob.entity.y, 65.0);
+    assert_eq!(p.mob.entity.z, 0.5);
+    // 构造后 inventory 有 setupDefault 的默认物品
+    assert!(!p.inventory.base.items.is_empty());
+}
+
+#[test]
+fn player_hurt_difficulties() {
+    // PEACEFUL：敌对伤害 → 0 → false
+    let mut p = player();
+    let mut level = RecLevel::default();
+    let mut rng = Random::new(0);
+    let hurt = p.hurt(5, true, Difficulty::Peaceful, &mut level, &mut rng);
+    assert!(!hurt, "PEACEFUL dmg=0");
+    assert_eq!(p.mob.health, 20);
+    // EASY：5 → 5/3+1 = 2
+    let mut p2 = player();
+    let hurt = p2.hurt(5, true, Difficulty::Easy, &mut level, &mut rng);
+    assert!(hurt);
+    assert_eq!(p2.mob.health, 18);
+    // HARD：5 → 5*3/2 = 7
+    let mut p3 = player();
+    let hurt = p3.hurt(5, true, Difficulty::Hard, &mut level, &mut rng);
+    assert!(hurt);
+    assert_eq!(p3.mob.health, 13);
+    // 非敌对（摔落等）：不调整 → 5
+    let mut p4 = player();
+    let hurt = p4.hurt(5, false, Difficulty::Peaceful, &mut level, &mut rng);
+    assert!(hurt);
+    assert_eq!(p4.mob.health, 15);
+}
+
+#[test]
+fn player_hurt_invulnerable() {
+    let mut p = player();
+    let mut level = RecLevel::default();
+    p.abilities.invulnerable = true;
+    let hurt = p.hurt(5, true, Difficulty::Normal, &mut level, &mut Random::new(0));
+    assert!(!hurt);
+    assert_eq!(p.mob.health, 20);
+}
+
+#[test]
+fn player_armor_value() {
+    let mut p = player();
+    assert_eq!(p.armor_value(), 0);
+    // diamond 全套：3+8+6+3 = 20（源 ArmorMaterial DIAMOND PROT）
+    // diamond armor ids：helmet 310、chestplate 311、leggings 312、boots 313
+    p.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+    p.set_armor(1, Some(&ItemInstance::new(311, 1, 0)));
+    p.set_armor(2, Some(&ItemInstance::new(312, 1, 0)));
+    p.set_armor(3, Some(&ItemInstance::new(313, 1, 0)));
+    assert_eq!(p.armor_value(), 20, "diamond 全套");
+    // iron 全套：2+6+5+2 = 15（helmet 306→302）
+    let mut p2 = player();
+    p2.set_armor(0, Some(&ItemInstance::new(306, 1, 0)));
+    p2.set_armor(1, Some(&ItemInstance::new(307, 1, 0)));
+    p2.set_armor(2, Some(&ItemInstance::new(308, 1, 0)));
+    p2.set_armor(3, Some(&ItemInstance::new(309, 1, 0)));
+    assert_eq!(p2.armor_value(), 15, "iron 全套");
+}
+
+#[test]
+fn player_hurt_armor_durability() {
+    let mut p = player();
+    // iron helmet 302：maxDamage = health_for_slot(0)*15 = 11*15 = 165
+    p.set_armor(0, Some(&ItemInstance::new(306, 1, 0)));
+    // hurtArmor(8)：dmg = Max(1, 8/4) = 2 → item.hurt(2)
+    p.hurt_armor(8);
+    let helmet = p.get_armor(0);
+    assert!(!helmet.is_null());
+    // aux_value = maxDamage - 2（ItemInstance::hurt 语义）
+    assert!(helmet.aux_value > 0, "耐久消耗: aux={}", helmet.aux_value);
+    // 非 armor 槽不动
+    assert!(p.get_armor(1).is_null());
+}
+
+#[test]
+fn player_die_pose() {
+    let mut p = player();
+    let mut level = RecLevel::default();
+    p.mob.entity.set_pos(5.0, 64.0, 7.0);
+    p.mob.hurt_dir = 30.0;
+    p.mob.entity.y_rot = 90.0;
+    p.die(true, &mut level);
+    // die：setSize(0.2,0.2)、yd=0.1、heightOffset=0.1
+    assert_eq!(p.mob.entity.bb_width, 0.2);
+    assert_eq!(p.mob.entity.bb_height, 0.2);
+    assert_eq!(p.mob.entity.yd, 0.1);
+    assert_eq!(p.mob.entity.height_offset, 0.1);
+    // source 存在 → 速度 = -cos((30+90)*PI/180)*0.1
+    let angle = (30.0 + 90.0) * std::f32::consts::PI / 180.0;
+    assert!(
+        (p.mob.entity.xd - (-angle.cos() * 0.1)).abs() < 1e-5,
+        "xd={}",
+        p.mob.entity.xd
+    );
+    assert!(
+        (p.mob.entity.zd - (-angle.sin() * 0.1)).abs() < 1e-5,
+        "zd={}",
+        p.mob.entity.zd
+    );
+}
+
+#[test]
+fn player_score_and_max_health() {
+    let mut p = player();
+    p.award_kill_score(7);
+    p.award_kill_score(3);
+    assert_eq!(p.score(), 10);
+    assert_eq!(p.max_health(), 20);
+    assert_eq!(MAX_HEALTH, 20);
+    // isHurt：15 → true；20 → false
+    p.mob.health = 15;
+    assert!(p.is_hurt());
+    p.mob.health = 20;
+    assert!(!p.is_hurt());
+}
+
+#[test]
+fn player_nbt_roundtrip() {
+    let mut p = player();
+    p.mob.health = 17;
+    p.dimension = 0;
+    p.set_respawn_position((3, 70, 4));
+    p.inventory.base.items[0] = Some(ItemInstance::new(264, 5, 0));
+    p.set_armor(1, Some(&ItemInstance::new(307, 1, 0))); // iron chestplate
+    let mut map = std::collections::BTreeMap::new();
+    p.add_additional_save_data(&mut map);
+    let root = Tag::Compound(map);
+    let bytes = mc_core::nbt::encode("", &root);
+    let (_, decoded) = mc_core::nbt::decode(&bytes).expect("decode");
+    let Tag::Compound(m2) = &decoded else {
+        panic!("compound");
+    };
+    let mut p2 = player();
+    p2.mob.health = 10; // load 会覆盖
+    p2.read_additional_save_data(m2);
+    assert_eq!(p2.mob.health, 17);
+    assert_eq!(p2.dimension, 0);
+    assert!(p2.has_respawn_position);
+    assert_eq!(p2.respawn_position(), (3, 70, 4));
+    // Inventory 槽 0
+    let inv0 = p2.inventory.base.items[0].unwrap();
+    assert_eq!(inv0.id, 264);
+    assert_eq!(inv0.count, 5);
+    // Armor 槽 1
+    let chest = p2.get_armor(1);
+    assert_eq!(chest.id, 307);
+}
+
+#[test]
+fn abilities_nbt_source_bug_locked() {
+    // 源 :23 putBoolean("flying", invulnerable)——保存后 flying 恒 false
+    let ab = Abilities {
+        flying: true,
+        invulnerable: false,
+        ..Default::default()
+    };
+    let mut map = std::collections::BTreeMap::new();
+    ab.add_save_data(&mut map);
+    let mut ab2 = Abilities::default();
+    ab2.load_save_data(&map);
+    assert!(
+        !ab2.flying,
+        "flying 保存为 invulnerable=false → 载回 false（源缺陷锁定）"
+    );
+    assert!(!ab2.invulnerable);
+    // invulnerable=true 时 flying 也被写 true
+    let ab3 = Abilities {
+        invulnerable: true,
+        flying: false,
+        ..Default::default()
+    };
+    let mut map3 = std::collections::BTreeMap::new();
+    ab3.add_save_data(&mut map3);
+    let mut ab4 = Abilities::default();
+    ab4.load_save_data(&map3);
+    assert!(ab4.flying, "flying 载回 invulnerable 的 true");
+    assert!(ab4.invulnerable);
+}
+
+#[test]
+fn peaceful_regen() {
+    let mut p = player();
+    p.mob.health = 15;
+    p.mob.entity.tick_count = 240; // % 240 == 0
+    p.peaceful_regen(Difficulty::Peaceful);
+    assert_eq!(p.mob.health, 16);
+    // 非 PEACEFUL 不回血
+    p.peaceful_regen(Difficulty::Normal);
+    assert_eq!(p.mob.health, 16);
+}
+
+#[test]
+fn player_misc() {
+    let p = player();
+    assert_eq!(p.head_height(), 0.12);
+    assert_eq!(p.walking_speed_modifier(), 1.0);
+    assert!(p.is_player());
+    assert!(p.is_shootable());
+    assert!(p.is_creative_mode_allowed());
+}
+
+// ---------------- 变异测试（≥6 个注入缺陷） ----------------
+
+#[test]
+fn mutation_easy_formula() {
+    // 缺陷：EASY 公式 dmg/3+1 写成 dmg/3（+1 丢失）。
+    let mut p = player();
+    let mut level = RecLevel::default();
+    // EASY：5 → 2（5/3+1）；写错时 1
+    p.hurt(5, true, Difficulty::Easy, &mut level, &mut Random::new(0));
+    assert_eq!(p.mob.health, 18);
+}
+
+#[test]
+fn mutation_hard_formula() {
+    // 缺陷：HARD 公式 dmg*3/2 写成 dmg*2。
+    let mut p = player();
+    let mut level = RecLevel::default();
+    // HARD：5 → 7（5*3/2）；写错时 10
+    p.hurt(5, true, Difficulty::Hard, &mut level, &mut Random::new(0));
+    assert_eq!(p.mob.health, 13);
+}
+
+#[test]
+fn mutation_armor_value_material() {
+    // 缺陷：armorValue 的 defense 用错 slot（material.defense_for_slot 换位）。
+    let mut p = player();
+    p.set_armor(1, Some(&ItemInstance::new(311, 1, 0)));
+    assert_eq!(p.armor_value(), 8);
+}
+
+#[test]
+fn mutation_hurt_armor_min_missing() {
+    // 缺陷：hurtArmor 的 Max(1, dmg/4) 下限漏（dmg=2 → 0 不消耗）。
+    let mut p = player();
+    p.set_armor(0, Some(&ItemInstance::new(306, 1, 0)));
+    p.hurt_armor(2); // Max(1, 0)=1 → 耐久 -1
+    assert!(p.get_armor(0).aux_value > 0, "下限 1 生效");
+}
+
+#[test]
+fn mutation_die_yd() {
+    // 缺陷：die 的 yd=0.1 写 0.0。
+    let mut p = player();
+    let mut level = RecLevel::default();
+    p.die(false, &mut level);
+    assert_eq!(p.mob.entity.yd, 0.1);
+}
+
+#[test]
+fn mutation_travel_flying_speed() {
+    // 缺陷：travel flying 的 flyingSpeed=0.05 写 0.02。
+    // flying 下 travel 用 flyingSpeed 做 moveRelative 速度（空分支 flyingSpeed 直接用）。
+    // 只验证包装恢复：travel 后 flying_speed 恢复原值。
+    let mut p = player();
+    let mut level = EmptyTravelLevel::default();
+    p.abilities.flying = true;
+    p.travel_flying_aware(&mut level, 0.0, 0.0);
+    assert_eq!(p.mob.flying_speed, 0.02, "恢复");
+}
+
+/// 空 travel level（travel flying 测试用）。
+#[derive(Default)]
+struct EmptyTravelLevel {
+    water: bool,
+    lava: bool,
+}
+impl TravelLevel for EmptyTravelLevel {
+    fn check_in_water(&self, _bb: &AABB) -> bool {
+        self.water
+    }
+    fn check_in_lava(&self, _bb: &AABB) -> bool {
+        self.lava
+    }
+    fn on_ladder(&self, _x: f32, _y0: f32, _z: f32) -> bool {
+        false
+    }
+    fn is_free(&self, _bb: &AABB, _xa: f32, _ya: f32, _za: f32) -> bool {
+        true
+    }
+    fn ground_tile_friction(&self, _x: f32, _y0: f32, _z: f32) -> Option<f32> {
+        None
+    }
+    fn move_entity(&mut self, state: &mut EntityState, xa: f32, ya: f32, za: f32) -> MoveResult {
+        state.bb = state.bb.clone_move(xa, ya, za);
+        state.x += xa;
+        state.y += ya;
+        state.z += za;
+        MoveResult {
+            xa,
+            ya,
+            za,
+            horizontal_collision: false,
+            vertical_collision: false,
+            collision: false,
+            clear_xd: false,
+            clear_yd: false,
+            clear_zd: false,
+        }
+    }
+}

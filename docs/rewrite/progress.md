@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-027 | - | 184+657+29+12 | **Item 核心 + ItemInstance + FillingContainer 完成**（027：槽位逻辑 + linked slots + add/addResource 堆叠链 + removeResource 家族含 ANY_AUX + Recipe::isAnyAuxValue）；Inventory（028）/Recipes（029+）/TileEntity 待开 |
+| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-028 | - | 184+657+29+12 | **Item 核心 + ItemInstance + FillingContainer + Inventory 完成**（028：36+9 布局 + selected 链接 + attack/canDestroy/destroySpeed 汇总 + setupDefault WIN32 清单 63+10 项 + creative 扩容 72 槽）；Recipes（029+）/TileEntity/实体/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -829,4 +829,17 @@
 | 对拍 | 8/8 测试通过：12 场景全槽位终态 + linked 数组断言 + 源锚点（254/isAnyAuxValue 白名单） |
 | 变异测试 | 6/6 捕获（见任务卡 §7） |
 | 对拍有效性 | 参考实现的 isStackable 条件建模错误（count≤0 vs aux≤0）被 Rust 实现（真实 is_stackable）在对拍中抓出并修正——非同源复制的证据链验证 |
-| 下一步 | PORT-WORLD-028 Inventory（selected 槽 + 默认物品 + attack 汇总）→ 029 Recipes → 030 Furnace → 实体/存档 |
+| 下一步 | ~~PORT-WORLD-028 Inventory~~（已完成，见下节）→ 029 Recipes → 030 Furnace → 实体/存档 |
+
+---
+
+## M4 证据（PORT-WORLD-028 · Inventory 玩家背包）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 9/9 通过（源锚点 + 选择槽链 + 汇总查询 + add/removeInstance + 5 变异） |
+| 结构 | 45 槽起步（36+9），setupDefault 后 creative 扩容至 72 槽（addItem :507-513）；前 9 槽恒空，compress 后链接紧凑化 |
+| 内容清单 | CREATIVE_WIN32 63 项 / SURVIVAL_WIN32 10 项（WIN32 非演示分支；DEMO/RPI 分支登记） |
+| 关键发现 | compress(0) 移除 Sel 缺省 0 的空链接——选择槽索引压缩后与原始 Sel 错位（源行为） |
+| 变异测试 | 5/5 捕获（见任务卡） |
+| 下一步 | PORT-WORLD-029 Recipes → 030 Furnace → 实体层（031+）→ 存档（037+） |

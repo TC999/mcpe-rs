@@ -240,6 +240,25 @@ impl FillingContainer {
         count
     }
 
+    /// 源 `addItem(item)`（:500-517）：塞入首个 NULL 槽返回槽位；满则扩容（creative）或丢弃返回 0。
+    pub fn add_item(&mut self, item: ItemInstance) -> i32 {
+        for i in self.num_linked_slots..self.items.len() as i32 {
+            if self.items[i as usize].is_none() {
+                self.items[i as usize] = Some(item);
+                return i;
+            }
+        }
+        let new_size = self.items.len() as i32 + 1;
+        if self.is_creative && new_size > self.num_total_slots {
+            self.num_total_slots = new_size;
+        }
+        if new_size <= self.num_total_slots {
+            self.items.push(Some(item));
+            return new_size - 1;
+        }
+        0
+    }
+
     /// 源 `add(item)`（:112-147）。返回是否全部放入。
     pub fn add(&mut self, item: &mut ItemInstance) -> bool {
         if self.is_creative {

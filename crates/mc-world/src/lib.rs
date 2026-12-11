@@ -11,6 +11,7 @@ pub mod feature;
 pub mod filling_container;
 pub mod game_mode;
 pub mod hit_result;
+pub mod inventory;
 pub mod item_instance;
 pub mod item_table;
 pub mod level_source;

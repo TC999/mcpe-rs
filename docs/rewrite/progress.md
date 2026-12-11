@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-030 | - | 184+657+29+12+123+15 | **Item 核心 + ItemInstance + FillingContainer + Inventory + Recipes + Furnace 完成**（030：烧炼表 13 条 + TileEntity 基座 NBT id 映射 + FurnaceTileEntity tick 状态机 + NBT round-trip + getBurnDuration/isFuel）；Chest/Sign TileEntity/实体/存档待开 |
+| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-031 | - | 184+657+29+12+123+15+15 | **Item 核心 + ItemInstance + FillingContainer + Inventory + Recipes + Furnace + Chest/Sign 完成**（031：箱子 27 槽 NBT + openness 动画 + 告示牌 4 行文本 15 字节截断）；NetherReactor/实体/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -867,4 +867,17 @@
 | 变异测试 | 6/6 捕获（见任务卡 §7） |
 | 关键发现 | isFinished 恒 false——源 _canBeFinished 仅由 startOpen/stopOpen 置位但两者方法体被注释（FurnaceTileEntity.cpp:204-212） |
 | 关键发现 | tick 内 --litTime 在点火之前执行，点火 tick 的 litTime==litDuration 不被减 |
-| 下一步 | PORT-WORLD-031 Chest/Sign TileEntity → 实体层（Entity/Mob/Player）→ 存档（LevelData/RegionFile） |
+| 下一步 | ~~PORT-WORLD-031 Chest/Sign~~（已完成，见下节）→ 实体层（Entity/Mob/Player）→ 存档（LevelData/RegionFile） |
+
+---
+
+## M4 证据（PORT-WORLD-031 · Chest/Sign TileEntity）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 15/15 通过：Chest NBT round-trip（27 槽）+ 无 Items 键保留 + shouldSave 分支 + openness 动画（开 0→1.0 步进 0.10/回落/钳制）+ triggerEvent + Sign round-trip + 截断 + load 后 editable=false + 6 变异 |
+| NBT | Chest Items ListTag（Slot Byte + ItemInstance）27 槽全等；Sign Text1..4 全等 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | Sign 截断 UTF-8 边界：15 字节 = 5 个完整中文；多字节字符回退到边界（与源 std::string::resize 字节截断的差异已登记——中文字符不切半） |
+| 已知未覆盖 | 邻居指针联网（大箱子）、tileEvent/playSound 实际音效、NetherReactorTileEntity（M4 可选项） |
+| 下一步 | 实体层（Entity/Mob/Player）→ 战斗/掉落 → 存档（LevelData/RegionFile） |

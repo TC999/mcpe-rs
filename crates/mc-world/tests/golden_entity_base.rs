@@ -1,5 +1,6 @@
 //! Entity 基座 golden 测试（PORT-WORLD-032）：构造锚点 + 行为 + NBT round-trip + 变异。
 
+use mc_core::nbt::Tag;
 use mc_world::entity::{Entity, EntityIdCounter, EntityLevel, TOTAL_AIR_SUPPLY};
 
 /// 记录型 Level（hurt 调用计数 + 水/岩浆状态）。

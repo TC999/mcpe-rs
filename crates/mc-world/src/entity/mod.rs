@@ -6,6 +6,9 @@
 
 use crate::phys::aabb::AABB;
 use mc_core::mth;
+
+#[path = "mob.rs"]
+pub mod mob;
 use mc_core::nbt::Tag;
 use std::collections::BTreeMap;
 

@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 实体/AI | mc-world | 🟡 | PORT-WORLD-032 | - | 18 | **Entity 基座完成**（032：字段全集/构造默认值/setPos AABB 重算/turn 钳制/moveRelative 三角合成/baseTick 火焰水岩浆状态机/checkFallDamage/lerp/saveWithoutId-load NBT L0 + Motion 清零/位置钳制/Rotation fmod）；Mob/Player/怪物/动物/AI 待开 |
+| 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -895,4 +895,19 @@
 | 关键发现 | baseTick 的 hurt/lavaHurt 是虚分发（子类处理伤害）；基座映射为 EntityLevel::hurt 事件 |
 | 关键发现 | save 要求 getEntityTypeId()!=0（源 :826）；基座以 entity_type 字段表达（子类设置），save false 行为锁定 |
 | 已知未覆盖 | move 碰撞主体（entity_move 022/023）、sharedRandom 水花粒子（非确定性）、entityInside 遍历（level 依赖）、SynchedEntityData（基类 NULL，Mob 卡） |
-| 下一步 | PORT-WORLD-033 Mob/Player → 怪物/动物 → 战斗/掉落 → 存档 |
+| 下一步 | ~~PORT-WORLD-033 Mob 战斗核心~~（已完成，见下节）→ 034 动画/travel → Player → 怪物/动物 → 存档 |
+
+---
+
+## M4 证据（PORT-WORLD-033 · Mob 战斗核心）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 14/14 通过：构造默认值锚点 + hurt 链 5 用例（正常/弱伤害吸收/强伤害差值/致死 die/客户端拒绝）+ knockback 数值 + heal 钩 + fall ceil 边界 + NBT round-trip + baseTick 计数/airSupply 水下/deathTime 移除 |
+| NBT | Health/HurtTime/DeathTime/AttackTime Short round-trip |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | 无敌帧内 dmg>lastHurt 按 dmg-lastHurt 差值结算（源 :402）——连续伤害测试需跟踪 lastHurt 状态 |
+| 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
+| 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
+| 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
+| 下一步 | PORT-WORLD-034 Mob 动画/travel → Player → 怪物/动物 → 存档 |

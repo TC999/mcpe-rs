@@ -1,0 +1,418 @@
+//! Mob 基座战斗核心（PORT-WORLD-033）。
+//!
+//! 源 world/entity/Mob.h/.cpp：health/hurt 完整链（无敌帧/lastHurt/knockback）/heal/die/
+//! causeFallDamage/baseTick 扩展/NBT。动画（yBodyRot/animStep）、travel、AI、网络 sent
+//! 系列属 034 卡与客户端层；SynchedEntityData 以占位表达。
+
+use super::{Entity, EntityIdCounter, EntityLevel};
+use mc_core::mth;
+use mc_core::nbt::Tag;
+use mc_core::random::Random;
+use std::collections::BTreeMap;
+
+/// 源 Mob::ATTACK_DURATION（Mob.h:27）。
+pub const ATTACK_DURATION: i32 = 5;
+/// 源 Mob::SWING_DURATION（Mob.h:28）。
+pub const SWING_DURATION: i32 = 8;
+/// 源 invulnerableDuration（Mob.cpp:29）。
+pub const INVULNERABLE_DURATION: i32 = 20;
+/// 源 getMaxHealth() 基类（Mob.h:81）。
+pub const BASE_MAX_HEALTH: i32 = 10;
+/// 源 getAmbientSoundInterval()（:135-138）：8 * TicksPerSecond。
+pub const AMBIENT_SOUND_INTERVAL: i32 = 8 * 20;
+/// 源 deathTime 移除阈值（:190）：> TicksPerSecond。
+pub const DEATH_TIME_REMOVE: i32 = 20;
+
+/// 源 SharedFlagsInformation::DATA_SHARED_FLAGS_ID（Mob.cpp:70）。
+pub const DATA_SHARED_FLAGS_ID: i32 = 0;
+/// 源 DATA_AIR_SUPPLY_ID（Entity.h:222）。
+pub const DATA_AIR_SUPPLY_ID: i32 = 1;
+
+/// 伤害事件（源 EntityEvent.h 的 HURT/DEATH）。
+pub mod entity_event {
+    pub const HURT: i32 = 32;
+    pub const DEATH: i32 = 3;
+}
+
+/// 死亡掉落/击杀分/实体生成钩子（源 dropDeathLoot/spawnAtLocation/awardKillScore）。
+pub trait MobLevel {
+    /// 源 spawnAtLocation(item, yOffs)。
+    fn spawn_at_location(&mut self, item_id: i32, count: i32, aux: i32);
+    /// 源 awardKillScore(victim, score)。
+    fn award_kill_score(&mut self, victim_id: i32, score: i32);
+    /// 源 level->broadcastEntityEvent（HURT/DEATH 事件）。
+    fn broadcast_entity_event(&mut self, event: i32);
+    /// 源 level->playSound(this, name, volume, pitch)。
+    fn play_sound(&mut self, name: &str);
+    /// 源 level->isClientSide。
+    fn is_client_side(&self) -> bool;
+}
+
+/// 无 Level 空实现。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoMobLevel;
+impl MobLevel for NoMobLevel {
+    fn spawn_at_location(&mut self, _item_id: i32, _count: i32, _aux: i32) {}
+    fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
+    fn broadcast_entity_event(&mut self, _event: i32) {}
+    fn play_sound(&mut self, _name: &str) {}
+    fn is_client_side(&self) -> bool {
+        false
+    }
+}
+
+/// 源 Mob 战斗核心字段（组合 Entity；渲染/网络/AI 字段属 034 卡与客户端层）。
+#[derive(Debug, Clone)]
+pub struct Mob {
+    pub entity: Entity,
+    pub invulnerable_duration: i32,
+    pub health: i32,
+    pub last_health: i32,
+    pub hurt_time: i32,
+    pub hurt_duration: i32,
+    pub hurt_dir: f32,
+    pub death_time: i32,
+    pub attack_time: i32,
+    pub invulnerable_time: i32,
+    pub last_hurt: i32,
+    pub dmg_spill: i32,
+    pub bypass_armor: bool,
+    pub no_action_time: i32,
+    pub death_score: i32,
+    pub walking_speed: f32,
+    pub run_speed: f32,
+    pub flying_speed: f32,
+}
+
+impl Mob {
+    /// 源构造（Mob.cpp:27-85）。随机 yRot 初始化经注入 random。
+    pub fn new(counter: &EntityIdCounter, random: &mut Random) -> Self {
+        let mut mob = Mob {
+            entity: Entity::new(counter),
+            invulnerable_duration: INVULNERABLE_DURATION,
+            health: BASE_MAX_HEALTH,
+            last_health: 20,
+            hurt_time: 0,
+            hurt_duration: 0,
+            hurt_dir: 0.0,
+            death_time: 0,
+            attack_time: 0,
+            invulnerable_time: 0,
+            last_hurt: 0,
+            dmg_spill: 0,
+            bypass_armor: false,
+            no_action_time: 0,
+            death_score: 0,
+            walking_speed: 0.1,
+            run_speed: 0.7,
+            flying_speed: 0.02,
+        };
+        // 源 :76 blocksBuilding = true
+        mob.entity.blocks_building = true;
+        // 源 :74 health = getMaxHealth()
+        mob.health = mob.max_health();
+        // 源 :84 footSize = 0.5
+        mob.entity.foot_size = 0.5;
+        // 源 :82 yRot = random * PI * 2
+        mob.entity.y_rot = random.next_float() * mth::PI * 2.0;
+        mob.init();
+        mob
+    }
+
+    /// 源 _init()（:519-539）。
+    pub fn init(&mut self) {
+        self.death_time = 0;
+        self.attack_time = 0;
+        self.hurt_duration = 0;
+        self.hurt_time = 0;
+        self.hurt_dir = 0.0;
+        self.no_action_time = 0;
+        self.last_hurt = 0;
+        self.health = 10;
+        self.last_health = 20;
+    }
+
+    /// 源 reset()（:514-517）。
+    pub fn reset(&mut self) {
+        self.entity.reset();
+        self.init();
+    }
+
+    /// 源 getMaxHealth() 基类（Mob.h:81）。
+    pub fn max_health(&self) -> i32 {
+        BASE_MAX_HEALTH
+    }
+
+    /// 源 getWalkingSpeedModifier()（:91-101）。
+    pub fn walking_speed_modifier(&self) -> f32 {
+        0.7
+    }
+
+    /// 源 getHeadHeight()（:123-126）：bbHeight * 0.85。
+    pub fn head_height(&self) -> f32 {
+        self.entity.bb_height * 0.85
+    }
+
+    /// 源 getAmbientSoundInterval()（:135-138）。
+    pub fn ambient_sound_interval(&self) -> i32 {
+        AMBIENT_SOUND_INTERVAL
+    }
+
+    /// 源 isAlive()（:678-681）：!removed && health > 0。
+    pub fn is_alive(&self) -> bool {
+        !self.entity.removed && self.health > 0
+    }
+
+    /// 源 isPickable()/isPushable()（:113-121）：!removed。
+    pub fn is_pickable(&self) -> bool {
+        !self.entity.removed
+    }
+
+    pub fn is_pushable(&self) -> bool {
+        !self.entity.removed
+    }
+
+    /// 源 isShootable()（:647-650）。
+    pub fn is_shootable(&self) -> bool {
+        true
+    }
+
+    /// 源 isMob()（Mob.h:116）。
+    pub fn is_mob(&self) -> bool {
+        true
+    }
+
+    /// 源 heal(heal)（:383-389）。
+    pub fn heal(&mut self, heal: i32) {
+        if self.health <= 0 {
+            return;
+        }
+        self.health += heal;
+        if self.health > 20 {
+            self.health = 20;
+        }
+        self.invulnerable_time = self.invulnerable_duration / 2;
+    }
+
+    /// 源 getDamageAfterArmorAbsorb(damage) 基类（原值）。
+    pub fn damage_after_armor_absorb(&self, damage: i32) -> i32 {
+        damage
+    }
+
+    /// 源 actuallyHurt(dmg)（:443-449）。
+    pub fn actually_hurt(&mut self, dmg: i32) {
+        let dmg = if !self.bypass_armor {
+            self.damage_after_armor_absorb(dmg)
+        } else {
+            dmg
+        };
+        self.health -= dmg;
+    }
+
+    /// 源 knockback(source, dmg, xd, zd)（:471-485）。
+    pub fn knockback(&mut self, xd: f32, zd: f32) {
+        let dd = mth::inv_sqrt(xd * xd + zd * zd);
+        let pow = 0.4;
+        self.entity.xd *= 0.5;
+        self.entity.yd *= 0.5;
+        self.entity.zd *= 0.5;
+        self.entity.xd -= xd * dd * pow;
+        self.entity.yd += 0.4;
+        self.entity.zd -= zd * dd * pow;
+        if self.entity.yd > 0.4 {
+            self.entity.yd = 0.4;
+        }
+    }
+
+    /// 源 die(source)（:487-497）。
+    pub fn die(&mut self, has_source: bool, level: &mut impl MobLevel) {
+        if self.death_score > 0 && has_source {
+            level.award_kill_score(0, self.death_score);
+        }
+        if !level.is_client_side() {
+            // 非 baby（基类 false）
+            self.drop_death_loot(level);
+            level.broadcast_entity_event(entity_event::DEATH);
+        }
+    }
+
+    /// 源 dropDeathLoot()（:499-507）。
+    pub fn drop_death_loot(&mut self, level: &mut impl MobLevel) {
+        let loot = self.death_loot();
+        if loot > 0 {
+            let mut rng = Random::new(0);
+            let count = rng.next_int_bounded(3);
+            for _ in 0..count {
+                level.spawn_at_location(loot, 1, 0);
+            }
+        }
+    }
+
+    /// 源 getDeathLoot() 基类（:509-512）。
+    pub fn death_loot(&self) -> i32 {
+        0
+    }
+
+    /// 源 causeFallDamage(distance)（:541-556）。
+    pub fn cause_fall_damage(&mut self, distance: f32, level: &mut impl MobLevel) {
+        let dmg = (distance - 3.0).ceil() as i32;
+        if dmg > 0 {
+            level.play_sound(if dmg > 4 {
+                "damage.fallbig"
+            } else {
+                "damage.fallsmall"
+            });
+            self.hurt_base(dmg, None, level, &mut Random::new(0));
+        }
+    }
+    /// 源 hurt(source, dmg) 完整链（:391-441）。source 坐标与存在性经参数；
+    /// 随机扰动经注入 random（源 Mth::random() 静态）。返回是否实际受击。
+    pub fn hurt_base(
+        &mut self,
+        dmg: i32,
+        source_pos: Option<(f32, f32)>,
+        level: &mut impl MobLevel,
+        random: &mut Random,
+    ) -> bool {
+        if level.is_client_side() {
+            return false;
+        }
+        self.no_action_time = 0;
+        if self.health <= 0 {
+            return false;
+        }
+        // 源 :397 walkAnimSpeed = 1.5（动画字段属 034 卡）
+        let mut sound = true;
+        if self.invulnerable_time as f32 > self.invulnerable_duration as f32 / 2.0 {
+            if dmg <= self.last_hurt {
+                return false;
+            }
+            self.actually_hurt(dmg - self.last_hurt);
+            self.last_hurt = dmg;
+            sound = false;
+        } else {
+            self.last_hurt = dmg;
+            self.last_health = self.health;
+            self.invulnerable_time = self.invulnerable_duration;
+            self.actually_hurt(dmg);
+            self.hurt_time = 10;
+            self.hurt_duration = 10;
+        }
+        self.hurt_dir = 0.0;
+        if sound {
+            level.broadcast_entity_event(entity_event::HURT);
+            self.entity.mark_hurt();
+            if let Some((sx, sz)) = source_pos {
+                let mut xd = sx - self.entity.x;
+                let mut zd = sz - self.entity.z;
+                while xd * xd + zd * zd < 0.0001 {
+                    xd = (random.next_float() - random.next_float()) * 0.01;
+                    zd = (random.next_float() - random.next_float()) * 0.01;
+                }
+                self.hurt_dir = (mth::atan2(zd, xd) * mth::RADDEG) - self.entity.y_rot;
+                self.knockback(xd, zd);
+            } else {
+                self.hurt_dir = (random.next_float() * 2.0) as i32 as f32 * 180.0;
+            }
+        }
+        if self.health <= 0 {
+            if sound {
+                level.play_sound("random.hurt");
+            }
+            self.die(source_pos.is_some(), level);
+        } else if sound {
+            level.play_sound("random.hurt");
+        }
+        true
+    }
+
+    /// 源 baseTick() 的 Mob 扩展段（:148-237 中 150-208 行）。
+    /// 源 :151 super::baseTick() 先执行；isInWall/airSupply 检测经参数传入。
+    pub fn base_tick(
+        &mut self,
+        level: &mut impl EntityLevel,
+        in_wall: bool,
+        under_water_liquid: bool,
+        is_water_mob: bool,
+    ) {
+        // 源 :150 oAttackAnim = attackAnim（动画字段属 034 卡）
+        // 源 :151 super::baseTick()
+        self.entity.base_tick(level);
+
+        // 源 :160-162 isInWall → hurt(1)（虚分发映射为 level 事件）
+        if self.is_alive() && in_wall {
+            self.entity.mark_hurt();
+            level.hurt(1);
+        }
+
+        // 源 :166-181 airSupply 水下递减（isUnderLiquid(water) 且非水生 mob）
+        if self.is_alive() && under_water_liquid && !is_water_mob {
+            self.entity.air_supply -= 1;
+            if self.entity.air_supply == -20 {
+                self.entity.air_supply = 0;
+                level.hurt(2);
+            }
+        } else {
+            self.entity.air_supply = self.entity.air_capacity;
+        }
+
+        // 源 :183-186 attackTime/hurtTime/invulnerableTime 递减
+        if self.attack_time > 0 {
+            self.attack_time -= 1;
+        }
+        if self.hurt_time > 0 {
+            self.hurt_time -= 1;
+        }
+        if self.invulnerable_time > 0 {
+            self.invulnerable_time -= 1;
+        }
+
+        // 源 :188-200 health<=0 → deathTime++ → >20 移除
+        if self.health <= 0 {
+            self.death_time += 1;
+            if self.death_time > DEATH_TIME_REMOVE {
+                // 源 beforeRemove() 基类空
+                self.entity.remove();
+            }
+        }
+    }
+
+    /// 源 isWaterMob()（:683-686）基类 false。
+    pub fn is_water_mob(&self) -> bool {
+        false
+    }
+
+    /// 源 animateHurt()（:672-676）。
+    pub fn animate_hurt(&mut self) {
+        self.hurt_time = 10;
+        self.hurt_duration = 10;
+        self.hurt_dir = 0.0;
+    }
+
+    /// 源 addAdditonalSaveData(entityTag)（:652-660）。
+    pub fn add_additional_save_data(&self, entity_tag: &mut BTreeMap<String, Tag>) {
+        entity_tag.insert("Health".to_string(), Tag::Short(self.health as i16));
+        entity_tag.insert("HurtTime".to_string(), Tag::Short(self.hurt_time as i16));
+        entity_tag.insert("DeathTime".to_string(), Tag::Short(self.death_time as i16));
+        entity_tag.insert(
+            "AttackTime".to_string(),
+            Tag::Short(self.attack_time as i16),
+        );
+    }
+
+    /// 源 readAdditionalSaveData(tag)（:662-670）。
+    pub fn read_additional_save_data(&mut self, tag: &BTreeMap<String, Tag>) {
+        if let Some(Tag::Short(v)) = tag.get("Health") {
+            self.health = *v as i32;
+        }
+        if let Some(Tag::Short(v)) = tag.get("HurtTime") {
+            self.hurt_time = *v as i32;
+        }
+        if let Some(Tag::Short(v)) = tag.get("DeathTime") {
+            self.death_time = *v as i32;
+        }
+        if let Some(Tag::Short(v)) = tag.get("AttackTime") {
+            self.attack_time = *v as i32;
+        }
+    }
+}

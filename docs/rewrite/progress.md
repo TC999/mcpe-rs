@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-10（**M3 文本换行 PORT-CLIENT-118 完成**：PORT-RENDER-004~020 + PORT-CLIENT-001~118 + PORT-WORLD-023/024 待评审；M3 剩余 GL/触摸后端与渲染装配。⚠ golden 生成器截断事故见「事故记录」）
+> 最后更新：2026-12-12（**M4 开工：物品核心 PORT-WORLD-025 完成**——mc-world 层 Item/Tier/ItemKind 注册表 184 项 + 657 行为用例全对拍，golden 生成器扩展 item/cases.json 入 manifest（files=167, golden@PORT-WORLD-025）；分支 m4/singleplayer-core-loop。M3 剩余 GL/触摸后端与渲染装配不变）
 
 ## 总览
 
@@ -12,7 +12,7 @@
 | M1 | 核心数据层：常量/数学/NBT/区块存储 | 🔵 待评审 | 常量/数学/NBT/区块存储全部完成并对拍 |
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
-| M4 | 单人核心循环 | ⬜ 未开始 | 章程 S1 |
+| M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
 | M5 | 联机 | ⬜ 未开始 | |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 物品/合成/容器 | mc-world | ⬜ | - | - | - | 原版半成品，按完整实现 |
+| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-025 | - | 184+657 | **Item 核心数据层完成**：Tier/ItemCategory/ItemKind 家族（Digger/Weapon/Shears/Food/Armor/Seed/TilePlanter/Door 等 28 变体）+ initItems 注册表 + Tile.cpp:279-299 特殊/默认 TileItem + getDestroySpeed/canDestroySpecial/attackDamage 行为；ItemInstance（026）/FillingContainer（027）/Recipes（028+）待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -790,3 +790,18 @@
 | 平台层窗口（winit）与触摸事件泵 | 需新增依赖，按 AGENTS.md §4 必须停下请示；本会话审批被禁用 |
 | 光源 BFS 队列传播 | 依赖区块存储的完整光照数组 |
 | 存档读写 / 联机 / 声音 | 属 M4~M6 范围 |
+
+---
+
+## M4 证据（PORT-WORLD-025 · 物品核心数据层）
+
+| 项 | 结果 |
+|---|---|
+| golden | tests/golden/item/cases.json：184 项注册表（95 普通 + 8 特殊 TileItem + 81 默认补全）+ 657 行为用例；manifest files=167，generator=golden@PORT-WORLD-025 |
+| 对拍 | 12/12 测试通过：registry 全字段（icon/category/maxStack/maxDamage/stackedByData/handEquipped/desc）+ kind 形态 + behavior（getDestroySpeed/canDestroySpecial/attackDamage）+ 源锚点（Tier 表/ArmorMaterial/healthPerSlot/SLOT 3 裸数字/Seeds 59/60/Bow/特殊 8 项） |
+| 变异测试 | 7/7 捕获：Tier speed 交叉、Pickaxe base 2→3、Weapon +4 基数、healthPerSlot 换位、默认补全漏 special-8、Shears cloth 5→15、Weapon 15/1.5 写反、obsidian ==/>= |
+| 提取器锚点 | extract_items.py：tile 名→id 36 项锚点、Pickaxe(18)/Shovel(8)/Hatchet(6) tiles 表、tile category（87/95/253/255=-1）、95 条注册与 id 集合 |
+| 门禁 | fmt --check / clippy -D warnings / cargo test（183 套件 488 用例，--skip offscreen_ 因 gpu_render 两基线本机死锁，与本卡无关，如实记录）/ verify.py 全绿 |
+| 关键发现 | Material 值相等不足以区分实例（SNOW 与 STONE 字段全同），C++ 的 `tile->material == Material::stone` 指针比较以「材质名」复刻（MATERIAL_NAME_OF_TILE） |
+| 关键发现 | Item 构造默认 maxDamage=32（FoodItem 不改——apple 可被 canBeDepleted 视为可消耗，忠实复刻源行为） |
+| 下一步 | PORT-WORLD-026 ItemInstance（save/load NBT + hurt 链）→ 027 FillingContainer → 028 Inventory → 029+ Recipes/TileEntity |

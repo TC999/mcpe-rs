@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-026 | - | 184+657+29 | **Item 核心 + ItemInstance 完成**（025：Tier/ItemKind 28 变体 + initItems 注册表 + 家族行为；026：ItemInstance 全语义 + NBT save/load L0 round-trip + hurt 耐久链 + 堆叠/匹配族）；FillingContainer（027）/Inventory（028）/Recipes（029+）待开 |
+| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-027 | - | 184+657+29+12 | **Item 核心 + ItemInstance + FillingContainer 完成**（027：槽位逻辑 + linked slots + add/addResource 堆叠链 + removeResource 家族含 ANY_AUX + Recipe::isAnyAuxValue）；Inventory（028）/Recipes（029+）/TileEntity 待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -817,4 +817,16 @@
 | 变异测试 | 6/6 捕获：hurt 用 >=、isDamaged 判定混淆、matches 漏 count、sameItem 带 count、remove 用剩余值、Count 按 i8 读 |
 | 关键发现 | isDamageableItem（getMaxDamage>0，ItemInstance.cpp:97-99）≠ Item::canBeDepleted（还需 !stackedByData） |
 | 关键发现 | id≠0 且 count/aux=0 时 isNull=false（位或要求三字段全 0）——「剑断了」后实例非 null |
-| 下一步 | PORT-WORLD-027 FillingContainer → 028 Inventory → 029+ Recipes/TileEntity |
+| 下一步 | ~~PORT-WORLD-027 FillingContainer~~（已完成，见下节）→ 028 Inventory → 029+ Recipes/TileEntity |
+
+---
+
+## M4 证据（PORT-WORLD-027 · FillingContainer 容器基座）
+
+| 项 | 结果 |
+|---|---|
+| golden | tests/golden/item/container_cases.json：12 组场景（堆叠合并/64 溢出/maxStack==1/254 钳制/ANY_AUX/白名单/aux=-1/linked 压缩/跨槽移除） |
+| 对拍 | 8/8 测试通过：12 场景全槽位终态 + linked 数组断言 + 源锚点（254/isAnyAuxValue 白名单） |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 对拍有效性 | 参考实现的 isStackable 条件建模错误（count≤0 vs aux≤0）被 Rust 实现（真实 is_stackable）在对拍中抓出并修正——非同源复制的证据链验证 |
+| 下一步 | PORT-WORLD-028 Inventory（selected 槽 + 默认物品 + attack 汇总）→ 029 Recipes → 030 Furnace → 实体/存档 |

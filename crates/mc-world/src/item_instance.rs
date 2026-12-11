@@ -214,12 +214,12 @@ impl ItemInstance {
 
     /// 源静态 `clone(item)`（:215-217）。
     pub fn clone_opt(item: Option<&ItemInstance>) -> Option<ItemInstance> {
-        item.map(|x| x.copy())
+        item.copied()
     }
 
     /// 源静态 `cloneSafe(item)`（:220-222）。
     pub fn clone_safe(item: Option<&ItemInstance>) -> ItemInstance {
-        item.map(|x| *x).unwrap_or_else(ItemInstance::null)
+        item.copied().unwrap_or_else(ItemInstance::null)
     }
 
     /// 源 `isArmorItem(instance)`（:283-292）。
@@ -265,9 +265,7 @@ impl ItemInstance {
     pub fn from_tag(tag: &Tag) -> Option<ItemInstance> {
         let mut inst = ItemInstance::null();
         inst.load(tag);
-        if item(inst.id).is_none() {
-            return None;
-        }
+        item(inst.id)?;
         Some(inst)
     }
 }

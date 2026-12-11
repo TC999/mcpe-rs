@@ -8,6 +8,7 @@ pub mod collision;
 pub mod data_layer;
 pub mod entity_move;
 pub mod feature;
+pub mod filling_container;
 pub mod game_mode;
 pub mod hit_result;
 pub mod item_instance;

@@ -910,7 +910,7 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | ~~PORT-WORLD-034 Mob 动画~~（已完成，见下节）→ 035 travel/AI → Player → 怪物/动物 → 存档 |
+| 下一步 | ~~PORT-WORLD-035 travel/AI~~（已完成，见下节）→ Player → 怪物/动物 → 存档 |
 
 ---
 
@@ -925,3 +925,16 @@
 | 关键发现 | behind 判定 headDiff < -90 || headDiff >= 90 含 >=90 边界 |
 | 已知未覆盖 | travel move 碰撞集成与 aiStep 推挤（035）、updateAi level 查询、音效（trait） |
 | 下一步 | PORT-WORLD-035 travel/AI → Player → 怪物/动物 → 存档 |
+
+---
+
+## M4 证据（PORT-WORLD-035 · Mob travel/AI）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 15/15 通过：ground_friction2=1.0 归一化（默认摩擦下分子=分母）+ 水分支 0.80 衰减/yd-0.02 + 岩浆 0.50 + 地面重力 -0.08*0.98 + 地面输入速度 + aiStep（isImmobile 清零/跳跃/输入衰减/walkingSpeed 恢复）+ 6 变异 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | friction2 在默认地面摩擦下恒等于 1.0：分子 (0.6^3)(0.91^3) = friction^3（0.546^3）——源设计使默认地面速度=空中速度*walkingSpeed；仅特殊 tile 摩擦时偏离 |
+| 关键发现 | Mob::new 的 yRot = random*2*PI（源 :82）——move_relative 三角依赖朝向，测试需固定 |
+| 已知未覆盖 | aiStep 推挤（实体列表）、updateAi 注视（level 查询）、tile friction 特殊值（tile 卡） |
+| 下一步 | PORT-WORLD-036 Player → 怪物/动物 → 存档（LevelData/RegionFile） |

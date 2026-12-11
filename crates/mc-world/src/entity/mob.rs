@@ -32,6 +32,9 @@ pub const DATA_AIR_SUPPLY_ID: i32 = 1;
 #[path = "anim.rs"]
 pub mod anim;
 
+#[path = "travel.rs"]
+pub mod travel;
+
 pub mod entity_event {
     pub const HURT: i32 = 32;
     pub const DEATH: i32 = 3;
@@ -85,6 +88,14 @@ pub struct Mob {
     pub walking_speed: f32,
     pub run_speed: f32,
     pub flying_speed: f32,
+    // ---- AI 输入字段（PORT-WORLD-035，源 Mob.h:208/234/246）----
+    pub xxa: f32,
+    pub yya: f32,
+    pub y_rot_a: f32,
+    pub jumping: bool,
+    pub sneaking: bool,
+    pub ai_speed: f32,
+    pub default_look_angle: f32,
     // ---- 动画字段（PORT-WORLD-034，源 Mob.h:163-246 的动画/攻击子集）----
     pub arrow_count: i32,
     pub remove_arrow_time: i32,
@@ -126,6 +137,13 @@ impl Mob {
             walking_speed: 0.1,
             run_speed: 0.7,
             flying_speed: 0.02,
+            xxa: 0.0,
+            yya: 0.0,
+            y_rot_a: 0.0,
+            jumping: false,
+            sneaking: false,
+            ai_speed: 0.0,
+            default_look_angle: 0.0,
             arrow_count: 0,
             remove_arrow_time: 0,
             walk_anim_speed_o: 0.0,
@@ -163,6 +181,9 @@ impl Mob {
         self.hurt_time = 0;
         self.hurt_dir = 0.0;
         self.no_action_time = 0;
+        self.xxa = 0.0;
+        self.yya = 0.0;
+        self.y_rot_a = 0.0;
         self.last_hurt = 0;
         self.health = 10;
         self.last_health = 20;
@@ -314,6 +335,9 @@ impl Mob {
             return false;
         }
         self.no_action_time = 0;
+        self.xxa = 0.0;
+        self.yya = 0.0;
+        self.y_rot_a = 0.0;
         if self.health <= 0 {
             return false;
         }

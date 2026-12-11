@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-031 | - | 184+657+29+12+123+15+15 | **Item 核心 + ItemInstance + FillingContainer + Inventory + Recipes + Furnace + Chest/Sign 完成**（031：箱子 27 槽 NBT + openness 动画 + 告示牌 4 行文本 15 字节截断）；NetherReactor/实体/存档待开 |
+| 实体/AI | mc-world | 🟡 | PORT-WORLD-032 | - | 18 | **Entity 基座完成**（032：字段全集/构造默认值/setPos AABB 重算/turn 钳制/moveRelative 三角合成/baseTick 火焰水岩浆状态机/checkFallDamage/lerp/saveWithoutId-load NBT L0 + Motion 清零/位置钳制/Rotation fmod）；Mob/Player/怪物/动物/AI 待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -880,4 +880,19 @@
 | 变异测试 | 6/6 捕获（见任务卡 §7） |
 | 关键发现 | Sign 截断 UTF-8 边界：15 字节 = 5 个完整中文；多字节字符回退到边界（与源 std::string::resize 字节截断的差异已登记——中文字符不切半） |
 | 已知未覆盖 | 邻居指针联网（大箱子）、tileEvent/playSound 实际音效、NetherReactorTileEntity（M4 可选项） |
-| 下一步 | 实体层（Entity/Mob/Player）→ 战斗/掉落 → 存档（LevelData/RegionFile） |
+| 下一步 | ~~PORT-WORLD-032 Entity 基座~~（已完成，见下节）→ Mob/Player → 怪物/动物 → 战斗 → 存档 |
+
+---
+
+## M4 证据（PORT-WORLD-032 · Entity 基座）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 18/18 通过：构造默认值全字段锚点 + setPos AABB 重算 + set_size + turn/interpolateTurn（钳制/rotO 累加差异）+ moveRelative（yRot=0 与斜向/低速 return）+ distance/push（pushthrough 衰减）+ baseTick（onFire%20 伤害/fireImmune -4/水清零/岩浆 600/坠出世界）+ fall damage + lerp + shadow/pick + NBT round-trip + Motion 清零/Rotation fmod/位置钳制 + 6 变异 |
+| NBT | save→encode→decode→load 全等：Pos/Motion/Rotation Float ListTag + FallDistance/Fire/Air/OnGround + id Int（type≠0 才保存）；Motion |v|>10 清零；Rotation fmod 360；位置钳 [padding, 255-padding] |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | MTH sin/cos 是查表（SIN_TABLE 需 init_mth() 初始化）——测试未初始化时全 0 导致 moveRelative 全 0 的假阴性 |
+| 关键发现 | baseTick 的 hurt/lavaHurt 是虚分发（子类处理伤害）；基座映射为 EntityLevel::hurt 事件 |
+| 关键发现 | save 要求 getEntityTypeId()!=0（源 :826）；基座以 entity_type 字段表达（子类设置），save false 行为锁定 |
+| 已知未覆盖 | move 碰撞主体（entity_move 022/023）、sharedRandom 水花粒子（非确定性）、entityInside 遍历（level 依赖）、SynchedEntityData（基类 NULL，Mob 卡） |
+| 下一步 | PORT-WORLD-033 Mob/Player → 怪物/动物 → 战斗/掉落 → 存档 |

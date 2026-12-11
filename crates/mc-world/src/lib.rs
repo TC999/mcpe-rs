@@ -6,6 +6,7 @@ pub mod biome_source;
 pub mod chunk;
 pub mod collision;
 pub mod data_layer;
+pub mod entity;
 pub mod entity_move;
 pub mod feature;
 pub mod filling_container;

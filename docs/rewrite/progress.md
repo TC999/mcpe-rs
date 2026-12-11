@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-12（**M4 开工：物品核心 PORT-WORLD-025 完成**——mc-world 层 Item/Tier/ItemKind 注册表 184 项 + 657 行为用例全对拍，golden 生成器扩展 item/cases.json 入 manifest（files=167, golden@PORT-WORLD-025）；分支 m4/singleplayer-core-loop。M3 剩余 GL/触摸后端与渲染装配不变）
+> 最后更新：2026-12-12（**M4 推进中**：PORT-WORLD-025 物品核心 + PORT-WORLD-026 ItemInstance 完成并对拍；golden files=168（item/cases.json + item/instance_cases.json），generator=golden@PORT-WORLD-025；分支 m4/singleplayer-core-loop）
 
 ## 总览
 
@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-025 | - | 184+657 | **Item 核心数据层完成**：Tier/ItemCategory/ItemKind 家族（Digger/Weapon/Shears/Food/Armor/Seed/TilePlanter/Door 等 28 变体）+ initItems 注册表 + Tile.cpp:279-299 特殊/默认 TileItem + getDestroySpeed/canDestroySpecial/attackDamage 行为；ItemInstance（026）/FillingContainer（027）/Recipes（028+）待开 |
+| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-026 | - | 184+657+29 | **Item 核心 + ItemInstance 完成**（025：Tier/ItemKind 28 变体 + initItems 注册表 + 家族行为；026：ItemInstance 全语义 + NBT save/load L0 round-trip + hurt 耐久链 + 堆叠/匹配族）；FillingContainer（027）/Inventory（028）/Recipes（029+）待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -804,4 +804,17 @@
 | 门禁 | fmt --check / clippy -D warnings / cargo test（183 套件 488 用例，--skip offscreen_ 因 gpu_render 两基线本机死锁，与本卡无关，如实记录）/ verify.py 全绿 |
 | 关键发现 | Material 值相等不足以区分实例（SNOW 与 STONE 字段全同），C++ 的 `tile->material == Material::stone` 指针比较以「材质名」复刻（MATERIAL_NAME_OF_TILE） |
 | 关键发现 | Item 构造默认 maxDamage=32（FoodItem 不改——apple 可被 canBeDepleted 视为可消耗，忠实复刻源行为） |
-| 下一步 | PORT-WORLD-026 ItemInstance（save/load NBT + hurt 链）→ 027 FillingContainer → 028 Inventory → 029+ Recipes/TileEntity |
+| 下一步 | ~~PORT-WORLD-026 ItemInstance~~（已完成，见下节）→ 027 FillingContainer → 028 Inventory → 029+ Recipes/TileEntity |
+
+---
+
+## M4 证据（PORT-WORLD-026 · ItemInstance 完整语义）
+
+| 项 | 结果 |
+|---|---|
+| golden | tests/golden/item/instance_cases.json：29 组操作序列用例；manifest files=168 |
+| 对拍 | 8/8 测试通过：29 组操作序列终态 + NBT round-trip（save→encode→decode→Tag 相等；id=Short/Count=Byte/Damage=Short）+ 源锚点（isNull 位或、isDamageableItem vs canBeDepleted、stackedByData aux 一致性、fromTag 无效 id） |
+| 变异测试 | 6/6 捕获：hurt 用 >=、isDamaged 判定混淆、matches 漏 count、sameItem 带 count、remove 用剩余值、Count 按 i8 读 |
+| 关键发现 | isDamageableItem（getMaxDamage>0，ItemInstance.cpp:97-99）≠ Item::canBeDepleted（还需 !stackedByData） |
+| 关键发现 | id≠0 且 count/aux=0 时 isNull=false（位或要求三字段全 0）——「剑断了」后实例非 null |
+| 下一步 | PORT-WORLD-027 FillingContainer → 028 Inventory → 029+ Recipes/TileEntity |

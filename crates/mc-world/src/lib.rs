@@ -10,6 +10,7 @@ pub mod entity_move;
 pub mod feature;
 pub mod game_mode;
 pub mod hit_result;
+pub mod item_instance;
 pub mod item_table;
 pub mod level_source;
 pub mod material;

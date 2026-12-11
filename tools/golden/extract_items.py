@@ -701,3 +701,134 @@ out_lines.append("  ]")
 out_lines.append("}")
 OUT_JSON.write_text(chr(10).join(out_lines) + chr(10), encoding='utf-8')
 print('write %s entries %d behavior %d' % (OUT_JSON.relative_to(ROOT), len(defs), len(beh)))
+
+# ---------------------------------------------------------------- ItemInstance 用例（PORT-WORLD-026）
+# 按源语义建模的操作序列：每条 {op:..., args:..., state 期望}。golden 期望值由本参考实现计算。
+
+def ref_hurt(d, count, aux, i):
+    """ItemInstance::hurt（ItemInstance.cpp:130-140）+ 家族消耗。"""
+    if d['max_damage'] <= 0:
+        return count, aux
+    aux += i
+    if aux > d['max_damage']:
+        count -= 1
+        if count < 0:
+            count = 0
+        aux = 0
+    return count, aux
+
+def ref_is_damageable(d):
+    """ItemInstance::isDamageableItem（ItemInstance.cpp:97-99）：getMaxDamage() > 0。"""
+    return d['max_damage'] > 0
+
+def ref_is_stackable_member(d, count, aux):
+    """ItemInstance.cpp:88-90。"""
+    if not ref_is_damageable(d):
+        return d['max_stack'] > 1
+    return d['max_stack'] > 1 and not (aux > 0)
+
+def ref_is_stackable_static(a, b):
+    """ItemInstance.cpp:92-95（b 为主）。"""
+    if a is None or b is None:
+        return False
+    if a['id'] != b['id']:
+        return False
+    if not ref_is_stackable_member(b, b['_count'], b['_aux']):
+        return False
+    if b['stacked_by_data'] and a['_aux'] != b['_aux']:
+        return False
+    return True
+
+inst_cases = []
+
+def emit_case(cid, ops, final):
+    inst_cases.append({'id': cid, 'ops': ops, 'final': final})
+
+# 1) 构造 + isNull（ItemInstance.cpp:6-57）
+emit_case('ctor_default', [], {'count': 0, 'aux': 0, 'null': True})
+emit_case('ctor_item256', [{'op': 'new', 'id': 260, 'count': 1, 'aux': 0}],
+          {'count': 1, 'aux': 0, 'null': False})
+emit_case('ctor_all_zero', [{'op': 'new', 'id': 0, 'count': 0, 'aux': 0}],
+          {'count': 0, 'aux': 0, 'null': True})
+emit_case('ctor_aux_only', [{'op': 'new', 'id': 1, 'count': 0, 'aux': 0}],
+          {'count': 0, 'aux': 0, 'null': False})
+
+# 2) hurt 链（各家族）
+# sword_iron(267): maxDamage=250；hurt(2) x10 → aux=20；hurt 至超限
+ops = [{'op': 'new', 'id': 267, 'count': 2, 'aux': 0}] + [{'op': 'hurt', 'i': 2} for _ in range(10)]
+emit_case('hurt_sword_partial', ops, {'count': 2, 'aux': 20, 'null': False})
+ops = [{'op': 'new', 'id': 267, 'count': 2, 'aux': 0}] + [{'op': 'hurt', 'i': 2} for _ in range(125)] + [{'op': 'hurt', 'i': 2}]
+# aux 累计 252 < 250? 2*125=250，第 126 次 aux=252>250 → count-- → 1, aux=0
+emit_case('hurt_sword_break', ops, {'count': 1, 'aux': 0, 'null': False})
+# count=1 再断 → count clamp 0
+ops = [{'op': 'new', 'id': 267, 'count': 1, 'aux': 0}] + [{'op': 'hurt', 'i': 2} for _ in range(126)]
+emit_case('hurt_sword_last_break', ops, {'count': 0, 'aux': 0, 'null': False})  # id 仍在 → (0|0|267)!=0 → 非 null
+# apple(260) maxDamage=32：hurt 不受（>32 才销毁）
+ops = [{'op': 'new', 'id': 260, 'count': 1, 'aux': 0}, {'op': 'hurt', 'i': 32}]
+emit_case('hurt_apple_exact', ops, {'count': 1, 'aux': 32, 'null': False})
+ops = [{'op': 'new', 'id': 260, 'count': 1, 'aux': 0}, {'op': 'hurt', 'i': 33}]
+emit_case('hurt_apple_over', ops, {'count': 0, 'aux': 0, 'null': False})  # id 仍在 → 非 null
+# coal(263) maxDamage=0：hurt 无操作
+ops = [{'op': 'new', 'id': 263, 'count': 5, 'aux': 0}, {'op': 'hurt', 'i': 10}]
+emit_case('hurt_coal_noop', ops, {'count': 5, 'aux': 0, 'null': False})
+
+# 3) mineBlock 消耗差异（ItemInstance.cpp:146-148 + 子类）
+# pickaxe_iron(257) mineBlock → hurt(1)；weapon sword_iron(267) → hurt(2)；shears(359) leaves→hurt(1)
+emit_case('mine_pickaxe', [{'op': 'new', 'id': 257, 'count': 1, 'aux': 0}] + [{'op': 'mine_block', 'tile': 1} for _ in range(3)],
+          {'count': 1, 'aux': 3, 'null': False})
+emit_case('mine_weapon', [{'op': 'new', 'id': 267, 'count': 1, 'aux': 0}] + [{'op': 'mine_block', 'tile': 1} for _ in range(3)],
+          {'count': 1, 'aux': 6, 'null': False})
+emit_case('mine_shears_leaves', [{'op': 'new', 'id': 359, 'count': 1, 'aux': 0}, {'op': 'mine_block', 'tile': 18}],
+          {'count': 1, 'aux': 1, 'null': False})
+emit_case('mine_shears_dirt', [{'op': 'new', 'id': 359, 'count': 1, 'aux': 0}, {'op': 'mine_block', 'tile': 3}],
+          {'count': 1, 'aux': 0, 'null': False})
+emit_case('mine_apple', [{'op': 'new', 'id': 260, 'count': 1, 'aux': 0}, {'op': 'mine_block', 'tile': 1}],
+          {'count': 1, 'aux': 0, 'null': False})
+
+# 4) hurtEnemy 消耗（DiggerItem.h:24-27 hurt(2)；WeaponItem.h:37-40 hurt(1)；Shears 无覆写）
+emit_case('hurt_enemy_pickaxe', [{'op': 'new', 'id': 257, 'count': 1, 'aux': 0}, {'op': 'hurt_enemy'}],
+          {'count': 1, 'aux': 2, 'null': False})
+emit_case('hurt_enemy_sword', [{'op': 'new', 'id': 267, 'count': 1, 'aux': 0}, {'op': 'hurt_enemy'}],
+          {'count': 1, 'aux': 1, 'null': False})
+emit_case('hurt_enemy_shears', [{'op': 'new', 'id': 359, 'count': 1, 'aux': 0}, {'op': 'hurt_enemy'}],
+          {'count': 1, 'aux': 0, 'null': False})
+
+# 5) remove（ItemInstance.cpp:63-66）
+emit_case('remove_5_of_10', [{'op': 'new', 'id': 256, 'count': 10, 'aux': 3}, {'op': 'remove', 'n': 5}],
+          {'count': 5, 'aux': 3, 'null': False, 'removed': {'id': 256, 'count': 5, 'aux': 3}})
+emit_case('remove_beyond', [{'op': 'new', 'id': 256, 'count': 3, 'aux': 0}, {'op': 'remove', 'n': 5}],
+          {'count': -2, 'aux': 0, 'null': False, 'removed': {'id': 256, 'count': 5, 'aux': 0}})
+
+# 6) 堆叠判定
+emit_case('stack_apple64', [{'op': 'new', 'id': 260, 'count': 1, 'aux': 0}],
+          {'count': 1, 'aux': 0, 'null': False, 'stackable': True})
+emit_case('stack_damaged_sword', [{'op': 'new', 'id': 267, 'count': 1, 'aux': 5}],
+          {'count': 1, 'aux': 5, 'null': False, 'stackable': False})
+emit_case('stack_sword_fresh', [{'op': 'new', 'id': 267, 'count': 1, 'aux': 0}],
+          {'count': 1, 'aux': 0, 'null': False, 'stackable': False})  # maxStack=1
+emit_case('stack_damaged_apple', [{'op': 'new', 'id': 260, 'count': 1, 'aux': 40}],
+          {'count': 1, 'aux': 40, 'null': False, 'stackable': True})  # apple maxStack=64
+emit_case('stack_coal_sbd', [{'op': 'new', 'id': 263, 'count': 1, 'aux': 0}],
+          {'count': 1, 'aux': 0, 'null': False, 'stackable': True})
+
+# 7) NBT save/load round-trip（字段三元组；编码字节由 mc-core NBT L0 保障）
+emit_case('nbt_roundtrip', [{'op': 'new', 'id': 298, 'count': 3, 'aux': 7}, {'op': 'save'}],
+          {'count': 3, 'aux': 7, 'null': False, 'nbt': {'id': 298, 'Count': 3, 'Damage': 7}})
+emit_case('nbt_count_byte_wrap', [{'op': 'new', 'id': 256, 'count': 256, 'aux': 0}, {'op': 'save'}],
+          {'count': 256, 'aux': 0, 'null': False, 'nbt': {'id': 256, 'Count': 0, 'Damage': 0}})
+emit_case('nbt_negative_damage', [{'op': 'new', 'id': 256, 'count': 1, 'aux': -5}, {'op': 'save'}],
+          {'count': 1, 'aux': -5, 'null': False, 'nbt': {'id': 256, 'Count': 1, 'Damage': -5}})
+emit_case('nbt_load_overflow', [{'op': 'new', 'id': 298, 'count': 1, 'aux': 0}, {'op': 'load', 'id': 298, 'Count': 300, 'Damage': 1}],
+          {'count': 44, 'aux': 1, 'null': False})  # 300 & 0xFF = 44
+
+print('instance 用例: %d' % len(inst_cases))
+
+# 输出 tests/golden/item/instance_cases.json（紧凑行格式，键字典序）
+out2 = ['{', '  "cases": [']
+for i, c in enumerate(inst_cases):
+    out2.append('    ' + json.dumps(sort_key(c), ensure_ascii=False, separators=(',', ': ')) + (',' if i + 1 < len(inst_cases) else ''))
+out2.append('  ]')
+out2.append('}')
+p2 = OUT_JSON.parent / 'instance_cases.json'
+p2.write_text(chr(10).join(out2) + chr(10), encoding='utf-8')
+print('write %s cases %d' % (p2.relative_to(ROOT), len(inst_cases)))

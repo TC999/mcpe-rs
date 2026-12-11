@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-035
 title: Mob travel 摩擦移动 + aiStep 骨架（水/岩浆/地面摩擦/跳跃，L1）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/travel.rs

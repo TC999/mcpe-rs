@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-030
 title: FurnaceRecipes + FurnaceTileEntity（烧炼表 + 熔炉 tick 状态机 + NBT，L1/L0）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/tile_entity/**

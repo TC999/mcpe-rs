@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-037
 title: "LevelData 存档核心（NBT round-trip/PlayerData clamp，L1/L0）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/level_data.rs

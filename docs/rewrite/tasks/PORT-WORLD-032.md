@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-032
 title: Entity 基座（字段/构造/setPos/turn/moveRelative/baseTick/旋转/距离/NBT，L1/L0）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/mod.rs

@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-034
 title: Mob 动画与视觉向量（tick 动画/rotlerp/lookAt/attackAnim/getViewVector/armor absorb，L1）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/anim.rs

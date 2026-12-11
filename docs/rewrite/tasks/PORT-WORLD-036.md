@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-036
 title: "Player 核心（构造/hurt 难度调整/armor/die/travel flying/NBT/abilities，L1/L0）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/player.rs

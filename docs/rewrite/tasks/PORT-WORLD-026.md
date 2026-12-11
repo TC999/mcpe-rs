@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-026
 title: ItemInstance 完整语义（含 NBT save/load round-trip，L1/L0）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/item_instance.rs

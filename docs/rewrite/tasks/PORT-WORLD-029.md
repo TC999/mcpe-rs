@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-029
 title: Recipes 配方注册表（Recipe/Shaped/Shapeless + 全量配方表 + 修复合并，L1）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/recipes.rs

@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-027
 title: FillingContainer 容器基座（槽位逻辑 + linked slots，L1）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/filling_container.rs

@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-033
 title: Mob 基座战斗核心（health/hurt 链/knockback/heal/die/NBT，L1/L0）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/mob.rs

@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-028
 title: Inventory 玩家背包（selected 链接 + 攻击/挖掘汇总 + setupDefault，L1）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/inventory.rs

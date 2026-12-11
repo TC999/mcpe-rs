@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-031
 title: Chest/Sign TileEntity（27 槽箱子 + 告示牌文本 + NBT，L1/L0）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/tile_entity/chest.rs

@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-025
 title: 物品核心：Item 基类语义 + Tier + 注册表 initItems（mc-world 层，L1）
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/item/**

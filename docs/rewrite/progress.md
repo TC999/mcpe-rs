@@ -965,3 +965,37 @@
 | 关键发现 | 源 loadPlayer 不一致：坐标用 clamp 值、setPos 用原始 pos——锁定为 load_player_values 仅返回 clamp 值 |
 | 已知未覆盖 | RegionFile 文件 IO、v1_write/v1_read BitStream、LevelStorageSource 目录管理 |
 | 下一步 | SurvivalMode 装配收尾 + M4 里程碑 tag |
+
+---
+
+## M4 里程碑总结（单人核心循环）
+
+**分支**：m4/singleplayer-core-loop ｜ **验收目标**：章程 S1「Windows 单人可玩（创造+生存核心循环）」
+**本里程碑提交**：17 次（025-037，feat 11 + chore 6）｜ **测试**：265+ golden 对拍全绿
+
+### 已完成（PORT-WORLD-025..037，13 张卡）
+
+| 域 | 卡 | 内容 |
+|---|---|---|
+| 物品 | 025-026 | Item 注册表 184 项 + ItemInstance（NBT/耐久/stacking） |
+| 容器 | 027-028 | FillingContainer 槽位逻辑 + Inventory（选择槽/攻击伤害/默认清单） |
+| 合成 | 029 | Recipes 123 条（Shaped/Shapeless/修复合并/getRecipeFor/ItemPack） |
+| 容器实体 | 030-031 | Furnace（烧炼/tick/NBT）+ Chest/Sign（27 槽/开合动画/文本） |
+| 实体 | 032-035 | Entity 基座 + Mob（战斗 hurt 链/knockback/动画 rotlerp/lookAt/travel 摩擦/aiStep） |
+| 玩家 | 036 | Player（难度 hurt/armor/die 姿态/travel flying/Abilities NBT 源缺陷锁定） |
+| 存档 | 037 | LevelData（NBT 键集/loadedPlayerTag/spawnMobs/PlayerData clamp） |
+
+### 关键源行为发现（等价性锁定）
+
+1. Abilities::addSaveData 的 flying 保存的是 invulnerable（Abilities.h:23）
+2. friction2 在默认地面摩擦下恒等于 1.0（Mob.cpp:595 分子=分母）
+3. armorValue=diamond 20/iron 15（ArmorItem PROT 表与 SLOT_HEAD..FEET 对齐）
+4. MTH sin/cos 是查表（SIN_TABLE 需 init_mth()）
+5. 无敌帧差值结算（Mob.cpp:402 dmg-lastHurt）
+6. airSupply 重置是 --后 ==-20 判等（Mob.cpp:168）
+
+### 剩余（M4 范围内后续）
+
+- RegionFile 文件 IO（038，可延后到存档完整化）
+- 怪物/动物子类（Zombie 等 AI 实体，依赖 GoalSelector 系统）
+- SurvivalMode 装配（Level 实体列表/游戏主循环集成——属 S1 实机验收）

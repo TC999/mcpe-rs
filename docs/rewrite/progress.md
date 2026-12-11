@@ -29,7 +29,7 @@
 | 光照 | mc-world | 🟡 | PORT-CLIENT-115 | - | 3/3 | **亮度斜坡 + 传播特例 + 边界钳制 + isDay + 区块原始亮度 + 更新触发判定**（L0）；光源 BFS 队列待开 |
 | 物理/AABB | mc-world | 🔵 | PORT-WORLD-024 | - | 15/15 | **M2 完成 + 射线拾取 + GameMode 核心**：几何 L0 + 碰撞箱 + `Entity::move` + `Level::clip`/`Tile::clip`（023）+ `destroyBlock`/`useItemOn` 判定链（024 待评审） |
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
-| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-029 | - | 184+657+29+12+123 | **Item 核心 + ItemInstance + FillingContainer + Inventory + Recipes 完成**（029：Shaped/Shapeless 匹配 + 123 条配方注册表 + 修复合并 + getRecipeFor + ItemPack）；FurnaceRecipes/TileEntity/实体/存档待开 |
+| 物品/合成/容器 | mc-world | 🟡 | PORT-WORLD-030 | - | 184+657+29+12+123+15 | **Item 核心 + ItemInstance + FillingContainer + Inventory + Recipes + Furnace 完成**（030：烧炼表 13 条 + TileEntity 基座 NBT id 映射 + FurnaceTileEntity tick 状态机 + NBT round-trip + getBurnDuration/isFuel）；Chest/Sign TileEntity/实体/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
@@ -854,4 +854,17 @@
 | 对拍 | 8/8 测试通过：注册表 123 条全对拍 + shaped 匹配（非翻转/翻转镜像）+ shapeless（mushroomStew）+ 修复合并（10% 加成/钳 0）+ getRecipeFor（宽松/全等）+ ItemPack |
 | 变异测试 | 6/6 捕获（见任务卡 §7） |
 | 提取器锚点 | 27 项（DESC→id 21 项 / TILE_NAME_ID 9 项 / 直注册与分类数量） |
-| 下一步 | PORT-WORLD-030 FurnaceRecipes + FurnaceTileEntity → 031 TileEntity 基座（Chest/Sign）→ 实体层 |
+| 下一步 | ~~PORT-WORLD-030 Furnace~~（已完成，见下节）→ 031 Chest/Sign TileEntity → 实体层 → 存档 |
+
+---
+
+## M4 证据（PORT-WORLD-030 · FurnaceRecipes + FurnaceTileEntity）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 15/15 通过：烧炼表 13 条锚点 + getBurnDuration 6 输入 + tick 点火/烧炼/熄灭 + canBurn 分支 + burn 产出链 + progress 计算 + NBT round-trip + shouldSave/setItem/removeItem + 6 变异 |
+| NBT | save→encode→decode→load 全等：BurnTime/CookTime Short + Items ListTag + TileEntityBase id/x/y/z；load 后 litDuration 重算 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | isFinished 恒 false——源 _canBeFinished 仅由 startOpen/stopOpen 置位但两者方法体被注释（FurnaceTileEntity.cpp:204-212） |
+| 关键发现 | tick 内 --litTime 在点火之前执行，点火 tick 的 litTime==litDuration 不被减 |
+| 下一步 | PORT-WORLD-031 Chest/Sign TileEntity → 实体层（Entity/Mob/Player）→ 存档（LevelData/RegionFile） |

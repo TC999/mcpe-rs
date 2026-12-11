@@ -166,7 +166,8 @@
     {"fnv1a64": "873d847e517dcd7f", "path": "client/inventory_tool.json"},
     {"fnv1a64": "096ffa2b88fae59e", "path": "client/player_anim.json"},
     {"fnv1a64": "093049114994b207", "path": "client/word_wrap.json"},
-    {"fnv1a64": "25b51819c65d8ae8", "path": "item/cases.json"}
+    {"fnv1a64": "25b51819c65d8ae8", "path": "item/cases.json"},
+    {"fnv1a64": "a543225e4f8394d6", "path": "item/instance_cases.json"}
   ],
   "generator": "golden@PORT-WORLD-025",
   "inputs": [

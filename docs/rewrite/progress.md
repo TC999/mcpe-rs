@@ -910,7 +910,7 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | ~~PORT-WORLD-036 Player~~（已完成，见下节）→ 存档（LevelData/RegionFile）→ 怪物/动物（可简化） |
+| 下一步 | ~~PORT-WORLD-037 LevelData~~（已完成，见下节）→ RegionFile IO（可延后）→ SurvivalMode 装配收尾 |
 
 ---
 
@@ -952,3 +952,16 @@
 | 关键发现 | armor id：iron 306-309、diamond 310-313；armorValue=diamond 20/iron 15 与源 PROT 表一致 |
 | 已知未覆盖 | sleep 系统、drop ItemEntity、attack interactEnemy、containerMenu |
 | 下一步 | 存档（LevelData/RegionFile）→ 怪物/动物（可简化）→ SurvivalMode 装配收尾 |
+
+---
+
+## M4 证据（PORT-WORLD-037 · LevelData 存档核心）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 12/12 通过：构造默认值锚点 + setTagData 键集全对拍（Platform=2/LastPlayed=epoch）+ NBT round-trip L0（Player compound 保留）+ spawnMobs 重算 + PlayerData clamp + 6 变异 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | LastPlayed 在 setTagData 时总是写当前时间（getEpochTimeS()）——round-trip 后 last_played 为读取值 |
+| 关键发现 | 源 loadPlayer 不一致：坐标用 clamp 值、setPos 用原始 pos——锁定为 load_player_values 仅返回 clamp 值 |
+| 已知未覆盖 | RegionFile 文件 IO、v1_write/v1_read BitStream、LevelStorageSource 目录管理 |
+| 下一步 | SurvivalMode 装配收尾 + M4 里程碑 tag |

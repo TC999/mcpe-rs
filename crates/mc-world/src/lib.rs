@@ -15,6 +15,7 @@ pub mod hit_result;
 pub mod inventory;
 pub mod item_instance;
 pub mod item_table;
+pub mod level_data;
 pub mod level_source;
 pub mod material;
 pub mod phys;

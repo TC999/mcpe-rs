@@ -67,7 +67,7 @@ fn item_instance_matches_golden() {
         let cid = field(t, "id");
         // final 嵌套对象：{"final": {"aux": .., "count": .., "null": ..}
         let final_seg = {
-            let m = concat!("\"final\": {");
+            let m = "\u{22}final\u{22}: {";
             let s = t.find(m).expect("final 对象") + m.len();
             // final 对象可能含嵌套 nbt 对象；结束锚取下一个顶层键 ,"id":
             let e = t[s..].find(",\"id\": \"").expect("final 结束") + s;

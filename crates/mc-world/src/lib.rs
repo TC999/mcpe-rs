@@ -17,5 +17,7 @@ pub mod item_table;
 pub mod level_source;
 pub mod material;
 pub mod phys;
+pub mod recipes;
+pub mod recipes_table;
 pub mod synth;
 pub mod tile_table;

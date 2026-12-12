@@ -910,7 +910,7 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | ~~PORT-WORLD-040 寻路 AI 核心~~（已完成，见下节）→ Goal 实现（MeleeAttack/Stroll 等）→ PathNavigation tick → SurvivalMode 装配收尾 |
+| 下一步 | ~~PORT-WORLD-041 AI 控制层~~（已完成，见下节）→ Goal 实现类 → SurvivalMode 装配收尾 |
 
 ---
 
@@ -1039,3 +1039,16 @@
 | 关键发现 | sameAs 不比较 index（源 :107-117 只比节点序列） |
 | 已知未覆盖 | PathNavigation 完整 tick（updatePath/canMoveDirectly/stuck）、Goal 实现（MeleeAttack/RandomStroll/HurtBy/NearestAttackable）、Sensing、Goal 注册集成 |
 | 下一步 | Goal 实现 → PathNavigation tick → SurvivalMode 装配收尾 |
+
+---
+
+## M4 证据（PORT-WORLD-041 · AI 控制层）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 7/7 通过：MoveControl（wanted 消费/rotlerp 10 tick 收敛/setSpeed 双写/MIN_SPEED_SQR/跳请求）+ GoalSelector（优先级调度/flags 互斥/打断/生命周期）+ 3 变异 |
+| PathNavigation | 编译级完成（moveTo/createPath 用 040 A* 闭环/tick/updatePath waypoint+stuck/canUpdatePath/getSurfaceY）——运行时对拍留 042（需 Goal 驱动） |
+| 变异测试 | 3/3（MIN_SPEED_SQR 漏、rotlerp MAX_TURN、flags 互斥） |
+| 关键发现 | MoveControl::setSpeed 双写 ai_speed+yya（源 Mob::setSpeed）；GoalSelector toStart 延迟统一 start |
+| 已知未覆盖 | canMoveDirectly DDA、具体 Goal 实现（042）、Sensing |
+| 下一步 | Goal 实现类 → SurvivalMode 装配收尾 |

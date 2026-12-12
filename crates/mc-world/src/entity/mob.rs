@@ -38,6 +38,12 @@ pub mod travel;
 #[path = "kinds.rs"]
 pub mod kinds;
 
+#[path = "ai.rs"]
+pub mod ai;
+
+#[path = "path_navigation.rs"]
+pub mod path_navigation;
+
 #[path = "player.rs"]
 pub mod player;
 

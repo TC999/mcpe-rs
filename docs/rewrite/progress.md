@@ -910,7 +910,7 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | ~~PORT-WORLD-039 Monster/Animal~~（已完成，见下节）→ LevelChunk 打包 → SurvivalMode 装配收尾 |
+| 下一步 | ~~PORT-WORLD-040 寻路 AI 核心~~（已完成，见下节）→ Goal 实现（MeleeAttack/Stroll 等）→ PathNavigation tick → SurvivalMode 装配收尾 |
 
 ---
 
@@ -1025,3 +1025,17 @@
 | 关键发现 | Monster::tick 的 PEACEFUL 移除是直接 remove（非 hurt 击杀，:33） |
 | 已知未覆盖 | 寻路/GoalSelector AI/aiStep 移动决策/繁殖/其余子类（同模式可批量） |
 | 下一步 | LevelChunk 打包 → SurvivalMode 装配收尾 |
+
+---
+
+## M4 证据（PORT-WORLD-040 · 寻路 AI 核心）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 12/12 通过：Node hash 公式（含负坐标标记位）/距离 + BinaryHeap pop 序列（heapIdx=-1 同步）/changeCost/remove + Path basics（getPos 偏移/sameAs/isDone）+ endsIn + A* 场景 4 组（直线 5 格/障碍墙 z 绕行/不可达 closest 部分路径/栅栏拒绝）+ 变异 3 |
+| 变异测试 | 6/6（覆盖任务卡 §5 场景：heapIdx 同步堆序/closest/fence/直线/绕行/不可达） |
+| 关键发现 | A* 的 to 节点三级回退依赖地面——无地面时目标下探到 y=0 且坠落深度>=4 拒 → 全不可达；测试需铺地面层 |
+| 关键发现 | Path::getPos 偏移是 (int)(bbWidth+1)*0.5——浮点截断语义（bbWidth=0.6 → +0.5） |
+| 关键发现 | sameAs 不比较 index（源 :107-117 只比节点序列） |
+| 已知未覆盖 | PathNavigation 完整 tick（updatePath/canMoveDirectly/stuck）、Goal 实现（MeleeAttack/RandomStroll/HurtBy/NearestAttackable）、Sensing、Goal 注册集成 |
+| 下一步 | Goal 实现 → PathNavigation tick → SurvivalMode 装配收尾 |

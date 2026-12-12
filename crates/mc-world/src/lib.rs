@@ -18,6 +18,7 @@ pub mod item_table;
 pub mod level_data;
 pub mod level_source;
 pub mod material;
+pub mod pathfinder;
 pub mod phys;
 pub mod recipes;
 pub mod recipes_table;

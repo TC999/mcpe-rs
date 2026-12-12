@@ -119,13 +119,11 @@ pub fn spawn_pig(counter: &EntityIdCounter, random: &mut Random) -> Mob {
 
 impl Mob {
     /// 源 Monster::tick（:30-35）：非客户端且 PEACEFUL → remove()。
-    /// difficulty_peaceful 经参数（源 level->difficulty）。
     pub fn monster_tick_peaceful_removal(
         &mut self,
         difficulty_peaceful: bool,
         is_client_side: bool,
     ) {
-        // 源 super::tick() 略（032 baseTick 覆盖）
         if !is_client_side && difficulty_peaceful {
             self.remove_mob();
         }
@@ -136,8 +134,7 @@ impl Mob {
         self.entity.remove();
     }
 
-    /// 源 Monster::hurt 的 targetId 记录（:36-50）：super 成功后记录。
-    /// 返回 (受击与否, attackTargetId, lastHurtByMobId)。
+    /// 源 Monster::hurt 的 targetId 记录（:36-50）。
     pub fn monster_hurt_record(
         &mut self,
         dmg: i32,
@@ -164,7 +161,7 @@ impl Mob {
         }
     }
 
-    /// 源 Monster::getArmorValue 覆写链的附加值（Zombie :82-86：super+2 钳 20）。
+    /// 源 Zombie::getArmorValue 覆写（:82-86）：super+2 钳 20。
     pub fn zombie_armor_value(&self, super_value: i32) -> i32 {
         let armor = super_value + 2;
         if armor > 20 {
@@ -174,14 +171,12 @@ impl Mob {
         }
     }
 
-    /// 源 Zombie::die 的羽毛掉落（:109-116）：nextInt(4)==0 → spawn feather。
-    /// 返回是否掉落（spawnAtLocation 经 level trait）。
+    /// 源 Zombie::die 的羽毛掉落（:109-116）。
     pub fn zombie_die_feather_drop(
         &mut self,
         level: &mut impl MobLevel,
         random: &mut Random,
     ) -> bool {
-        // 源 super::die(source) 已由调用方处理；此处只做掉落判定
         if random.next_int_bounded(4) == 0 {
             let count = random.next_int_bounded(1) + 1;
             level.spawn_at_location(FEATHER_ID, count, 0);
@@ -190,9 +185,7 @@ impl Mob {
         false
     }
 
-    /// 源 Zombie::aiStep 的日光灼烧判定（:53-69）纯条件部分。
-    /// fire_check_tick 前置 ++ 后 &1；is_day/brightness/can_see_sky 经参数。
-    /// 返回是否应 hurt(1)。
+    /// 源 Zombie::aiStep 的日光灼烧判定（:53-69）。
     pub fn zombie_sunlight_check(
         &mut self,
         is_day: bool,
@@ -217,5 +210,296 @@ impl Mob {
         self.flee_time = ANIMAL_FLEE_TICKS;
         self.attack_target_id = 0;
         self.in_love = 0;
+    }
+}
+
+// ---- 其余子类（PORT-WORLD-039 批量，源 Skeleton/Spider/PigZombie/Cow/Chicken/Sheep.cpp）----
+
+/// 源掉落模式（dropDeathLoot 覆写；None = 基类 nextInt(3) × deathLoot）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DropPattern {
+    /// 基类：count = nextInt(3) 个 deathLoot。
+    Default,
+    /// 源 Zombie（无常规掉落）。
+    None,
+    /// 源 Skeleton：arrow × nextInt(3) + bone × nextInt(3)（:87-98）。
+    SkeletonArrowsBones,
+    /// 源 Cow：leather × nextInt(3) + beef_raw × (nextInt(3)+1)（:60-75）。
+    CowLeatherBeef,
+    /// 源 Chicken：feather × nextInt(3) + chicken_raw × 1（:97-108）。
+    ChickenFeatherMeat,
+    /// 源 PigZombie：goldIngot × nextInt(2)（:112-118）。
+    PigZombieGold,
+}
+
+/// 源 Item id（掉落用）。
+pub mod loot_items {
+    pub const ARROW: i32 = 262;
+    pub const STRING: i32 = 287;
+    pub const FEATHER: i32 = 288;
+    pub const GOLD_INGOT: i32 = 266;
+    pub const LEATHER: i32 = 334;
+    pub const BONE: i32 = 352;
+    pub const BEEF_RAW: i32 = 363;
+    pub const CHICKEN_RAW: i32 = 365;
+}
+
+/// 子类构造/行为数据的附加覆写（KindBehavior 之外的虚方法快照）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KindExtras {
+    /// 源 dropDeathLoot 覆写。
+    pub drop: DropPattern,
+    /// 源 fireImmune（PigZombie :15）。
+    pub fire_immune: bool,
+    /// 源 causeFallDamage 空覆写（Chicken :73-75）。
+    pub fall_damage_immune: bool,
+    /// 源 makeStepSound 覆写（Spider :64-66 false）。
+    pub make_step_sound: Option<bool>,
+    /// 源 getAttackTime（PigZombie :136-138 = 40）。
+    pub attack_time: Option<i32>,
+}
+
+/// 源 Skeleton（Skeleton.cpp:4-102）。
+pub const SKELETON_BEHAVIOR: KindBehavior = KindBehavior {
+    entity_type: mob_types::SKELETON,
+    base_type: mob_types::BASE_ENEMY,
+    max_health: 10,
+    run_speed: 0.7,
+    attack_damage: MONSTER_BASE_ATTACK_DAMAGE,
+    armor_bonus: 0,
+    ambient_sound: Some("mob.skeleton"),
+    hurt_sound: "mob.skeletonhurt",
+    death_sound: "mob.skeletonhurt",
+    death_loot: loot_items::ARROW,
+    size: None,
+};
+pub const SKELETON_EXTRAS: KindExtras = KindExtras {
+    drop: DropPattern::SkeletonArrowsBones,
+    fire_immune: false,
+    fall_damage_immune: false,
+    make_step_sound: None,
+    attack_time: None,
+};
+
+/// 源 Spider（Creeper.cpp 内容实为 Spider 代码——源文件错位，见任务卡 §3）。
+pub const SPIDER_BEHAVIOR: KindBehavior = KindBehavior {
+    entity_type: mob_types::SPIDER,
+    base_type: mob_types::BASE_ENEMY,
+    max_health: 8,
+    run_speed: 0.5,
+    attack_damage: MONSTER_BASE_ATTACK_DAMAGE,
+    armor_bonus: 0,
+    ambient_sound: Some("mob.spider"),
+    hurt_sound: "mob.spider",
+    death_sound: "mob.spiderdeath",
+    death_loot: loot_items::STRING,
+    size: Some((1.4, 0.9)),
+};
+pub const SPIDER_EXTRAS: KindExtras = KindExtras {
+    drop: DropPattern::Default,
+    fire_immune: false,
+    fall_damage_immune: false,
+    make_step_sound: Some(false),
+    attack_time: None,
+};
+
+/// 源 PigZombie（PigZombie.cpp:7-138）。
+pub const PIG_ZOMBIE_BEHAVIOR: KindBehavior = KindBehavior {
+    entity_type: mob_types::PIG_ZOMBIE,
+    base_type: mob_types::BASE_ENEMY,
+    max_health: 10, // 未覆写 getMaxHealth → Mob 基类 10
+    run_speed: 0.7,
+    attack_damage: 5,
+    armor_bonus: 0,
+    ambient_sound: Some("mob.zombiepig.zpig"),
+    hurt_sound: "mob.zombiepig.zpighurt",
+    death_sound: "mob.zombiepig.zpigdeath",
+    death_loot: 0,
+    size: None,
+};
+pub const PIG_ZOMBIE_EXTRAS: KindExtras = KindExtras {
+    drop: DropPattern::PigZombieGold,
+    fire_immune: true,
+    fall_damage_immune: false,
+    make_step_sound: None,
+    attack_time: Some(40),
+};
+
+/// 源 Cow（Cow.cpp:6-79）。
+pub const COW_BEHAVIOR: KindBehavior = KindBehavior {
+    entity_type: mob_types::COW,
+    base_type: mob_types::BASE_CREATURE,
+    max_health: 10,
+    run_speed: 0.7,
+    attack_damage: MONSTER_BASE_ATTACK_DAMAGE,
+    armor_bonus: 0,
+    ambient_sound: Some("mob.cow"),
+    hurt_sound: "mob.cowhurt",
+    death_sound: "mob.cowhurt",
+    death_loot: loot_items::LEATHER,
+    size: Some((0.9, 1.3)),
+};
+pub const COW_EXTRAS: KindExtras = KindExtras {
+    drop: DropPattern::CowLeatherBeef,
+    fire_immune: false,
+    fall_damage_immune: false,
+    make_step_sound: None,
+    attack_time: None,
+};
+
+/// 源 Chicken（Chicken.cpp:5-113）。
+pub const CHICKEN_BEHAVIOR: KindBehavior = KindBehavior {
+    entity_type: mob_types::CHICKEN,
+    base_type: mob_types::BASE_CREATURE,
+    max_health: 4,
+    run_speed: 0.7,
+    attack_damage: MONSTER_BASE_ATTACK_DAMAGE,
+    armor_bonus: 0,
+    ambient_sound: Some("mob.chicken"),
+    hurt_sound: "mob.chickenhurt",
+    death_sound: "mob.chickenhurt",
+    death_loot: 0, // getDeathLoot 被注释（:92-95），dropDeathLoot 覆写
+    size: Some((0.3, 0.7)),
+};
+pub const CHICKEN_EXTRAS: KindExtras = KindExtras {
+    drop: DropPattern::ChickenFeatherMeat,
+    fire_immune: false,
+    fall_damage_immune: true,
+    make_step_sound: None,
+    attack_time: None,
+};
+
+/// 源 Sheep（Sheep.cpp:26-42）。
+pub const SHEEP_BEHAVIOR: KindBehavior = KindBehavior {
+    entity_type: mob_types::SHEEP,
+    base_type: mob_types::BASE_CREATURE,
+    max_health: 8,
+    run_speed: 0.7,
+    attack_damage: MONSTER_BASE_ATTACK_DAMAGE,
+    armor_bonus: 0,
+    ambient_sound: None, // Sheep 无 getAmbientSound 覆写（基类 NULL）
+    hurt_sound: "random.hurt",
+    death_sound: "random.hurt",
+    death_loot: 0,
+    size: Some((0.9, 1.3)),
+};
+pub const SHEEP_EXTRAS: KindExtras = KindExtras {
+    drop: DropPattern::Default,
+    fire_immune: false,
+    fall_damage_immune: false,
+    make_step_sound: None,
+    attack_time: None,
+};
+
+/// 源 Sheep::COLOR（:5-22）：16 色 RGB。
+pub const SHEEP_COLORS: [[f32; 3]; 16] = [
+    [1.0, 1.0, 1.0],
+    [0.95, 0.7, 0.2],
+    [0.9, 0.5, 0.85],
+    [0.6, 0.7, 0.95],
+    [0.9, 0.9, 0.2],
+    [0.5, 0.8, 0.1],
+    [0.95, 0.7, 0.8],
+    [0.3, 0.3, 0.3],
+    [0.6, 0.6, 0.6],
+    [0.3, 0.6, 0.7],
+    [0.7, 0.4, 0.9],
+    [0.2, 0.4, 0.8],
+    [0.5, 0.4, 0.3],
+    [0.4, 0.5, 0.2],
+    [0.8, 0.3, 0.3],
+    [0.1, 0.1, 0.1],
+];
+
+/// 源 Creeper：**Creeper.cpp 的实现内容实为 Spider**（源文件错位），Creeper 数据无法提取。
+/// 仅 Creeper.h 声明存在（maxHealth/swell/ DATA_SWELL_DIR=16/MAX_SWELL=30）——登记为源异常。
+pub const CREEPER_HEADER_CONSTANTS: (i32, i32) = (16, 30); // (DATA_SWELL_DIR, MAX_SWELL)
+
+/// 统一 spawn 入口（按 entity_type 应用 KindBehavior/KindExtras）。
+pub fn spawn_kind_behavior(
+    behavior: &KindBehavior,
+    extras: &KindExtras,
+    counter: &EntityIdCounter,
+    random: &mut Random,
+) -> Mob {
+    let mut m = spawn_kind(behavior, counter, random);
+    m.entity.fire_immune = extras.fire_immune;
+    m.entity.make_step_sound = extras.make_step_sound.unwrap_or(true);
+    m
+}
+
+/// 便捷构造。
+pub fn spawn_skeleton(counter: &EntityIdCounter, random: &mut Random) -> Mob {
+    spawn_kind_behavior(&SKELETON_BEHAVIOR, &SKELETON_EXTRAS, counter, random)
+}
+pub fn spawn_spider(counter: &EntityIdCounter, random: &mut Random) -> Mob {
+    spawn_kind_behavior(&SPIDER_BEHAVIOR, &SPIDER_EXTRAS, counter, random)
+}
+pub fn spawn_pig_zombie(counter: &EntityIdCounter, random: &mut Random) -> Mob {
+    spawn_kind_behavior(&PIG_ZOMBIE_BEHAVIOR, &PIG_ZOMBIE_EXTRAS, counter, random)
+}
+pub fn spawn_cow(counter: &EntityIdCounter, random: &mut Random) -> Mob {
+    spawn_kind_behavior(&COW_BEHAVIOR, &COW_EXTRAS, counter, random)
+}
+pub fn spawn_chicken(counter: &EntityIdCounter, random: &mut Random) -> Mob {
+    spawn_kind_behavior(&CHICKEN_BEHAVIOR, &CHICKEN_EXTRAS, counter, random)
+}
+pub fn spawn_sheep(counter: &EntityIdCounter, random: &mut Random) -> Mob {
+    spawn_kind_behavior(&SHEEP_BEHAVIOR, &SHEEP_EXTRAS, counter, random)
+}
+
+/// 源 dropDeathLoot 分发（各覆写的物品生成序列）。level.spawn_at_location 收集。
+pub fn roll_death_loot(
+    pattern: &DropPattern,
+    death_loot: i32,
+    random: &mut Random,
+    out: &mut Vec<(i32, i32)>, // (item, count)
+) {
+    match pattern {
+        DropPattern::Default => {
+            if death_loot > 0 {
+                let count = random.next_int_bounded(3);
+                if count > 0 {
+                    out.push((death_loot, 1));
+                    for _ in 1..count {
+                        out.push((death_loot, 1));
+                    }
+                }
+            }
+        }
+        DropPattern::None => {}
+        DropPattern::SkeletonArrowsBones => {
+            let arrows = random.next_int_bounded(3);
+            for _ in 0..arrows {
+                out.push((loot_items::ARROW, 1));
+            }
+            let bones = random.next_int_bounded(3);
+            for _ in 0..bones {
+                out.push((loot_items::BONE, 1));
+            }
+        }
+        DropPattern::CowLeatherBeef => {
+            let leather = random.next_int_bounded(3);
+            for _ in 0..leather {
+                out.push((loot_items::LEATHER, 1));
+            }
+            let meat = random.next_int_bounded(3) + 1;
+            for _ in 0..meat {
+                out.push((loot_items::BEEF_RAW, 1));
+            }
+        }
+        DropPattern::ChickenFeatherMeat => {
+            let feathers = random.next_int_bounded(3);
+            for _ in 0..feathers {
+                out.push((loot_items::FEATHER, 1));
+            }
+            out.push((loot_items::CHICKEN_RAW, 1));
+        }
+        DropPattern::PigZombieGold => {
+            let gold = random.next_int_bounded(2);
+            for _ in 0..gold {
+                out.push((loot_items::GOLD_INGOT, 1));
+            }
+        }
     }
 }

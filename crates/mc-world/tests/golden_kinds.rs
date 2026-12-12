@@ -218,3 +218,122 @@ fn mutation_porkchop_id_wrong() {
     // 缺陷：Pig 掉落 319 写 320（cooked）。
     assert_eq!(PIG_BEHAVIOR.death_loot, 319);
 }
+
+// ---- 批量子类测试（Skeleton/Spider/PigZombie/Cow/Chicken/Sheep） ----
+
+use mc_world::entity::mob::kinds::{
+    roll_death_loot, spawn_chicken, spawn_cow, spawn_pig_zombie, spawn_sheep, spawn_skeleton,
+    spawn_spider, DropPattern, SHEEP_COLORS, SKELETON_BEHAVIOR, SPIDER_BEHAVIOR,
+};
+
+fn spawn_with(f: fn(&EntityIdCounter, &mut Random) -> Mob) -> Mob {
+    let c = EntityIdCounter::new();
+    let mut rng = Random::new(5);
+    f(&c, &mut rng)
+}
+
+#[test]
+fn skeleton_data() {
+    // Skeleton.cpp:4-102
+    let s = spawn_with(spawn_skeleton);
+    assert_eq!(s.health, 10);
+    assert_eq!(s.run_speed, 0.7, "未覆写 runSpeed → 默认 0.7");
+    assert_eq!(SKELETON_BEHAVIOR.death_loot, 262); // arrow
+    assert_eq!(SKELETON_BEHAVIOR.hurt_sound, "mob.skeletonhurt");
+}
+
+#[test]
+fn skeleton_drop_pattern() {
+    // dropDeathLoot：arrow × nextInt(3) + bone × nextInt(3)
+    let mut rng = Random::new(11);
+    let mut out = Vec::new();
+    roll_death_loot(&DropPattern::SkeletonArrowsBones, 0, &mut rng, &mut out);
+    assert!(out.iter().all(|(id, _)| *id == 262 || *id == 352));
+}
+
+#[test]
+fn spider_data() {
+    // Creeper.cpp（内容实为 Spider）:6-111
+    let s = spawn_with(spawn_spider);
+    assert_eq!(s.health, 8);
+    assert_eq!(s.entity.bb_width, 1.4);
+    assert_eq!(s.entity.bb_height, 0.9);
+    assert_eq!(s.run_speed, 0.5);
+    assert!(!s.entity.make_step_sound, "makeStepSound false");
+    assert_eq!(SPIDER_BEHAVIOR.death_loot, 287); // string
+}
+
+#[test]
+fn pig_zombie_data() {
+    // PigZombie.cpp:7-138
+    let pz = spawn_with(spawn_pig_zombie);
+    assert_eq!(pz.health, 10);
+    assert_eq!(pz.run_speed, 0.7);
+    assert_eq!(pz.attack_damage, 5);
+    assert!(pz.entity.fire_immune, "fireImmune");
+}
+
+#[test]
+fn cow_data() {
+    // Cow.cpp:6-79
+    let cow = spawn_with(spawn_cow);
+    assert_eq!(cow.health, 10);
+    assert_eq!(cow.entity.bb_width, 0.9);
+    assert_eq!(cow.entity.bb_height, 1.3);
+}
+
+#[test]
+fn cow_leather_beef_pattern() {
+    let mut rng = Random::new(21);
+    let mut out = Vec::new();
+    roll_death_loot(&DropPattern::CowLeatherBeef, 0, &mut rng, &mut out);
+    let meat = out.iter().filter(|(id, _)| *id == 363).count();
+    assert!(meat >= 1, "beef 至少 1（nextInt(3)+1）");
+}
+
+#[test]
+fn chicken_data() {
+    // Chicken.cpp:5-113
+    let c = spawn_with(spawn_chicken);
+    assert_eq!(c.health, 4);
+    assert_eq!(c.entity.bb_width, 0.3);
+    assert_eq!(c.entity.bb_height, 0.7);
+}
+
+#[test]
+fn chicken_feather_meat_pattern() {
+    let mut rng = Random::new(31);
+    let mut out = Vec::new();
+    roll_death_loot(&DropPattern::ChickenFeatherMeat, 0, &mut rng, &mut out);
+    let meat = out.iter().filter(|(id, _)| *id == 365).count();
+    assert_eq!(meat, 1, "chicken_raw 恒 1");
+}
+
+#[test]
+fn sheep_data() {
+    // Sheep.cpp:26-42
+    let s = spawn_with(spawn_sheep);
+    assert_eq!(s.health, 8);
+    assert_eq!(s.entity.bb_width, 0.9);
+    assert_eq!(s.entity.bb_height, 1.3);
+    assert_eq!(SHEEP_COLORS.len(), 16);
+    assert_eq!(SHEEP_COLORS[0], [1.0, 1.0, 1.0]);
+    assert_eq!(SHEEP_COLORS[15], [0.1, 0.1, 0.1]);
+}
+
+#[test]
+fn roll_death_loot_default_zero() {
+    // 基类 deathLoot=0 → 无掉落
+    let mut rng = Random::new(41);
+    let mut out = Vec::new();
+    roll_death_loot(&DropPattern::Default, 0, &mut rng, &mut out);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn creeper_header_constants() {
+    // Creeper.h 常量（实现缺失——源文件错位为 Spider 代码）
+    let (swell_dir, max_swell) = mc_world::entity::mob::kinds::CREEPER_HEADER_CONSTANTS;
+    assert_eq!(swell_dir, 16);
+    assert_eq!(max_swell, 30);
+}

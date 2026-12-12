@@ -116,11 +116,12 @@ Zombie/Pig/Cow/Chicken/Sheep/Skeleton/Creeper/Spider/PigZombie 的实体类型 i
 
 | 项 | 结果 |
 |---|---|
-| 测试 | `cargo test -p mc-world --test golden_kinds`：17/17 通过（MobTypes 常量 11 项 + Zombie 数据表（health 12/runSpeed 0.5/attackDamage 4/armor+2/音效/deathLoot=0 源 @todo 锁定）+ spawn 构造 + armorValue bonus 钳 20 + die 羽毛掉落（20 seed 概率分支）+ 日光灼烧条件（奇 tick/亮度/seeSky）+ Monster PEACEFUL 移除 + hurt targetId 记录 + Pig 数据表（health 10/setSize 0.9/deathLoot 319/音效）+ Animal fleeTime=60 + 6 变异） |
+| 测试 | \`cargo test -p mc-world --test golden_kinds\`：**28/28 通过**（MobTypes 11 常量 + Zombie/Pig 数据表 + spawn 构造 + armorValue 钳 + die 羽毛掉落（20 seed）+ 日光灼烧 + PEACEFUL 移除 + targetId 记录 + fleeTime + **扩展：Skeleton/Spider/PigZombie/Cow/Chicken/Sheep 数据表与 spawn（health/setSize/runSpeed/fireImmune/makeStepSound）+ DropPattern 5 种掉落序列 + Sheep 16 色表 + Creeper 源异常常量** + 6 变异） |
 | fmt / clippy | --check / -D warnings 全绿（日光灼烧嵌套 if 保留源形态，allow collapsible_if） |
 | test | mc-core / mc-world 全绿 0 失败 |
 | verify.py | files=168, generator=golden@PORT-WORLD-025 |
 | 变异测试 | 6/6 捕获：Zombie maxHealth 12、armorValue 钳、feather id 288、PEACEFUL 移除、fleeTime 60、porkChop 319 |
+| 关键发现 | **Creeper.cpp 的实现内容实为 Spider 代码**（源文件错位）——Creeper 无可提取实现，仅 Creeper.h 常量（DATA_SWELL_DIR=16/MAX_SWELL=30）登记 |
 | 关键发现 | Zombie::die 掉 **feather**（Zombie.cpp:113）——源 @todo 注释掉了 rotten_flesh，实际行为是羽毛；deathLoot() 返回 0（无常规掉落） |
 | 关键发现 | Monster::tick 的 PEACEFUL 移除是**直接 remove**（非 hurt 击杀，:33） |
 | 关键发现 | MobTypes 的 id 编码：BaseEnemy=1/BaseCreature=2 基类，Chicken=10..Sheep=13、Zombie=32..PigZombie=36（EntityTypes.h:38-54） |

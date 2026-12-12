@@ -119,6 +119,8 @@ pub struct Entity {
     pub first_tick: bool,
     pub next_step: i32,
     pub is_stuck_in_web: bool,
+    /// 子类覆写 causeFallDamage 为空（Chicken）——分支在 check_fall_damage。
+    pub fall_damage_immune: bool,
 }
 
 impl Entity {
@@ -182,6 +184,7 @@ impl Entity {
             first_tick: true,
             next_step: 1,
             is_stuck_in_web: false,
+            fall_damage_immune: false,
         };
         e.entity_id = counter.next();
         e.set_pos(0.0, 0.0, 0.0);
@@ -475,6 +478,9 @@ impl Entity {
 
     /// 源 checkFallDamage(ya, onGround)（:541-564）。
     pub fn check_fall_damage(&mut self, ya: f32, on_ground: bool) {
+        if self.fall_damage_immune {
+            return;
+        }
         if on_ground {
             if self.fall_distance > 0.0 {
                 // 源 :545-557 的 isMob 分支属 Mob 卡

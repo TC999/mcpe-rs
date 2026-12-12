@@ -21,6 +21,7 @@ pub mod material;
 pub mod phys;
 pub mod recipes;
 pub mod recipes_table;
+pub mod storage;
 pub mod synth;
 pub mod tile_entity;
 pub mod tile_table;

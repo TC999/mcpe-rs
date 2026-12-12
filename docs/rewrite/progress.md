@@ -910,7 +910,7 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | ~~PORT-WORLD-037 LevelData~~（已完成，见下节）→ RegionFile IO（可延后）→ SurvivalMode 装配收尾 |
+| 下一步 | ~~PORT-WORLD-038 存档文件层~~（已完成，见下节）→ LevelChunk 打包 → SurvivalMode 装配收尾 |
 
 ---
 
@@ -999,3 +999,16 @@
 - RegionFile 文件 IO（038，可延后到存档完整化）
 - 怪物/动物子类（Zombie 等 AI 实体，依赖 GoalSelector 系统）
 - SurvivalMode 装配（Level 实体列表/游戏主循环集成——属 S1 实机验收）
+
+---
+
+## M4 证据（PORT-WORLD-038 · 存档文件层）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 15/15 通过：RegionFile header 全零 + round-trip（100B/5000B）+ 同尺寸原位覆盖 + 增长重定位 + 超限拒绝 + level.dat round-trip（Player compound）+ 三层轮转 + old 回退 + size 守卫 + player.dat + 6 变异 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | Windows 上 File::create 句柄无 GENERIC_READ（os error 5）——源 C++ 用 w+b；Rust 需 OpenOptions read+write+create+truncate |
+| 环境限制 | mc-client golden_button_matches_cpp 需 assets/font/default.png（.gitignore:28 忽略 assets 目录，资产未入库）——M3 遗留环境限制，与 038 无关 |
+| 已知未覆盖 | LevelChunk 数据打包、TileEntities/Entities NBT 段、v1 BitStream、LevelStorageSource |
+| 下一步 | LevelChunk 打包 → SurvivalMode 装配收尾 |

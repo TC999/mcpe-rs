@@ -35,6 +35,9 @@ pub mod anim;
 #[path = "travel.rs"]
 pub mod travel;
 
+#[path = "kinds.rs"]
+pub mod kinds;
+
 #[path = "player.rs"]
 pub mod player;
 
@@ -99,6 +102,13 @@ pub struct Mob {
     pub sneaking: bool,
     pub ai_speed: f32,
     pub default_look_angle: f32,
+    // ---- 子类字段（PORT-WORLD-039，源 Monster.h:51-54/PathfinderMob.h:54-56）----
+    pub attack_damage: i32,
+    pub fire_check_tick: i32,
+    pub flee_time: i32,
+    pub attack_target_id: i32,
+    pub last_hurt_by_mob_id: i32,
+    pub in_love: i32,
     // ---- 动画字段（PORT-WORLD-034，源 Mob.h:163-246 的动画/攻击子集）----
     pub arrow_count: i32,
     pub remove_arrow_time: i32,
@@ -147,6 +157,12 @@ impl Mob {
             sneaking: false,
             ai_speed: 0.0,
             default_look_angle: 0.0,
+            attack_damage: 2,
+            fire_check_tick: 0,
+            flee_time: 0,
+            attack_target_id: 0,
+            last_hurt_by_mob_id: 0,
+            in_love: 0,
             arrow_count: 0,
             remove_arrow_time: 0,
             walk_anim_speed_o: 0.0,

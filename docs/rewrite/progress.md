@@ -910,7 +910,7 @@
 | 关键发现 | airSupply 重置是 --后 ==-20 判等（源 :168），-19 进入才触发重置+hurt(2) |
 | 关键发现 | knockback yd 钳 0.4 在 +=0.4 之后（源 :484），连续 knockback 不超过 0.4 |
 | 已知未覆盖 | travel/AI/yBodyRot 动画/网络 sent 系列（034）、SynchedEntityData 占位、音效粒子（trait） |
-| 下一步 | ~~PORT-WORLD-038 存档文件层~~（已完成，见下节）→ LevelChunk 打包 → SurvivalMode 装配收尾 |
+| 下一步 | ~~PORT-WORLD-039 Monster/Animal~~（已完成，见下节）→ LevelChunk 打包 → SurvivalMode 装配收尾 |
 
 ---
 
@@ -1011,4 +1011,17 @@
 | 关键发现 | Windows 上 File::create 句柄无 GENERIC_READ（os error 5）——源 C++ 用 w+b；Rust 需 OpenOptions read+write+create+truncate |
 | 环境限制 | mc-client golden_button_matches_cpp 需 assets/font/default.png（.gitignore:28 忽略 assets 目录，资产未入库）——M3 遗留环境限制，与 038 无关 |
 | 已知未覆盖 | LevelChunk 数据打包、TileEntities/Entities NBT 段、v1 BitStream、LevelStorageSource |
+| 下一步 | LevelChunk 打包 → SurvivalMode 装配收尾 |
+
+---
+
+## M4 证据（PORT-WORLD-039 · Monster/Animal 子类）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | 17/17 通过：MobTypes 常量 + Zombie/Pig 数据表 + spawn 构造 + armorValue bonus + die 羽毛掉落 + 日光灼烧条件 + PEACEFUL 移除 + hurt targetId + fleeTime + 6 变异 |
+| 变异测试 | 6/6 捕获（见任务卡 §7） |
+| 关键发现 | Zombie::die 掉 feather（源 :113）——deathLoot() 返回 0（源 @todo 注释掉 rotten_flesh），两者并存锁定 |
+| 关键发现 | Monster::tick 的 PEACEFUL 移除是直接 remove（非 hurt 击杀，:33） |
+| 已知未覆盖 | 寻路/GoalSelector AI/aiStep 移动决策/繁殖/其余子类（同模式可批量） |
 | 下一步 | LevelChunk 打包 → SurvivalMode 装配收尾 |

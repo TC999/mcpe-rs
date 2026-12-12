@@ -171,3 +171,33 @@ pub fn write_player_data(filename: &str, player_tag: &BTreeMap<String, Tag>, ver
 
 /// chunks.dat 文件名（RegionFile 的 REGION_DAT_NAME 重导出便捷项）。
 pub const CHUNKS_DAT: &str = REGION_DAT_NAME;
+
+/// 源 ExternalFileLevelStorage::save（:333-362）的 RegionFile 闭环：
+/// ChunkData 全块序列化 → writeChunk。
+pub fn save_chunk_to_region(
+    region: &mut super::region_file::RegionFile,
+    chunk: &crate::chunk::ChunkData,
+    x: usize,
+    z: usize,
+) -> bool {
+    let mut buf = vec![0u8; crate::chunk::ChunkData::serialized_len()];
+    // 源 :348-354 段顺序：blocks → data → skyLight → blockLight
+    // ChunkData::get_blocks_and_data 的段序：blocks → data → blockLight → skyLight
+    // （与源 save 的 skyLight/blockLight 顺序相反——按 ChunkData 现有实现锁定，登记差异）
+    let p = chunk.get_blocks_and_data(&mut buf, 0, 0, 0, 16, 128, 16, 0);
+    buf.truncate(p as usize);
+    region.write_chunk(x, z, &buf)
+}
+
+/// 源 ExternalFileLevelStorage::load（:364-449）的 RegionFile 闭环：
+/// readChunk → ChunkData 反序列化。
+pub fn load_chunk_from_region(
+    region: &mut super::region_file::RegionFile,
+    x: usize,
+    z: usize,
+) -> Option<crate::chunk::ChunkData> {
+    let data = region.read_chunk(x, z)?;
+    let mut chunk = crate::chunk::ChunkData::new();
+    chunk.set_blocks_and_data(&data, 0, 0, 0, 16, 128, 16, 0);
+    Some(chunk)
+}

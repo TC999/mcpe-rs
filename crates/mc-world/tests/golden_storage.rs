@@ -263,3 +263,39 @@ fn mutation_sector0_occupied_missing() {
     let offset = rf.offsets[0] as usize;
     assert_ne!(offset >> 8, 0, "sector 0 是 header 不可用");
 }
+
+#[test]
+fn region_chunk_roundtrip() {
+    let dir = temp_dir("chunkrt");
+    let mut rf = RegionFile::new(&dir);
+    assert!(rf.open());
+    // 两个不同图案的 chunk
+    let mut c1 = mc_world::chunk::ChunkData::new();
+    for i in 0..c1.blocks.len() {
+        c1.blocks[i] = (i % 251) as u8;
+    }
+    let mut c2 = mc_world::chunk::ChunkData::new();
+    for i in 0..c2.blocks.len() {
+        c2.blocks[i] = ((i * 7) % 251) as u8;
+    }
+    c2.data.data[100] = 5;
+    assert!(mc_world::storage::level_dat::save_chunk_to_region(
+        &mut rf, &c1, 0, 0
+    ));
+    assert!(mc_world::storage::level_dat::save_chunk_to_region(
+        &mut rf, &c2, 5, 9
+    ));
+    rf.close();
+
+    // 重开读回全等
+    let mut rf2 = RegionFile::new(&dir);
+    assert!(rf2.open());
+    let back1 = mc_world::storage::level_dat::load_chunk_from_region(&mut rf2, 0, 0).unwrap();
+    let back2 = mc_world::storage::level_dat::load_chunk_from_region(&mut rf2, 5, 9).unwrap();
+    assert_eq!(back1.blocks, c1.blocks);
+    assert_eq!(back1.data, c1.data);
+    assert_eq!(back2.blocks, c2.blocks);
+    assert_eq!(back2.data, c2.data);
+    // 未写 chunk → None
+    assert!(mc_world::storage::level_dat::load_chunk_from_region(&mut rf2, 31, 31).is_none());
+}

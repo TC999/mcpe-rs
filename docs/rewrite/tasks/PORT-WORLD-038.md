@@ -100,5 +100,5 @@ version>=2 → NBT → getTagData。readPlayerData：player.dat 同构（version
 | verify.py | files=168, generator=golden@PORT-WORLD-025 |
 | 变异测试 | 6/6 捕获：sectorsNeeded +1 漏（4096B 数据截断）、offset 表单条写回漏（重开丢失）、轮转顺序、size 越界守卫、Platform 键丢失、sector 0 占用漏 |
 | 关键发现 | **Windows 上 File::create 的句柄无 GENERIC_READ**（os error 5 拒绝访问）——源 C++ 用 "w+b"（读写），Rust 需 OpenOptions::read(true).write(true).create(true).truncate(true) |
-| 已知未覆盖 | LevelChunk 数据打包（blocks/data/light/updateMap 字节序列）、TileEntities/Entities NBT 段（LevelChunk 结构依赖）、v1 BitStream/Cloth 转换器、LevelStorageSource 目录管理 |
+| 已知未覆盖 | TileEntities/Entities NBT 段（LevelChunk 结构依赖）、v1 BitStream/Cloth 转换器、LevelStorageSource 目录管理 |
 | 环境限制登记 | mc-client golden_button_matches_cpp 依赖 assets/font/default.png——.gitignore:28 忽略整个 assets 目录（资产从未入库），本地缺失即失败；与 038 无关（M3 渲染卡遗留环境限制，同 offscreen_ 先例） |

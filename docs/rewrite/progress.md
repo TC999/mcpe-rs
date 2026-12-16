@@ -1140,3 +1140,19 @@
 | 实现 | 窗口创建后 `set_cursor_grab(Confined)` + `set_cursor_visible(false)`；视角增量改走 `DeviceEvent::MouseMotion` |
 | 关键发现 | Windows 的 winit 只支持 Confined；CursorMoved 在锁定后会重复给增量，必须停用其视角路径 |
 | 回归 | s1_play 23/23；fmt/clippy 全绿 |
+
+---
+
+## M4 证据（PORT-WORLD-046 · 光照 BFS + ItemEntity 拾取）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | `golden_lighting` **15/15**；`golden_item_entity` **11/11** |
+| 光照 | LightLayer/LightUpdate(expandToContain)/apply_light_update/heightmap/lightGaps/队列上限/merge 全部按源移植 |
+| 关键发现 | LightUpdate 的 (xc,zc) chunk 缓存不可省——缺失时 debug 构建下世界生成会慢到超时 |
+| 关键发现 | 天空光 BFS 依赖 updateLightIfOtherThan 递归入队收敛，不是一次 flood-fill |
+| 掉落物 | ItemEntity 构造/tick/拾取/NBT；破坏方块改为生成掉落物并自动入包（关闭 044 D-5） |
+| 回归 | s1_play 23/23；golden_decorate 8/8；clippy/fmt 全绿 |
+| 性能 | 81 区块生成 + 光照约 1s（release） |
+| 已知未覆盖 | MobSpawner、HUD/GUI 绘制、粒子/音效 |
+| 下一步 | MobSpawner / HUD |

@@ -31,6 +31,33 @@ pub fn generate_chunks(level: &mut Level, seed: i64, radius: i32) {
             decorate(level, seed, cx, cz, &gen, &biome_source);
         }
     }
+
+    // 光照初始化（源 LevelChunk::recalcHeightmap + lightGaps + Level::updateLights）：
+    // 1) 每区块算高度图 + 自上而下填天空光；2) lightGaps 仅排队高度差列的天空光更新；
+    // 3) 有发光方块的区块排队方块光更新；4) 统一 BFS 直到队列空。
+    for cx in -radius..=radius {
+        for cz in -radius..=radius {
+            level.recalc_heightmap_chunk(cx, cz);
+        }
+    }
+    for cx in -radius..=radius {
+        for cz in -radius..=radius {
+            level.queue_light_gaps(cx, cz);
+            if level.chunk_has_light_source(cx, cz) {
+                level.update_light(
+                    mc_world::lighting::LightLayer::Block,
+                    cx * 16,
+                    0,
+                    cz * 16,
+                    cx * 16 + 15,
+                    127,
+                    cz * 16 + 15,
+                    false,
+                );
+            }
+        }
+    }
+    while level.update_lights() {}
 }
 
 /// 源 RandomLevelSource::postProcess 的装饰阶段。

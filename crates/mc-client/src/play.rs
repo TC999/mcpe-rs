@@ -99,13 +99,12 @@ impl Camera {
 /// 世界渲染适配（ChunkLevel + RenderLevel）。
 pub struct WorldRender<'a> {
     pub level: &'a Level,
-    /// 方块亮度（源 Tile::getBrightness；headless 版按天光近似）。
-    pub brightness: f32,
 }
 
 impl RenderLevel for WorldRender<'_> {
-    fn get_brightness(&self, _x: i32, _y: i32, _z: i32) -> f32 {
-        self.brightness
+    fn get_brightness(&self, x: i32, y: i32, z: i32) -> f32 {
+        // 源 Tile::getBrightness → level->getBrightness（亮度斜坡 × 原始亮度）
+        self.level.get_brightness(x, y, z)
     }
 
     fn should_render_face(&self, x: i32, y: i32, z: i32, _face: BlockFace) -> bool {
@@ -502,11 +501,7 @@ impl Game {
     /// 构建视距内所有区块网格（源 LevelRenderer 的脏区块重建）。
     pub fn build_chunk_meshes(&self, pcx: i32, pcz: i32) -> Vec<ChunkMeshEntry> {
         let mut out = Vec::new();
-        let brightness = if self.level.is_day() { 1.0 } else { 0.35 };
-        let render = WorldRender {
-            level: &self.level,
-            brightness,
-        };
+        let render = WorldRender { level: &self.level };
         for cx in (pcx - VIEW_CHUNKS)..=(pcx + VIEW_CHUNKS) {
             for cz in (pcz - VIEW_CHUNKS)..=(pcz + VIEW_CHUNKS) {
                 if !self.level.has_chunk(cx, cz) {

@@ -24,6 +24,8 @@ fn flat_level() -> Level {
             chunk.data.blocks[((x << 11) | (z << 7) | 63) as usize] = 2; // grass
         }
     }
+    // 源 getChunk 在 buildSurfaces 后调用 recalcHeightmap（LevelChunk.cpp:171）
+    level.recalc_heightmap_chunk(0, 0);
     level
 }
 

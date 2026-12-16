@@ -37,6 +37,8 @@ pub struct LoadedChunk {
     pub data: ChunkData,
     pub entities: ChunkEntities,
     pub unsaved: bool,
+    /// 源 LevelChunk::heightmap（列最高遮挡光方块 + 1 语义，见 recalc_heightmap）。
+    pub heightmap: [u8; 256],
 }
 
 impl LoadedChunk {
@@ -45,6 +47,7 @@ impl LoadedChunk {
             data: ChunkData::new(),
             entities: ChunkEntities::new(cx, cz),
             unsaved: false,
+            heightmap: [0u8; 256],
         }
     }
 }
@@ -53,6 +56,8 @@ impl LoadedChunk {
 pub struct Level {
     pub chunks: BTreeMap<(i32, i32), LoadedChunk>,
     pub entities: Vec<Player>,
+    /// 掉落物实体（源 Level::entities 中的 ItemEntity）。
+    pub item_entities: Vec<crate::entity::item::ItemEntity>,
     /// 源 levelData.getTime()。
     pub time: i64,
     /// 源 skyDarken（0..11）。
@@ -61,6 +66,14 @@ pub struct Level {
     pub counter: EntityIdCounter,
     pub difficulty_peaceful: bool,
     pub spawn_mobs: bool,
+    /// 源 Level 的光照更新队列（Level.h:330 _lightUpdates）。
+    pub light_updates: Vec<crate::lighting::LightUpdate>,
+    /// 源 _maxRecurse（Level.cpp:1790）。
+    pub max_recurse: i32,
+    /// 源 _updateLights（Level.cpp:1830，客户端生成期关闭）。
+    pub lights_enabled: bool,
+    /// 源 static maxLoop（Level.cpp:1827）。
+    pub max_loop: i32,
     /// 破坏进度（源 GameMode::destroyProgress，SurvivalMode 累积）。
     pub destroy_progress: f32,
     pub destroy_ticks: i32,
@@ -79,12 +92,17 @@ impl Level {
         Level {
             chunks: BTreeMap::new(),
             entities: Vec::new(),
+            item_entities: Vec::new(),
             time: 0,
             sky_darken: 0,
             is_client_side: false,
             counter: EntityIdCounter::new(),
             difficulty_peaceful: false,
             spawn_mobs: true,
+            light_updates: Vec::new(),
+            max_recurse: 0,
+            lights_enabled: true,
+            max_loop: 0,
             destroy_progress: 0.0,
             destroy_ticks: 0,
             destroy_delay: 0,
@@ -163,8 +181,84 @@ impl Level {
     }
 
     /// 源 Level::setTile（:643-650）：setTileNoUpdate + tileUpdated。
+    /// 源 LevelChunk::setTile 会重算高度列并排队光照更新（LevelChunk.cpp:106-140）。
     pub fn set_tile(&mut self, x: i32, y: i32, z: i32, tile: i32) -> bool {
-        self.set_tile_no_update(x, y, z, tile)
+        if self.set_tile_no_update(x, y, z, tile) {
+            self.on_block_changed(x, y, z);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 方块变化后的光照副作用（源 LevelChunk::setTile + lightGaps 的简化等价）。
+    pub fn on_block_changed(&mut self, x: i32, y: i32, z: i32) {
+        let cx = x >> 4;
+        let cz = z >> 4;
+        if !self.has_chunk(cx, cz) {
+            return;
+        }
+        self.recalc_height_column(x, z);
+        // 源 lightGap：与四邻列比较高度差并入队天空光更新
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let nx = x + dx;
+            let nz = z + dz;
+            if !self.has_chunk(nx >> 4, nz >> 4) {
+                continue;
+            }
+            let h = self.column_height(x, z);
+            let nh = self.column_height(nx, nz);
+            let (lo, hi) = if h < nh { (h, nh) } else { (nh, h) };
+            if lo != hi {
+                self.update_light(
+                    crate::lighting::LightLayer::Sky,
+                    nx,
+                    lo,
+                    nz,
+                    nx,
+                    hi,
+                    nz,
+                    true,
+                );
+            }
+        }
+        self.update_light(crate::lighting::LightLayer::Sky, x, y, z, x, y, z, true);
+        self.update_light(crate::lighting::LightLayer::Block, x, y, z, x, y, z, true);
+    }
+
+    /// 源 Level::getHeightmap(x, z)（Level.cpp:778-786）。
+    pub fn column_height(&self, x: i32, z: i32) -> i32 {
+        match self.chunks.get(&(x >> 4, z >> 4)) {
+            Some(c) => c.heightmap[((z & 15) as usize) + ((x & 15) as usize) * 16] as i32,
+            None => 0,
+        }
+    }
+
+    /// 源 LevelChunk::recalcHeight 的单列等价（LevelChunk.cpp:207-243）。
+    pub fn recalc_height_column(&mut self, x: i32, z: i32) {
+        use crate::lighting::tile_light_block;
+        let (cx, cz) = (x >> 4, z >> 4);
+        let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else {
+            return;
+        };
+        let lx = x & 15;
+        let lz = z & 15;
+        let p = (lx << 11) | (lz << 7);
+        let mut y = LEVEL_HEIGHT - 1;
+        while y > 0 && tile_light_block(chunk.data.blocks[(p + y - 1) as usize]) == 0 {
+            y -= 1;
+        }
+        let y_old = chunk.heightmap[(lz << 4 | lx) as usize] as i32;
+        chunk.heightmap[(lz << 4 | lx) as usize] = y as u8;
+        if y < y_old {
+            for yy in y..y_old {
+                chunk.data.sky_light.set_at(lx, yy, lz, 15);
+            }
+        } else if y > y_old {
+            for yy in y_old..y {
+                chunk.data.sky_light.set_at(lx, yy, lz, 0);
+            }
+        }
     }
 
     /// 源 Level::setTileAndData。
@@ -186,6 +280,7 @@ impl Level {
         c.data.blocks[slot] = new;
         c.data.data.set_at(lx, y, lz, data);
         c.unsaved = true;
+        self.on_block_changed(x, y, z);
         true
     }
 
@@ -223,10 +318,12 @@ impl Level {
         self.sky_darken = self.get_sky_darken(1.0);
     }
 
-    /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken。
+    /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken + 光照队列。
     pub fn tick(&mut self) {
         self.time += TIME_STEP;
         self.update_sky_darken();
+        // 源 Minecraft.cpp:470 每 tick 调 level->updateLights()（最多 500 条/次）
+        while self.update_lights() {}
     }
 
     /// 源 Level::addEntity（玩家入列 + 区块实体段登记）。
@@ -256,8 +353,61 @@ impl Level {
                 .mob
                 .entity
                 .base_tick(&mut WorldEntityLevel::default());
-            let _ = random;
         }
+        self.tick_item_entities(random);
+    }
+
+    /// 掉落物 tick 与玩家拾取（源 Level::tickEntities + Player::tick 的 touch）。
+    pub fn tick_item_entities(&mut self, random: &mut Random) {
+        let mut items = std::mem::take(&mut self.item_entities);
+        for it in items.iter_mut() {
+            if it.entity.removed {
+                continue;
+            }
+            it.tick(self, random);
+        }
+        // 源 Player::tick（Player.cpp:441-449）：getEntities(this, bb.grow(1,0,1)) 逐个 touch
+        for player in self.entities.iter_mut() {
+            if !player.mob.is_alive() {
+                continue;
+            }
+            for it in items.iter_mut() {
+                if it.entity.removed {
+                    continue;
+                }
+                if crate::entity::item::can_pickup(&player.mob.entity.bb, &it.entity.bb)
+                    && it.throw_time == 0
+                    && !self.is_client_side
+                {
+                    let alive = player.mob.is_alive();
+                    let inventory = &mut player.inventory;
+                    it.player_touch(self.is_client_side, alive, |item| inventory.add(item));
+                }
+            }
+        }
+        items.retain(|it| !it.entity.removed);
+        self.item_entities = items;
+    }
+
+    /// 源 Tile::spawnResource / playerDestroy 的掉落物生成（Block drop）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_item(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        item_id: i32,
+        count: i32,
+        aux: i32,
+        random: &mut Random,
+    ) -> usize {
+        let entity = crate::entity::Entity::new(&self.counter);
+        let item = crate::item_instance::ItemInstance::new(item_id, count, aux);
+        self.item_entities
+            .push(crate::entity::item::ItemEntity::new_at(
+                entity, x, y, z, item, random,
+            ));
+        self.item_entities.len() - 1
     }
 
     /// 源 Level::getNearestPlayer(x, y, z, maxDist)（:167-181）。
@@ -461,20 +611,351 @@ pub fn world_chunk_count() -> usize {
     ((LEVEL_WIDTH / CHUNK_WIDTH) * (LEVEL_DEPTH / CHUNK_WIDTH)) as usize
 }
 
-/// 源 `Level::getHeightmap`（LevelChunk 的高度图：最高遮挡光方块）。
-pub fn heightmap(level: &Level, x: i32, z: i32) -> i32 {
-    for y in (0..LEVEL_HEIGHT).rev() {
-        let id = level.get_tile(x, y, z);
-        if id != 0 {
-            let blocks = tile_table::tile(id as u8)
-                .map(|t| t.light_block != 0 || t.light_block == -1)
-                .unwrap_or(false);
-            if blocks {
-                return y + 1;
+impl Level {
+    /// 源 LevelChunk::recalcHeightmap（LevelChunk.cpp:171-204）：高度图 + 自顶向下填天空光。
+    pub fn recalc_heightmap_chunk(&mut self, cx: i32, cz: i32) {
+        use crate::lighting::tile_light_block;
+        let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else {
+            return;
+        };
+        let mut min = LEVEL_HEIGHT - 1;
+        for x in 0..crate::data_layer::CHUNK_WIDTH {
+            for z in 0..crate::data_layer::CHUNK_WIDTH {
+                let p = (x << 11) | (z << 7);
+                let mut y = LEVEL_HEIGHT - 1;
+                while y > 0 && tile_light_block(chunk.data.blocks[(p + y - 1) as usize]) == 0 {
+                    y -= 1;
+                }
+                chunk.heightmap[(z << 4 | x) as usize] = y as u8;
+                if y < min {
+                    min = y;
+                }
+                // 源 :182-193：从顶向下按 lightBlock 衰减填 skyLight
+                let mut br = 15;
+                let mut yy = LEVEL_HEIGHT - 1;
+                loop {
+                    br -= tile_light_block(chunk.data.blocks[(p + yy) as usize]);
+                    if br > 0 {
+                        chunk.data.sky_light.set_at(x, yy, z, br);
+                    }
+                    yy -= 1;
+                    if yy <= 0 || br <= 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = min;
+    }
+
+    /// 生成/修改区块后重建该区块的光照（heightmap + 天空光/方块光 BFS）。
+    pub fn rebuild_chunk_light(&mut self, cx: i32, cz: i32) {
+        self.recalc_heightmap_chunk(cx, cz);
+        self.update_light(
+            crate::lighting::LightLayer::Sky,
+            cx * 16,
+            0,
+            cz * 16,
+            cx * 16 + 15,
+            LEVEL_HEIGHT - 1,
+            cz * 16 + 15,
+            false,
+        );
+        self.update_light(
+            crate::lighting::LightLayer::Block,
+            cx * 16,
+            0,
+            cz * 16,
+            cx * 16 + 15,
+            LEVEL_HEIGHT - 1,
+            cz * 16 + 15,
+            false,
+        );
+        while self.update_lights() {}
+    }
+
+    /// 源 Level::getBrightness(layer, x, y, z)（Level.cpp:812-821）。
+    pub fn get_light_brightness(
+        &self,
+        layer: crate::lighting::LightLayer,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> i32 {
+        use crate::lighting::LightLayer;
+        if !(0..LEVEL_HEIGHT).contains(&y) {
+            return match layer {
+                LightLayer::Sky => 15,
+                LightLayer::Block => 0,
+            };
+        }
+        let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) else {
+            return 0;
+        };
+        let lx = x & 15;
+        let lz = z & 15;
+        match layer {
+            LightLayer::Sky => c.data.sky_light.get_at(lx, y, lz) as i32,
+            LightLayer::Block => c.data.block_light.get_at(lx, y, lz) as i32,
+        }
+    }
+
+    /// 源 Level::setBrightness（Level.cpp:823-835）。
+    pub fn set_light_brightness(
+        &mut self,
+        layer: crate::lighting::LightLayer,
+        x: i32,
+        y: i32,
+        z: i32,
+        v: i32,
+    ) {
+        use crate::lighting::LightLayer;
+        if !(0..LEVEL_HEIGHT).contains(&y) {
+            return;
+        }
+        let Some(c) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
+            return;
+        };
+        let lx = x & 15;
+        let lz = z & 15;
+        match layer {
+            LightLayer::Sky => c.data.sky_light.set_at(lx, y, lz, v),
+            LightLayer::Block => c.data.block_light.set_at(lx, y, lz, v),
+        }
+    }
+
+    /// 源 Level::isSkyLit（Level.cpp:763-776）。
+    pub fn is_sky_lit_at(&self, x: i32, y: i32, z: i32) -> bool {
+        if y < 0 {
+            return false;
+        }
+        if y >= LEVEL_HEIGHT {
+            return true;
+        }
+        let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) else {
+            return false;
+        };
+        y >= c.heightmap[(z & 15) as usize + ((x & 15) as usize) * 16] as i32
+    }
+
+    /// 源 Level::hasChunksAt(x, y, z, r)（Level.cpp:538-541）。
+    pub fn has_chunks_at(&self, x: i32, y: i32, z: i32, r: i32) -> bool {
+        self.has_chunks_at_box(x - r, y - r, z - r, x + r, y + r, z + r)
+    }
+
+    /// 源 Level::hasChunksAt(x0..z1)（Level.cpp:542-555）。
+    pub fn has_chunks_at_box(&self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) -> bool {
+        if y1 < 0 || y0 >= LEVEL_HEIGHT {
+            return false;
+        }
+        let (x0, z0, x1, z1) = (x0 >> 4, z0 >> 4, x1 >> 4, z1 >> 4);
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if !self.has_chunk(x, z) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// 源 Level::getRawBrightness(x, y, z, propagate)（Level.cpp:729-761）。
+    pub fn get_raw_brightness(&self, x: i32, y: i32, z: i32, propagate: bool) -> i32 {
+        if propagate {
+            let id = self.get_tile(x, y, z);
+            if id == 44 || id == 60 {
+                let br = self.get_raw_brightness(x, y + 1, z, false);
+                let br1 = self.get_raw_brightness(x + 1, y, z, false);
+                let br2 = self.get_raw_brightness(x - 1, y, z, false);
+                let br3 = self.get_raw_brightness(x, y, z + 1, false);
+                let br4 = self.get_raw_brightness(x, y, z - 1, false);
+                return br.max(br1).max(br2).max(br3).max(br4);
+            }
+        }
+        if y < 0 {
+            return 0;
+        }
+        if y >= LEVEL_HEIGHT {
+            return (15 - self.sky_darken).max(0);
+        }
+        let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) else {
+            return 0;
+        };
+        let lx = x & 15;
+        let lz = z & 15;
+        let mut light = c.data.sky_light.get_at(lx, y, lz) as i32;
+        light -= self.sky_darken;
+        let block = c.data.block_light.get_at(lx, y, lz) as i32;
+        if block > light {
+            light = block;
+        }
+        light
+    }
+
+    /// 源 Level::getBrightness(x, y, z)（Level.cpp:837-839）：亮度斜坡。
+    pub fn get_brightness(&self, x: i32, y: i32, z: i32) -> f32 {
+        let raw = self.get_raw_brightness(x, y, z, true).clamp(0, 15) as usize;
+        crate::lighting::brightness_ramp(raw)
+    }
+
+    /// 源 Level::updateLightIfOtherThan（Level.cpp:795-810）。
+    pub fn update_light_if_other_than(
+        &mut self,
+        layer: crate::lighting::LightLayer,
+        x: i32,
+        y: i32,
+        z: i32,
+        expected: i32,
+    ) {
+        if !self.has_chunk_at(x, y, z) {
+            return;
+        }
+        let mut expected = expected;
+        match layer {
+            crate::lighting::LightLayer::Sky => {
+                if self.is_sky_lit_at(x, y, z) {
+                    expected = 15;
+                }
+            }
+            crate::lighting::LightLayer::Block => {
+                let emit = crate::lighting::tile_light_emission(self.get_tile(x, y, z) as u8);
+                if emit > expected {
+                    expected = emit;
+                }
+            }
+        }
+        if self.get_light_brightness(layer, x, y, z) != expected {
+            self.update_light(layer, x, y, z, x, y, z, true);
+        }
+    }
+
+    /// 源 Level::updateLight(layer, x0..z1, join)（Level.cpp:1829-1868）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_light(
+        &mut self,
+        layer: crate::lighting::LightLayer,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        join: bool,
+    ) {
+        if !self.lights_enabled {
+            return;
+        }
+        self.max_loop += 1;
+        if self.max_loop == 50 {
+            self.max_loop -= 1;
+            return;
+        }
+        let xm = (x1 + x0) / 2;
+        let zm = (z1 + z0) / 2;
+        if !self.has_chunk_at(xm, LEVEL_HEIGHT / 2, zm) {
+            self.max_loop -= 1;
+            return;
+        }
+        if self
+            .chunks
+            .get(&(xm >> 4, zm >> 4))
+            .map(|c| c.data.blocks.iter().all(|&b| b == 0))
+            .unwrap_or(true)
+        {
+            self.max_loop -= 1;
+            return;
+        }
+        let count = self.light_updates.len();
+        if join {
+            let mut to_check = 5;
+            if to_check > count {
+                to_check = count;
+            }
+            for i in 0..to_check {
+                let idx = count - i - 1;
+                if self.light_updates[idx].layer == layer
+                    && self.light_updates[idx].expand_to_contain(x0, y0, z0, x1, y1, z1)
+                {
+                    self.max_loop -= 1;
+                    return;
+                }
+            }
+        }
+        self.light_updates.push(crate::lighting::LightUpdate::new(
+            layer, x0, y0, z0, x1, y1, z1,
+        ));
+        let max = 1_000_000;
+        if self.light_updates.len() > max {
+            self.light_updates.clear();
+        }
+        self.max_loop -= 1;
+    }
+
+    /// 源 Level::updateLights（Level.cpp:1789-1817）：每次最多处理 500 个。
+    pub fn update_lights(&mut self) -> bool {
+        if self.max_recurse >= 50 {
+            return false;
+        }
+        self.max_recurse += 1;
+        let mut max = 500;
+        while let Some(l) = self.light_updates.pop() {
+            max -= 1;
+            if max <= 0 {
+                self.max_recurse -= 1;
+                return true;
+            }
+            crate::lighting::apply_light_update(self, &l);
+        }
+        self.max_recurse -= 1;
+        false
+    }
+}
+
+impl Level {
+    /// 源 LevelChunk::lightGaps / lightGap（LevelChunk.cpp:319-327, 356-366）：
+    /// 比较本列与四邻列高度，排队高度差区间的天空光更新。
+    pub fn queue_light_gaps(&mut self, cx: i32, cz: i32) {
+        use crate::lighting::LightLayer;
+        let xo = cx * 16;
+        let zo = cz * 16;
+        for x in 0..16 {
+            for z in 0..16 {
+                let wx = xo + x;
+                let wz = zo + z;
+                let height = self.column_height(wx, wz);
+                for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = wx + dx;
+                    let nz = wz + dz;
+                    let nh = self.column_height(nx, nz);
+                    if nh > height {
+                        self.update_light(LightLayer::Sky, nx, height, nz, nx, nh, nz, true);
+                    } else if nh < height {
+                        self.update_light(LightLayer::Sky, nx, nh, nz, nx, height, nz, true);
+                    }
+                }
             }
         }
     }
-    0
+
+    /// 区块是否含发光方块（决定是否需要方块光 BFS 种子）。
+    pub fn chunk_has_light_source(&self, cx: i32, cz: i32) -> bool {
+        match self.chunks.get(&(cx, cz)) {
+            Some(c) => c
+                .data
+                .blocks
+                .iter()
+                .any(|&b| crate::lighting::tile_light_emission(b) > 0),
+            None => false,
+        }
+    }
+}
+
+/// 源 `Level::getHeightmap`（LevelChunk 的高度图：最高遮挡光方块）。
+pub fn heightmap(level: &Level, x: i32, z: i32) -> i32 {
+    match level.chunks.get(&(x >> 4, z >> 4)) {
+        Some(c) => c.heightmap[((z & 15) as usize) + ((x & 15) as usize) * 16] as i32,
+        None => 0,
+    }
 }
 
 /// 源 `Level::canSeeSky`：y >= 高度图。
@@ -491,17 +972,7 @@ pub fn can_see_sky(level: &Level, x: i32, y: i32, z: i32) -> bool {
 /// 源 `Level::getRawBrightness` 的 headless 近似：天空光按高度图、无方块光传播
 /// （光照 BFS 属后续卡，差异登记 D-8）。
 pub fn raw_brightness(level: &Level, x: i32, y: i32, z: i32) -> i32 {
-    if y < 0 {
-        return 0;
-    }
-    if y >= LEVEL_HEIGHT {
-        return (15 - level.sky_darken).max(0);
-    }
-    if can_see_sky(level, x, y, z) {
-        (15 - level.sky_darken).max(0)
-    } else {
-        0
-    }
+    level.get_raw_brightness(x, y, z, true)
 }
 
 /// 源 `Level::isGeneratingTerrain`（装饰阶段使用；Feature 的 HeavyTile::instaFall 未移植）。

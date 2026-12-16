@@ -19,6 +19,7 @@ pub mod level;
 pub mod level_data;
 pub mod level_source;
 pub mod levelgen;
+pub mod lighting;
 pub mod material;
 pub mod pathfinder;
 pub mod phys;

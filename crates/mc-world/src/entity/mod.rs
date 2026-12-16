@@ -7,6 +7,8 @@
 use crate::phys::aabb::AABB;
 use mc_core::mth;
 
+#[path = "item.rs"]
+pub mod item;
 #[path = "mob.rs"]
 pub mod mob;
 use mc_core::nbt::Tag;

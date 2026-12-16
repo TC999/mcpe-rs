@@ -11,6 +11,9 @@ mc-world = { path = "../mc-world" }
 mc-net = { path = "../mc-net" }
 mc-render = { path = "../mc-render" }
 mc-platform = { path = "../mc-platform" }
+winit = "0.30"
+wgpu = "22.1.0"
+pollster = "0.4"
 
 [[bin]]
 name = "mcpe-rs"

@@ -1,0 +1,680 @@
+//! 可玩客户端主循环（PORT-WORLD-044 / 章程 S1 Windows 单人可玩）。
+//!
+//! 源对应：
+//! - client/Minecraft.cpp:508-602（tick 编排：gameMode → input → level.tickEntities → level.tick）
+//! - client/renderer/GameRenderer.cpp:124-222（每帧相机/投影/MVP）
+//! - client/renderer/LevelRenderer.cpp（区块网格重建与三层绘制）
+//!
+//! 本模块把已有模块串成可运行的程序：winit 窗口 + wgpu 交换链 +
+//! Level 主循环 + 玩家移动/破坏/放置 + 区块网格上传。
+
+use crate::tile_texture;
+use mc_core::random::Random;
+use mc_platform::window::InputEvent;
+use mc_render::chunk_mesh::{rebuild_chunk, ChunkLevel, ChunkMesh, MeshLayer};
+use mc_render::gpu::{GpuContext, RenderPipeline};
+use mc_render::tesselator::Tesselator;
+use mc_render::tile_renderer::{tesselate_block_in_world, BlockFace, FaceParams, RenderLevel};
+use mc_render::transform::{identity, mul, rotation, Mat4};
+use mc_world::entity::mob::player::Player;
+use mc_world::entity::EntityIdCounter;
+use mc_world::game_mode::GameMode;
+use mc_world::level::{survival_continue_destroy, survival_stop_destroy, Level};
+use mc_world::travel_support::WorldTravelLevel;
+use std::time::Instant;
+
+/// 源 SharedConstants::TicksPerSecond。
+pub const TICKS_PER_SECOND: f64 = 20.0;
+/// 视距（区块半径）。
+pub const VIEW_CHUNKS: i32 = 4;
+/// 玩家眼高（源 Player::getHeadHeight）。
+pub const EYE_HEIGHT: f32 = 1.62;
+
+/// 源 GameRenderer::getFov 的默认值（options.fov 基准 70）。
+pub const DEFAULT_FOV: f32 = 70.0;
+
+/// 相机（源 GameRenderer 的视图参数）。
+#[derive(Debug, Clone, Copy)]
+pub struct Camera {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub y_rot: f32,
+    pub x_rot: f32,
+    pub fov: f32,
+}
+
+impl Camera {
+    /// 源 `moveCameraToPlayer` 的第一人称分支：eye = pos + heightOffset。
+    pub fn from_player(player: &Player) -> Self {
+        let e = &player.mob.entity;
+        Camera {
+            x: e.x,
+            y: e.y + EYE_HEIGHT,
+            z: e.z,
+            y_rot: e.y_rot,
+            x_rot: e.x_rot,
+            fov: DEFAULT_FOV,
+        }
+    }
+
+    /// 视图矩阵（源 glRotatef(xRot) → glRotatef(yRot) → glTranslatef(-eye)）。
+    pub fn view(&self) -> Mat4 {
+        let rx = rotation(self.x_rot, 1.0, 0.0, 0.0);
+        let ry = rotation(self.y_rot + 180.0, 0.0, 1.0, 0.0);
+        let mut t = identity();
+        t[12] = -self.x;
+        t[13] = -self.y;
+        t[14] = -self.z;
+        mul(&mul(&rx, &ry), &t)
+    }
+
+    /// 透视矩阵（源 gluPerspective(fov, aspect, 0.05, 1000)）。
+    pub fn projection(&self, aspect: f32) -> Mat4 {
+        let fov_y = 1.0 / (self.fov * mc_core::mth::DEGRAD * 0.5).tan();
+        let near = 0.05f32;
+        let far = 1000.0f32;
+        let mut m = [0.0f32; 16];
+        m[0] = fov_y / aspect;
+        m[5] = fov_y;
+        m[10] = (far + near) / (near - far);
+        m[11] = -1.0;
+        m[14] = (2.0 * far * near) / (near - far);
+        m
+    }
+
+    /// 视线方向（源 getViewVector）。
+    pub fn look_dir(&self) -> (f32, f32, f32) {
+        let y = (self.y_rot + 180.0) * mc_core::mth::DEGRAD;
+        let x = self.x_rot * mc_core::mth::DEGRAD;
+        let cx = mc_core::mth::cos(x);
+        (
+            mc_core::mth::sin(y) * cx,
+            -mc_core::mth::sin(x),
+            mc_core::mth::cos(y) * cx,
+        )
+    }
+}
+
+/// 世界渲染适配（ChunkLevel + RenderLevel）。
+pub struct WorldRender<'a> {
+    pub level: &'a Level,
+    /// 方块亮度（源 Tile::getBrightness；headless 版按天光近似）。
+    pub brightness: f32,
+}
+
+impl RenderLevel for WorldRender<'_> {
+    fn get_brightness(&self, _x: i32, _y: i32, _z: i32) -> f32 {
+        self.brightness
+    }
+
+    fn should_render_face(&self, x: i32, y: i32, z: i32, _face: BlockFace) -> bool {
+        // 源 Tile::shouldRenderFace：邻居非实心渲染才画
+        let id = self.level.get_tile(x, y, z) as u8;
+        !tile_texture::is_solid_render(id)
+    }
+
+    fn get_data(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.level.get_data(x, y, z)
+    }
+
+    fn get_tile(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.level.get_tile(x, y, z)
+    }
+}
+
+impl ChunkLevel for WorldRender<'_> {
+    fn get_tile(&self, x: i32, y: i32, z: i32) -> u8 {
+        Level::get_tile(self.level, x, y, z) as u8
+    }
+
+    fn get_render_layer(&self, tile_id: u8) -> MeshLayer {
+        match tile_texture::render_layer(tile_id) {
+            1 => MeshLayer::AlphaTest,
+            2 => MeshLayer::Blend,
+            _ => MeshLayer::Opaque,
+        }
+    }
+
+    fn tesselate(&self, t: &mut Tesselator, tile_id: u8, x: i32, y: i32, z: i32) -> bool {
+        let is_grass = tile_id == 2;
+        let is_liquid = matches!(tile_id, 8..=11);
+        tesselate_block_in_world(
+            t,
+            self,
+            &FaceParams::FULL,
+            x,
+            y,
+            z,
+            1.0,
+            1.0,
+            1.0,
+            is_grass,
+            is_liquid,
+            false,
+            &|face| self.get_texture(tile_id, x, y, z, face),
+            None,
+        )
+    }
+
+    fn get_texture(&self, tile_id: u8, _x: i32, _y: i32, _z: i32, _face: BlockFace) -> i32 {
+        tile_texture::tile_texture(tile_id)
+    }
+}
+
+/// 一个已上传的区块网格。
+pub struct ChunkMeshEntry {
+    pub cx: i32,
+    pub cz: i32,
+    pub mesh: ChunkMesh,
+    pub buffers: Option<mc_render::gpu::MeshBuffers>,
+}
+
+/// 游戏状态（可 headless 测试的部分）。
+pub struct Game {
+    pub level: Level,
+    pub player_index: usize,
+    pub game_mode: GameMode,
+    pub random: Random,
+    /// 源 GameRenderer 的 tick 计数（1/20 秒为单位）。
+    pub tick: u64,
+    /// 每 tick 的鼠标增量累积（源 Mouse.getDX/DY）。
+    pub mouse_dx: f32,
+    pub mouse_dy: f32,
+    /// 已按下的键（源 Keyboard::isPressed）。
+    pub keys_down: Vec<i32>,
+    /// 左键是否按住（破坏）。
+    pub mouse_left: bool,
+    pub mouse_right: bool,
+    /// 当前瞄准的方块（源 hitResult）。
+    pub hit: Option<(i32, i32, i32, i32)>,
+    /// 选中的快捷栏槽位。
+    pub selected_slot: i32,
+    /// 世界几何是否变化（供渲染层重建区块网格）。
+    pub geometry_dirty: bool,
+}
+
+impl Game {
+    /// 创建世界：生成以 (0,0) 为中心的区块，落地玩家。
+    pub fn new(seed: i64) -> Self {
+        mc_core::mth::init_mth();
+        let mut level = Level::new();
+        let mut random = Random::new(seed);
+        // 生成地形（源 RandomLevelSource 的 prepareHeights + buildSurfaces）
+        crate::worldgen::generate_chunks(&mut level, seed, VIEW_CHUNKS);
+
+        // 出生点：已生成区块（以 0,0 为中心）内的地表；源 spawn 取世界中心 (128,128)，
+        // 但 headless 只生成 VIEW_CHUNKS 半径（差异登记 D-4）。
+        let spawn_x = 8;
+        let spawn_z = 8;
+        let counter = EntityIdCounter::new();
+        let mut player = Player::new(&counter, &mut random, false, (spawn_x, 64, spawn_z));
+        // 源 Entity::setPos：y 是「眼高参考」，bb.y0 = y - heightOffset。
+        // 站立要求 feet = 地表方块顶面 = surface_y + 1，故 y = feet + heightOffset。
+        let feet = crate::worldgen::surface_y(&level, spawn_x, spawn_z) + 1.0;
+        let spawn_y = feet + player.mob.entity.height_offset;
+        player
+            .mob
+            .entity
+            .set_pos(spawn_x as f32 + 0.5, spawn_y, spawn_z as f32 + 0.5);
+        let player_index = level.add_player(player);
+
+        Game {
+            level,
+            player_index,
+            game_mode: GameMode {
+                creative: false,
+                immutable_world: false,
+            },
+            random,
+            tick: 0,
+            mouse_dx: 0.0,
+            mouse_dy: 0.0,
+            keys_down: Vec::new(),
+            mouse_left: false,
+            mouse_right: false,
+            hit: None,
+            selected_slot: 0,
+            geometry_dirty: true,
+        }
+    }
+
+    /// 占位玩家（用于 mem::replace 的借用规避）。
+    fn empty_player(&self) -> Player {
+        Player::new(
+            &EntityIdCounter::new(),
+            &mut Random::new(0),
+            false,
+            (0, 0, 0),
+        )
+    }
+
+    pub fn player(&self) -> &Player {
+        &self.level.entities[self.player_index]
+    }
+
+    pub fn player_mut(&mut self) -> &mut Player {
+        &mut self.level.entities[self.player_index]
+    }
+
+    pub fn camera(&self) -> Camera {
+        Camera::from_player(self.player())
+    }
+
+    /// 源 Minecraft::tick：一个 1/20 秒的 tick。
+    pub fn tick(&mut self) {
+        // 源 tickInput：鼠标转头（sensitivity 0.5 → 曲线同 GameRenderer::render）
+        let ss = 0.5f32 * 0.6 + 0.2;
+        let sens = ss * ss * ss * 8.0;
+        if self.mouse_dx != 0.0 || self.mouse_dy != 0.0 {
+            let (dx, dy) = (self.mouse_dx * sens, self.mouse_dy * sens);
+            self.player_mut().mob.entity.turn(dx, dy);
+            self.mouse_dx = 0.0;
+            self.mouse_dy = 0.0;
+        }
+
+        // 源 LocalPlayer::tick → aiStep：输入 → 移动
+        let (fwd, strafe) = self.wasd_input();
+        {
+            // 源 LocalPlayer::tick：先 moveRelative 再由 aiStep/travel 做碰撞求解。
+            // Level 只读借给 travel，故先把玩家移出 entities（值语义）。
+            let placeholder = self.empty_player();
+            let mut player =
+                std::mem::replace(&mut self.level.entities[self.player_index], placeholder);
+            // 源 LocalPlayer::updateAi（LocalPlayer.cpp:276-277）：xxa = input->xa、yya = input->ya。
+            // KeyboardInput::tick（KeyboardInput.cpp:49-53）：前进 → ya++、左移 → xa++。
+            player.mob.xxa = strafe;
+            player.mob.yya = fwd;
+            player.mob.jumping = self.keys_down.contains(&mc_platform::window::key::SPACE);
+            // aiStep 内部做 moveRelative + travel（源 Mob::aiStep :731-737）
+            let mut travel_level = WorldTravelLevel::new(&self.level);
+            player.mob.ai_step(&mut travel_level);
+            self.level.entities[self.player_index] = player;
+        }
+
+        // 源 gameMode->tick：破坏进度（SurvivalMode::continueDestroyBlock）
+        if self.mouse_left {
+            if let Some((x, y, z, face)) = self.hit {
+                let speed = 1.0 / Self::block_destroy_time(&self.level, x, y, z);
+                let game_mode = GameMode {
+                    creative: self.game_mode.creative,
+                    immutable_world: self.game_mode.immutable_world,
+                };
+                let block_id = self.level.get_tile(x, y, z);
+                let block_data = self.level.get_data(x, y, z);
+                if survival_continue_destroy(&mut self.level, &game_mode, speed, x, y, z, face) {
+                    self.geometry_dirty = true;
+                    // 源：destroy → spawnAtLocation(ItemEntity) → 玩家拾取。
+                    // ItemEntity 与拾取判定属后续卡，此处直接入包（差异登记 D-5）。
+                    if !self.game_mode.creative && block_id > 0 {
+                        let mut item =
+                            mc_world::item_instance::ItemInstance::new(block_id, 1, block_data);
+                        self.player_mut().inventory.add(&mut item);
+                    }
+                }
+            }
+        } else {
+            survival_stop_destroy(&mut self.level);
+        }
+
+        // 源 level->tickEntities + level->tick
+        self.level.tick_entities(&mut self.random);
+        self.level.tick();
+        self.tick += 1;
+
+        // 每 tick 重算瞄准（源 GameRenderer::pick）
+        self.hit = self.pick();
+    }
+
+    /// 源 Inventory::getDestroySpeed 的近似（石头 1.5 → 1/1.5 per tick）。
+    fn block_destroy_time(level: &Level, x: i32, y: i32, z: i32) -> f32 {
+        let id = level.get_tile(x, y, z) as u8;
+        mc_world::tile_table::tile(id)
+            .map(|t| {
+                if t.destroy_speed > 0.0 {
+                    t.destroy_speed
+                } else {
+                    1.0
+                }
+            })
+            .unwrap_or(1.0)
+    }
+
+    /// WASD 输入（源 LocalPlayer::tick 的 xxa/yya 计算）。
+    fn wasd_input(&self) -> (f32, f32) {
+        let mut fwd = 0.0;
+        let mut strafe = 0.0;
+        for k in &self.keys_down {
+            match *k {
+                k if k == b'W' as i32 => fwd += 1.0,
+                k if k == b'S' as i32 => fwd -= 1.0,
+                k if k == b'A' as i32 => strafe += 1.0,
+                k if k == b'D' as i32 => strafe -= 1.0,
+                _ => {}
+            }
+        }
+        (fwd, strafe)
+    }
+
+    /// 源 GameRenderer::pick：视线 5 格内的第一个方块。
+    pub fn pick(&self) -> Option<(i32, i32, i32, i32)> {
+        let cam = self.camera();
+        let (dx, dy, dz) = cam.look_dir();
+        let range = GameMode::pick_range();
+        let steps = (range * 16.0) as i32;
+        let mut last_empty = (0, 0, 0);
+        for i in 0..steps {
+            let t = i as f32 / steps as f32 * range;
+            let x = mc_core::mth::floor(cam.x + dx * t);
+            let y = mc_core::mth::floor(cam.y + dy * t);
+            let z = mc_core::mth::floor(cam.z + dz * t);
+            if self.level.get_tile(x, y, z) != 0 {
+                // 面 = 与上一格相对的方向
+                let face = if x != last_empty.0 {
+                    if x > last_empty.0 {
+                        4
+                    } else {
+                        5
+                    }
+                } else if y != last_empty.1 {
+                    if y > last_empty.1 {
+                        0
+                    } else {
+                        1
+                    }
+                } else if z > last_empty.2 {
+                    2
+                } else {
+                    3
+                };
+                return Some((x, y, z, face));
+            }
+            last_empty = (x, y, z);
+        }
+        None
+    }
+
+    /// 源 GameMode::startDestroyBlock（创造模式一次破坏；生存累积）。
+    pub fn start_destroy(&mut self) {
+        if let Some((x, y, z, face)) = self.hit {
+            if self.game_mode.creative {
+                if self.game_mode.destroy_block(&mut self.level, x, y, z, face) {
+                    self.geometry_dirty = true;
+                }
+            } else {
+                survival_continue_destroy(&mut self.level, &self.game_mode, 0.0, x, y, z, face);
+            }
+        }
+    }
+
+    /// 源 GameMode::useItemOn（右键放置）。
+    pub fn use_item_on(&mut self) {
+        let Some((x, y, z, face)) = self.hit else {
+            return;
+        };
+        let selected = self.player().inventory.get_selected();
+        let Some(item) = selected else {
+            return;
+        };
+        if item.is_null() {
+            return;
+        }
+        let mut item_ref = mc_world::game_mode::ItemRef {
+            id: item.id,
+            aux: item.aux(),
+            count: item.count,
+        };
+        let placed = self.game_mode.use_item_on(
+            &mut self.level,
+            Some(&mut item_ref),
+            x,
+            y,
+            z,
+            face,
+            (x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5),
+        );
+        if placed {
+            self.geometry_dirty = true;
+        }
+        if placed && !self.game_mode.creative {
+            // 消耗（源 :110 SurvivalMode 直接使用 → count--）
+            let selected_slot = self.selected_slot;
+            let linked = self.player().inventory.base.linked_slots[selected_slot as usize];
+            self.player_mut().inventory.base.remove_item(linked, 1);
+        }
+    }
+
+    /// 处理输入事件（返回是否需要重绘网格）。
+    pub fn handle_input(&mut self, event: &InputEvent) -> bool {
+        match event {
+            InputEvent::Key { key, pressed } => {
+                if *pressed {
+                    if !self.keys_down.contains(key) {
+                        self.keys_down.push(*key);
+                    }
+                    if *key == mc_platform::window::key::F {
+                        self.player_mut().abilities.flying = !self.player_mut().abilities.flying;
+                        let flying = self.player().abilities.flying;
+                        self.player_mut().mob.entity.no_physics = flying;
+                    }
+                } else {
+                    self.keys_down.retain(|k| k != key);
+                }
+                true
+            }
+            InputEvent::MouseMotion { dx, dy } => {
+                // 源 Mouse.getDX/DY 的原始增量；灵敏度曲线在 tick() 内统一施加
+                self.mouse_dx += dx;
+                self.mouse_dy += dy;
+                false
+            }
+            InputEvent::MouseButton { button, pressed } => {
+                match *button {
+                    0 => {
+                        self.mouse_left = *pressed;
+                        if *pressed {
+                            self.start_destroy();
+                        } else {
+                            survival_stop_destroy(&mut self.level);
+                        }
+                    }
+                    1 => {
+                        self.mouse_right = *pressed;
+                        if *pressed {
+                            self.use_item_on();
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            }
+            InputEvent::Wheel { delta } => {
+                let n = 9i32;
+                let slot = ((self.selected_slot - *delta as i32) % n + n) % n;
+                self.selected_slot = slot;
+                self.player_mut().inventory.select_slot(slot);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// 构建视距内所有区块网格（源 LevelRenderer 的脏区块重建）。
+    pub fn build_chunk_meshes(&self, pcx: i32, pcz: i32) -> Vec<ChunkMeshEntry> {
+        let mut out = Vec::new();
+        let brightness = if self.level.is_day() { 1.0 } else { 0.35 };
+        let render = WorldRender {
+            level: &self.level,
+            brightness,
+        };
+        for cx in (pcx - VIEW_CHUNKS)..=(pcx + VIEW_CHUNKS) {
+            for cz in (pcz - VIEW_CHUNKS)..=(pcz + VIEW_CHUNKS) {
+                if !self.level.has_chunk(cx, cz) {
+                    continue;
+                }
+                let mesh = rebuild_chunk(&render, (cx * 16, 0, cz * 16), (16, 128, 16));
+                out.push(ChunkMeshEntry {
+                    cx,
+                    cz,
+                    mesh,
+                    buffers: None,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// 帧计时器（源 Minecraft 的 tick 累积）。
+#[derive(Debug)]
+pub struct FrameClock {
+    last: Instant,
+    accum: f64,
+    pub ticks: u64,
+}
+
+impl Default for FrameClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameClock {
+    pub fn new() -> Self {
+        FrameClock {
+            last: Instant::now(),
+            accum: 0.0,
+            ticks: 0,
+        }
+    }
+
+    /// 返回本帧应执行的 tick 数（源 while (tickCount < elapsed * 20)）。
+    pub fn poll_ticks(&mut self) -> u32 {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.accum += dt;
+        let step = 1.0 / TICKS_PER_SECOND;
+        let mut n = 0;
+        while self.accum >= step && n < 10 {
+            self.accum -= step;
+            self.ticks += 1;
+            n += 1;
+        }
+        n
+    }
+
+    /// 帧内插值系数 a（源 `a = tickCount / 20 - floor(...)`）。
+    pub fn alpha(&self) -> f32 {
+        (self.accum * TICKS_PER_SECOND) as f32
+    }
+}
+
+/// 可玩应用：把 Game 与窗口/GPU 绑定。
+pub struct PlayApp {
+    pub game: Game,
+    pub clock: FrameClock,
+    pub meshes: Vec<ChunkMeshEntry>,
+    pub dirty: bool,
+    /// 本帧是否重建了区块网格（渲染层据此决定是否重传 GPU 缓冲）。
+    pub rebuilt: bool,
+    /// 上次构建网格时玩家所在区块（源 LevelRenderer 的视距变化判定）。
+    last_chunk: Option<(i32, i32)>,
+}
+
+impl PlayApp {
+    pub fn new(seed: i64) -> Self {
+        PlayApp {
+            game: Game::new(seed),
+            clock: FrameClock::new(),
+            meshes: Vec::new(),
+            dirty: true,
+            rebuilt: false,
+            last_chunk: None,
+        }
+    }
+
+    /// 每帧推进：tick + 按需重建网格。
+    ///
+    /// 源 LevelRenderer 只在区块脏（方块变化）或玩家跨区块时才重建网格；
+    /// 每帧无条件重建会产生 O(视距²) 的顶点分配（81 区块 × 1.5M 顶点），
+    /// release 高帧率下几秒即耗尽显存（S1 实机验收发现，差异登记 D-6）。
+    pub fn update(&mut self) {
+        let ticks = self.clock.poll_ticks();
+        for _ in 0..ticks {
+            self.game.tick();
+        }
+        let p = self.game.player();
+        let pcx = mc_core::mth::floor(p.mob.entity.x) >> 4;
+        let pcz = mc_core::mth::floor(p.mob.entity.z) >> 4;
+        let moved_chunk = self.last_chunk != Some((pcx, pcz));
+        if self.dirty || self.game.geometry_dirty || moved_chunk {
+            self.game.geometry_dirty = false;
+            self.dirty = false;
+            self.last_chunk = Some((pcx, pcz));
+            self.meshes = self.game.build_chunk_meshes(pcx, pcz);
+            self.rebuilt = true;
+        }
+    }
+}
+
+/// 渲染器（持有 GPU 资源）。
+pub struct Renderer {
+    pub pipeline: RenderPipeline,
+    pub depth: wgpu::TextureView,
+    pub bind_group: wgpu::BindGroup,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Renderer {
+    pub fn new(
+        ctx: &GpuContext,
+        width: u32,
+        height: u32,
+        color_format: wgpu::TextureFormat,
+    ) -> Self {
+        // 程序化生成 256x256 图集（源 terrain.png 缺失时的占位；差异登记 D-3）
+        let pipeline = ctx.create_pipeline_for(
+            &crate::atlas::procedural_atlas(),
+            256,
+            256,
+            color_format,
+            wgpu::TextureFormat::Depth32Float,
+        );
+        let depth = create_depth(ctx, width, height);
+        let bind_group =
+            ctx.create_bind_group(&pipeline, &pipeline.texture_view, &pipeline.sampler);
+        Renderer {
+            pipeline,
+            depth,
+            bind_group,
+            width,
+            height,
+        }
+    }
+
+    pub fn resize(&mut self, ctx: &GpuContext, width: u32, height: u32) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+        self.depth = create_depth(ctx, self.width, self.height);
+    }
+}
+
+fn create_depth(ctx: &GpuContext, width: u32, height: u32) -> wgpu::TextureView {
+    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mc-depth"),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}

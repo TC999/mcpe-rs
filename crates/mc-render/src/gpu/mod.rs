@@ -165,12 +165,34 @@ pub struct RenderPipeline {
 }
 
 impl GpuContext {
-    /// 创建渲染管线（含测试图集纹理与 sampler）。sampler 用 NEAREST。
+    /// 创建渲染管线（离屏默认格式：Rgba8Unorm + Depth24Plus）。
+    /// 窗口交换链必须用 [`Self::create_pipeline_for`] 指定实际格式。
     pub fn create_pipeline(
         &self,
         atlas_pixels: &[u8],
         atlas_width: u32,
         atlas_height: u32,
+    ) -> RenderPipeline {
+        self.create_pipeline_for(
+            atlas_pixels,
+            atlas_width,
+            atlas_height,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Depth24Plus,
+        )
+    }
+
+    /// 创建渲染管线（显式指定颜色/深度附件格式）。
+    ///
+    /// 窗口路径必须与 `SurfaceConfiguration.format` 一致，否则 RenderPass 与
+    /// pipeline 的附件格式不兼容（wgpu 校验失败，PORT-WORLD-044 实机验收发现）。
+    pub fn create_pipeline_for(
+        &self,
+        atlas_pixels: &[u8],
+        atlas_width: u32,
+        atlas_height: u32,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
     ) -> RenderPipeline {
         let shader = self
             .device
@@ -300,7 +322,7 @@ impl GpuContext {
                 module: &shader,
                 entry_point: shader_entry,
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format: color_format,
                     blend,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -323,7 +345,7 @@ impl GpuContext {
                         ..Default::default()
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth24Plus,
+                        format: depth_format,
                         depth_write_enabled: blend.is_none(),
                         depth_compare: wgpu::CompareFunction::Less,
                         stencil: Default::default(),

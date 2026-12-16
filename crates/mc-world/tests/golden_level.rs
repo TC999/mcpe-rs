@@ -1,0 +1,294 @@
+//! Level 主循环集成测试（PORT-WORLD-044 / 章程 S1 实机验收）。
+//!
+//! 对拍基准：Level.cpp:184-232/515-559/643-670/1330-1380/167-181、
+//! Minecraft.cpp:508-602（tick 顺序）、SurvivalMode.cpp:19-98（破坏累积）。
+
+use mc_core::random::Random;
+use mc_world::chunk::ChunkData;
+use mc_world::entity::mob::player::Player;
+use mc_world::entity::EntityIdCounter;
+use mc_world::game_mode::GameMode;
+use mc_world::level::{
+    in_world_bounds, local_x, survival_continue_destroy, survival_stop_destroy, Level, LEVEL_DEPTH,
+    LEVEL_WIDTH,
+};
+use mc_world::phys::aabb::AABB;
+use mc_world::travel_support::{check_in_lava_impl, check_in_water_impl};
+
+fn flat_world() -> Level {
+    let mut level = Level::new();
+    for cx in 0..2 {
+        for cz in 0..2 {
+            let chunk = level.ensure_chunk(cx, cz);
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in 0..64 {
+                        let slot = ((x << 11) | (z << 7) | y) as usize;
+                        chunk.data.blocks[slot] = 1; // stone
+                    }
+                }
+            }
+        }
+    }
+    level
+}
+
+fn new_player(level: &mut Level, x: f32, y: f32, z: f32) -> usize {
+    let mut rng = Random::new(7);
+    let counter = EntityIdCounter::new();
+    let mut p = Player::new(&counter, &mut rng, true, (0, 64, 0));
+    p.mob.entity.set_pos(x, y, z);
+    level.add_player(p)
+}
+
+#[test]
+fn level_get_tile_bounds_and_missing_chunk() {
+    let level = flat_world();
+    assert_eq!(level.get_tile(0, 63, 0), 1);
+    assert_eq!(level.get_tile(0, 64, 0), 0, "地面以上是空气");
+    assert_eq!(level.get_tile(0, -1, 0), 0, "y<0 → 0");
+    assert_eq!(level.get_tile(0, 128, 0), 0, "y>=128 → 0");
+    assert_eq!(level.get_tile(999, 63, 999), 0, "未加载区块 → 0");
+    assert!(!level.has_chunk_at(0, 128, 0), "越界 hasChunkAt=false");
+    assert!(level.has_chunk_at(0, 64, 0));
+}
+
+#[test]
+fn level_set_tile_marks_unsaved_and_clears_data() {
+    let mut level = flat_world();
+    assert!(level.set_tile_and_data(3, 64, 3, 4, 7));
+    assert_eq!(level.get_tile(3, 64, 3), 4);
+    assert_eq!(level.get_data(3, 64, 3), 7);
+    // setTile 清元数据（源 LevelChunk::setTile :119 data.set(...,0)）
+    assert!(level.set_tile(3, 64, 3, 5));
+    assert_eq!(level.get_tile(3, 64, 3), 5);
+    assert_eq!(level.get_data(3, 64, 3), 0, "setTile 清空 data");
+    // 同值 → false（源 :66-68 短路）
+    assert!(!level.set_tile(3, 64, 3, 5));
+    assert!(level.chunks.get(&(0, 0)).unwrap().unsaved);
+}
+
+#[test]
+fn level_tick_advances_time_and_day_night() {
+    // Mth sin/cos 是查表（PORT-CORE-002），必须先初始化
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    assert!(level.is_day());
+    level.tick();
+    assert_eq!(level.time, 1);
+    // 源 getSkyDarken（Level.cpp:1163-1170）：td=(t+1)/19200-0.25 经 day-cycle 曲线，
+    // br=1-(cos(td*2PI)*2+0.5) 钳 [0,0.8]，再 *11 取整。
+    level.time = 4800; // 白天中心
+    level.update_sky_darken();
+    assert_eq!(level.sky_darken, 0, "白天暗化度 0");
+    assert!(level.is_day());
+    level.time = 12000; // 源 MIDDLE_OF_NIGHT_TIME
+    level.update_sky_darken();
+    assert_eq!(level.sky_darken, 8, "午夜暗化度 8（br 钳 0.8 → 8）");
+    assert!(!level.is_day(), "午夜 isDay=false");
+}
+
+#[test]
+fn level_add_player_registers_entity_in_chunk() {
+    let mut level = flat_world();
+    let idx = new_player(&mut level, 5.5, 65.0, 5.5);
+    assert_eq!(idx, 0);
+    let chunk = level.chunks.get(&(0, 0)).unwrap();
+    assert_eq!(chunk.entities.count_entities(), 1, "玩家进区块实体段");
+    assert_eq!(chunk.entities.entity_blocks[4].len(), 1, "y=65 → block 4");
+}
+
+#[test]
+fn level_tick_entities_skips_removed() {
+    let mut level = flat_world();
+    new_player(&mut level, 5.5, 65.0, 5.5);
+    let mut rng = Random::new(1);
+    let before = level.entities[0].mob.entity.tick_count;
+    level.tick_entities(&mut rng);
+    assert_eq!(level.entities[0].mob.entity.tick_count, before + 1);
+    level.entities[0].mob.entity.remove();
+    let after = level.entities[0].mob.entity.tick_count;
+    level.tick_entities(&mut rng);
+    assert_eq!(
+        level.entities[0].mob.entity.tick_count, after,
+        "removed 实体不再 tick（源 :1358）"
+    );
+}
+
+#[test]
+fn level_nearest_player_respects_max_dist() {
+    let mut level = flat_world();
+    new_player(&mut level, 2.5, 65.0, 2.5);
+    new_player(&mut level, 9.5, 65.0, 9.5);
+    assert_eq!(level.get_nearest_player(2.0, 65.0, 2.0, 16.0), Some(0));
+    assert_eq!(level.get_nearest_player(9.0, 65.0, 9.0, 16.0), Some(1));
+    assert_eq!(
+        level.get_nearest_player(100.0, 65.0, 100.0, 4.0),
+        None,
+        "超出半径 → None"
+    );
+    assert_eq!(
+        level.get_nearest_player(100.0, 65.0, 100.0, -1.0),
+        Some(1),
+        "maxDist<0 表示不限（源 :175）"
+    );
+}
+
+#[test]
+fn survival_destroy_accumulates_then_breaks() {
+    let mut level = flat_world();
+    let gm = GameMode {
+        creative: false,
+        immutable_world: false,
+    };
+    // 石头 destroySpeed=1.5，空手速度 1/1.5 ≈ 0.667/tick → 2 tick 破坏
+    let speed = 1.0 / 1.5;
+    // 源 :47-54：首 tick 只记录目标，不累积（else 分支）
+    assert!(!survival_continue_destroy(
+        &mut level, &gm, speed, 0, 63, 0, 1
+    ));
+    assert_eq!(level.destroy_progress, 0.0, "首 tick 只设目标");
+    assert_eq!(level.destroy_pos, Some((0, 63, 0)));
+    assert!(!survival_continue_destroy(
+        &mut level, &gm, speed, 0, 63, 0, 1
+    ));
+    assert!(level.destroy_progress > 0.0, "同目标第 2 tick 起累积");
+    let mut broke = false;
+    for _ in 0..10 {
+        if survival_continue_destroy(&mut level, &gm, speed, 0, 63, 0, 1) {
+            broke = true;
+            break;
+        }
+    }
+    assert!(broke, "累积到 1.0 后破坏");
+    assert_eq!(level.get_tile(0, 63, 0), 0);
+    assert_eq!(level.destroy_delay, 5, "破坏后 5 tick 冷却（源 :45）");
+    survival_stop_destroy(&mut level);
+    assert_eq!(level.destroy_progress, 0.0);
+    assert_eq!(level.destroy_delay, 0);
+}
+
+#[test]
+fn survival_destroy_switch_target_resets_progress() {
+    let mut level = flat_world();
+    let gm = GameMode {
+        creative: false,
+        immutable_world: false,
+    };
+    survival_continue_destroy(&mut level, &gm, 0.5, 0, 63, 0, 1);
+    survival_continue_destroy(&mut level, &gm, 0.5, 0, 63, 0, 1);
+    let p = level.destroy_progress;
+    assert!(p > 0.0);
+    // 换目标 → 进度清零（源 :47-54）
+    survival_continue_destroy(&mut level, &gm, 0.5, 1, 63, 0, 1);
+    assert_eq!(level.destroy_progress, 0.0);
+    assert_eq!(level.destroy_pos, Some((1, 63, 0)));
+}
+
+#[test]
+fn creative_destroy_is_instant() {
+    let mut level = flat_world();
+    let gm = GameMode {
+        creative: true,
+        immutable_world: false,
+    };
+    assert!(gm.destroy_block(&mut level, 0, 63, 0, 1));
+    assert_eq!(level.get_tile(0, 63, 0), 0);
+}
+
+#[test]
+fn water_and_lava_detection_matches_grow_rules() {
+    let mut level = flat_world();
+    level.set_tile(4, 64, 4, 8); // water
+                                 // bb 覆盖 (4,64,4) 的水
+    let bb = AABB::new(4.0, 63.5, 4.0, 5.0, 65.3, 5.0);
+    assert!(
+        check_in_water_impl(&level, &bb),
+        "grow(0,-0.4,0) 仍覆盖水格"
+    );
+    // 高处 bb 不覆盖
+    let bb_high = AABB::new(4.0, 70.0, 4.0, 5.0, 71.8, 5.0);
+    assert!(!check_in_water_impl(&level, &bb_high));
+    level.set_tile(6, 64, 6, 10); // lava
+    let bb_lava = AABB::new(6.0, 63.5, 6.0, 7.0, 65.3, 7.0);
+    assert!(check_in_lava_impl(&level, &bb_lava));
+    assert!(!check_in_water_impl(&level, &bb_lava), "岩浆不算水");
+}
+
+#[test]
+fn world_bounds_and_helpers() {
+    assert!(in_world_bounds(0.0, 0.0));
+    assert!(in_world_bounds(255.9, 255.9));
+    assert!(!in_world_bounds(256.0, 0.0));
+    assert!(!in_world_bounds(-0.1, 0.0));
+    assert_eq!(LEVEL_WIDTH, 256);
+    assert_eq!(LEVEL_DEPTH, 256);
+    assert_eq!(local_x(-1), 15, "负数掩码");
+    assert_eq!(local_x(17), 1);
+}
+
+// ---------- 变异测试 ----------
+
+#[test]
+fn mutation_tick_entities_advances_tick_count() {
+    // 若 tick_entities 不递增 tickCount，日光灼烧/寿命逻辑全部失效
+    let mut level = flat_world();
+    new_player(&mut level, 5.5, 65.0, 5.5);
+    let mut rng = Random::new(1);
+    let before = level.entities[0].mob.entity.tick_count;
+    level.tick_entities(&mut rng);
+    assert_ne!(level.entities[0].mob.entity.tick_count, before);
+}
+
+#[test]
+fn mutation_destroy_delay_blocks_progress() {
+    // 冷却期间不累积（源 :20-23 直接 return）
+    let mut level = flat_world();
+    let gm = GameMode {
+        creative: false,
+        immutable_world: false,
+    };
+    level.destroy_delay = 3;
+    survival_continue_destroy(&mut level, &gm, 1.0, 0, 63, 0, 1);
+    assert_eq!(level.destroy_progress, 0.0);
+    assert_eq!(level.destroy_delay, 2);
+}
+
+#[test]
+fn mutation_is_day_threshold_is_four() {
+    let mut level = Level::new();
+    level.sky_darken = 3;
+    assert!(level.is_day());
+    level.sky_darken = 4;
+    assert!(!level.is_day(), "skyDarken>=4 不算白天（源 :842）");
+}
+
+#[test]
+fn mutation_set_tile_out_of_range_rejected() {
+    let mut level = flat_world();
+    assert!(!level.set_tile(0, 128, 0, 1), "y>=128 拒绝");
+    assert!(!level.set_tile(0, -1, 0, 1), "y<0 拒绝");
+    assert!(!level.set_tile(999, 64, 999, 1), "未加载区块拒绝");
+}
+
+#[test]
+fn mutation_chunk_entity_block_boundaries() {
+    // y=0 → block 0；y=127 → block 7（源 yc 钳制）
+    let mut level = flat_world();
+    new_player(&mut level, 1.5, 0.0, 1.5);
+    new_player(&mut level, 1.5, 127.0, 1.5);
+    let chunk = level.chunks.get(&(0, 0)).unwrap();
+    assert_eq!(chunk.entities.entity_blocks[0].len(), 1);
+    assert_eq!(chunk.entities.entity_blocks[7].len(), 1);
+}
+
+#[test]
+fn chunk_data_layout_roundtrip_via_level() {
+    // Level 的方块访问与 ChunkData 布局一致（x<<11 | z<<7 | y）
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(15, 127, 15, 42));
+    let c = level.chunks.get(&(0, 0)).unwrap();
+    let expect: ChunkData = c.data.clone();
+    assert_eq!(expect.blocks[((15 << 11) | (15 << 7) | 127) as usize], 42);
+}

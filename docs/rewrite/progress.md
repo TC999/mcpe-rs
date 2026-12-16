@@ -1090,3 +1090,28 @@
 | verify.py | files=168, inputs=1, generator=golden@PORT-WORLD-025 |
 | 已知未覆盖 | LevelStorageSource 目录管理、LevelChunk 打包进 RegionFile 的 updateMap 段、MobFactory 具体构造 |
 | 下一步 | S1 实机验收（Level 主循环 + Windows 单人可玩） |
+
+---
+
+## M4 证据（PORT-WORLD-044 · S1 实机验收）
+
+**验收目标**：章程 S1「Windows 单人可玩（创造+生存核心循环）」
+
+| 项 | 结果 |
+|---|---|
+| Level 主循环 | `crates/mc-world/src/level.rs`：chunks/entities/time/skyDarken + getTile/setTile/hasChunkAt + tickEntities + survival_continue_destroy + clip/canSee |
+| 窗口层 | `crates/mc-platform/src/window.rs`：winit 0.30 事件泵（键码映射 + **鼠标增量**修正 + Resize/Close/Redraw） |
+| 客户端 | `crates/mc-client/src/play.rs` + `play_window.rs`：wgpu 交换链 + 三层绘制 + Game tick 编排 |
+| 辅助模块 | worldgen（TerrainGenerator→区块）、atlas（程序化图集）、tile_texture（图集索引/渲染层/实心） |
+| 测试 | golden_level **17/17** + s1_play **23/23**，变异 10/10 捕获 |
+| 实机证据 | build/s1_printwindow.png（release 版 PrintWindow 截图：草方块/石头/天空/地面透视正确） |
+| headless | `mcpe-rs --headless 1200` → pos=(8.50,71.62,8.50)、day=true、chunks=81、无 panic |
+| 门禁 | fmt / clippy -D warnings / verify.py 全绿 |
+| 关键发现 | **TICKS_PER_DAY = 19200**（Level.h:74 把 12 改成 16），用 24000 会让昼夜错位 |
+| 关键发现 | SurvivalMode 的**首 tick 只设目标**，第 2 tick 才累积破坏进度（SurvivalMode.cpp:47-54） |
+| 关键发现 | Inventory::setupDefault 会**清空选择区前 9 槽**，新玩家默认空手（Inventory.cpp:272-289） |
+| 关键发现 | wgpu RenderPipeline 颜色附件格式必须等于 SurfaceConfiguration.format，否则 RenderPass 校验失败 |
+| 关键发现 | 每帧无条件重建 81 区块网格（1.56M 顶点）会在 release 高帧率下耗尽显存 → 黑屏；改为几何脏/跨区块才重建 |
+| 已知未覆盖 | 光照 BFS、ItemEntity/拾取、MobSpawner、HUD/GUI 绘制、指针锁定、Feature 装饰 |
+| 环境限制 | 12 个字体资源用例仍失败（`assets/font/default.png` 未入库，M3 遗留，见上方 038 记录） |
+| 下一步 | M4 里程碑验收 → M5 联机 |

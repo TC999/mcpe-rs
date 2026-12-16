@@ -1052,3 +1052,21 @@
 | 关键发现 | MoveControl::setSpeed 双写 ai_speed+yya（源 Mob::setSpeed）；GoalSelector toStart 延迟统一 start |
 | 已知未覆盖 | canMoveDirectly DDA、具体 Goal 实现（042）、Sensing |
 | 下一步 | Goal 实现类 → SurvivalMode 装配收尾 |
+
+---
+
+## M4 证据（PORT-WORLD-042 · 具体 Goal + canMoveDirectly DDA）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | cargo test -p mc-world --test golden_goals：**20/20 通过**（MeleeAttack 5 / RandomStroll 3 / 目标 goal 4 / DDA 4 / 变异 4） |
+| canMoveDirectly | 直线平滑到末节点、墙前停、水/岩浆拒、零距离拒——4 条 DDA 用例覆盖 canWalkOn/canWalkAbove 全部拒绝分支 |
+| 变异测试 | 4/4 捕获（近战半径必须 (bbWidth*2)²、TargetGoal 自指排除、canMoveDirectly 零距离、tick_ctx 保留 flags 互斥） |
+| 关键发现 | RandomPos 的采样范围是 nextInt(2*xzDist)-xzDist（10 → 20 / 7 → 14），不是 13/7（那是 PathfinderMob::findRandomStrollLocation 的旧路径） |
+| 关键发现 | MeleeAttackGoal 冷却先减后判：attackTime 归零当 tick 立即再次命中（源 :74-80） |
+| 关键发现 | TargetGoal 的 within=16 同时是 canContinueToUse 距离与 NearestAttackable 的 getNearestPlayer 半径 |
+| 回归 | cargo test -p mc-world 全绿（含 041 的 7 条 AI 用例未受影响） |
+| fmt / clippy | cargo fmt --all / cargo clippy -p mc-world --all-targets -- -D warnings 全绿 |
+| verify.py | files=168, inputs=1, generator=golden@PORT-WORLD-025 |
+| 已知未覆盖 | Sensing 缓存、PathfinderMob::updateAi 主干与 Goal 注册（Zombie 构造）、BreakDoorGoal |
+| 下一步 | LevelChunk 的 TileEntities/Entities NBT 段 → S1 实机验收 |

@@ -83,6 +83,8 @@ impl MobLevel for NoMobLevel {
 #[derive(Debug, Clone)]
 pub struct Mob {
     pub entity: Entity,
+    /// 源 Mob::random（实体级 MT19937 状态）。
+    pub random: Random,
     pub invulnerable_duration: i32,
     pub health: i32,
     pub last_health: i32,
@@ -139,6 +141,7 @@ impl Mob {
     pub fn new(counter: &EntityIdCounter, random: &mut Random) -> Self {
         let mut mob = Mob {
             entity: Entity::new(counter),
+            random: random.clone(),
             invulnerable_duration: INVULNERABLE_DURATION,
             health: BASE_MAX_HEALTH,
             last_health: 20,

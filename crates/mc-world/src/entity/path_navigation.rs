@@ -166,7 +166,44 @@ impl PathNavigation {
             || level.entity_in_lava(mob.entity.x, mob.entity.bb.y0, mob.entity.z)
     }
 
-    /// 源 updatePath()（:153-194）。canMoveDirectly 平滑段省略（042 卡）。
+    /// 源 createPath(Mob* target)（:57-64）：目标坐标 = (target.x+0.5, target.bb.y0+0.5, target.z+0.5)。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_path_to_target(
+        &mut self,
+        level: &impl NavigationLevel,
+        path_finder: &mut PathFinder,
+        mob: &Mob,
+        path: &mut Path,
+        start_in_water: bool,
+        target_x: f32,
+        target_bb_y0: f32,
+        target_z: f32,
+    ) -> bool {
+        if !self.can_update_path(level, mob) {
+            return false;
+        }
+        path_finder.can_open_doors = self.can_open_doors;
+        path_finder.avoid_water = self.avoid_water;
+        path_finder.find_path(
+            path,
+            level,
+            mob.entity.bb.x0,
+            mob.entity.bb.z0,
+            mob.entity.bb.y0,
+            mob.entity.bb_width,
+            mob.entity.bb_height,
+            mob.entity.x,
+            mob.entity.bb.y0 + 0.5,
+            mob.entity.z,
+            start_in_water,
+            target_x + 0.5,
+            target_bb_y0 + 0.5,
+            target_z + 0.5,
+            self.max_dist,
+        )
+    }
+
+    /// 源 updatePath()（:153-194），含 canMoveDirectly DDA 平滑段。
     fn update_path(&mut self, mob: &Mob, in_water: bool, level_tiles: &impl PathFinderLevel) {
         let surface_y = self.surface_y(mob, in_water, level_tiles);
         let mob_pos = (mob.entity.x, surface_y, mob.entity.z);
@@ -194,7 +231,28 @@ impl PathNavigation {
             }
         }
 
-        // 源 :175-184 canMoveDirectly 平滑（042 卡省略）
+        // 源 :175-184 canMoveDirectly DDA 平滑：从 firstElevation-1 反向找可直接走到的最远节点
+        let sx = mob.entity.bb_width.ceil() as i32;
+        let sy = mob.entity.bb_height as i32 + 1;
+        let sz = sx;
+        let mut i = first_elevation as isize - 1;
+        while i >= path.index() as isize {
+            let stop = path.pos_at(mob.entity.bb_width, i as usize);
+            if Self::can_move_directly(
+                mob,
+                in_water,
+                level_tiles,
+                (mob_pos.0, mob_pos.1, mob_pos.2),
+                stop,
+                sx,
+                sy,
+                sz,
+            ) {
+                path.set_index(i as usize);
+                break;
+            }
+            i -= 1;
+        }
 
         // 源 :186-193 stuck 检测
         if self.tick_count - self.last_stuck_check > 100 {
@@ -229,5 +287,185 @@ impl PathNavigation {
             }
         }
         surface as f32
+    }
+
+    /// 源 canMoveDirectly(startPos, stopPos, sx, sy, sz)（PathNavigation.h:237-287）。
+    #[allow(clippy::too_many_arguments)]
+    fn can_move_directly(
+        mob: &Mob,
+        in_water: bool,
+        level: &impl PathFinderLevel,
+        start: (f32, f32, f32),
+        stop: (f32, f32, f32),
+        mut sx: i32,
+        sy: i32,
+        mut sz: i32,
+    ) -> bool {
+        let grid_pos_x = mth::floor(start.0);
+        let grid_pos_z = mth::floor(start.2);
+
+        let mut dir_x = stop.0 - start.0;
+        let mut dir_z = stop.2 - start.2;
+        let dist_sqr = dir_x * dir_x + dir_z * dir_z;
+        if dist_sqr < 0.00001 {
+            return false;
+        }
+
+        let nf = mth::inv_sqrt(dist_sqr);
+        dir_x *= nf;
+        dir_z *= nf;
+
+        sx += 2;
+        sz += 2;
+        if !Self::can_walk_on(
+            level,
+            mob,
+            in_water,
+            grid_pos_x,
+            start.1 as i32,
+            grid_pos_z,
+            sx,
+            sy,
+            sz,
+            start,
+            dir_x,
+            dir_z,
+        ) {
+            return false;
+        }
+        sx -= 2;
+        sz -= 2;
+
+        let delta_x = 1.0 / mth::abs(dir_x);
+        let delta_z = 1.0 / mth::abs(dir_z);
+
+        let mut max_x = grid_pos_x as f32 - start.0;
+        let mut max_z = grid_pos_z as f32 - start.2;
+        if dir_x >= 0.0 {
+            max_x += 1.0;
+        }
+        if dir_z >= 0.0 {
+            max_z += 1.0;
+        }
+        max_x /= dir_x;
+        max_z /= dir_z;
+
+        let step_x = if dir_x < 0.0 { -1 } else { 1 };
+        let step_z = if dir_z < 0.0 { -1 } else { 1 };
+        let grid_goal_x = mth::floor(stop.0);
+        let grid_goal_z = mth::floor(stop.2);
+        let mut current_dir_x = grid_goal_x - grid_pos_x;
+        let mut current_dir_z = grid_goal_z - grid_pos_z;
+        let mut gx = grid_pos_x;
+        let mut gz = grid_pos_z;
+        while current_dir_x * step_x > 0 || current_dir_z * step_z > 0 {
+            if max_x < max_z {
+                max_x += delta_x;
+                gx += step_x;
+                current_dir_x = grid_goal_x - gx;
+            } else {
+                max_z += delta_z;
+                gz += step_z;
+                current_dir_z = grid_goal_z - gz;
+            }
+            if !Self::can_walk_on(
+                level,
+                mob,
+                in_water,
+                gx,
+                start.1 as i32,
+                gz,
+                sx,
+                sy,
+                sz,
+                start,
+                dir_x,
+                dir_z,
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 源 canWalkOn（PathNavigation.h:289-310）。
+    #[allow(clippy::too_many_arguments)]
+    fn can_walk_on(
+        level: &impl PathFinderLevel,
+        mob: &Mob,
+        in_water: bool,
+        x: i32,
+        y: i32,
+        z: i32,
+        sx: i32,
+        sy: i32,
+        sz: i32,
+        start: (f32, f32, f32),
+        goal_dir_x: f32,
+        goal_dir_z: f32,
+    ) -> bool {
+        let start_x = x - sx / 2;
+        let start_z = z - sz / 2;
+        if !Self::can_walk_above(
+            level, start_x, y, start_z, sx, sy, sz, start, goal_dir_x, goal_dir_z,
+        ) {
+            return false;
+        }
+        for xx in start_x..start_x + sx {
+            for zz in start_z..start_z + sz {
+                let dx = xx as f32 + 0.5 - start.0;
+                let dz = zz as f32 + 0.5 - start.2;
+                if dx * goal_dir_x + dz * goal_dir_z < 0.0 {
+                    continue;
+                }
+                let tile = level.get_tile(xx, y - 1, zz);
+                if tile <= 0 {
+                    return false;
+                }
+                if level.is_water_tile(tile) && !in_water {
+                    return false;
+                }
+                if level.material_is_lava(tile) {
+                    return false;
+                }
+            }
+        }
+        let _ = mob;
+        true
+    }
+
+    /// 源 canWalkAbove（PathNavigation.h:312-328）。
+    #[allow(clippy::too_many_arguments)]
+    fn can_walk_above(
+        level: &impl PathFinderLevel,
+        start_x: i32,
+        start_y: i32,
+        start_z: i32,
+        sx: i32,
+        sy: i32,
+        sz: i32,
+        start: (f32, f32, f32),
+        goal_dir_x: f32,
+        goal_dir_z: f32,
+    ) -> bool {
+        for xx in start_x..start_x + sx {
+            for yy in start_y..start_y + sy {
+                for zz in start_z..start_z + sz {
+                    let dx = xx as f32 + 0.5 - start.0;
+                    let dz = zz as f32 + 0.5 - start.2;
+                    if dx * goal_dir_x + dz * goal_dir_z < 0.0 {
+                        continue;
+                    }
+                    let tile = level.get_tile(xx, yy, zz);
+                    if tile <= 0 {
+                        continue;
+                    }
+                    if level.material_blocks_motion(tile) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 }

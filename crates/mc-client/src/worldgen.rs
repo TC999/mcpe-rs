@@ -1,8 +1,7 @@
 //! 世界生成到区块（源 world/level/levelgen/RandomLevelSource.cpp）。
 //!
 //! 源 getChunk：prepareHeights（高度场插值）→ buildSurfaces（地表材质）→
-//! Feature 装饰（树/矿/洞，属后续卡，差异登记）。本模块把已有纯函数串起来，
-//! 填出可玩的地形。
+//! Feature 装饰（RandomLevelSource::postProcess）已接入（PORT-WORLD-045）。
 
 use mc_world::data_layer::{CHUNK_WIDTH, LEVEL_HEIGHT};
 use mc_world::level::Level;
@@ -27,8 +26,34 @@ pub fn generate_chunks(level: &mut Level, seed: i64, radius: i32) {
 
             let chunk = level.ensure_chunk(cx, cz);
             chunk.data.blocks = blocks;
+
+            // 源 postProcess：装饰（树/矿/花/甘蔗/仙人掌/涌泉）+ 顶层雪
+            decorate(level, seed, cx, cz, &gen, &biome_source);
         }
     }
+}
+
+/// 源 RandomLevelSource::postProcess 的装饰阶段。
+fn decorate(
+    level: &mut Level,
+    seed: i64,
+    cx: i32,
+    cz: i32,
+    gen: &TerrainGenerator,
+    biome_source: &mc_world::biome_source::BiomeSource,
+) {
+    let xo = cx * 16;
+    let zo = cz * 16;
+    // 源 :227 biome = level->getBiomeSource()->getBiome(xo + 16, zo + 16)
+    let (temps, downs, _) = biome_source.get_biome_block(xo + 16, zo + 16, 1, 1);
+    let biome = mc_world::biome::classify(temps[0], downs[0]);
+    let forest_noise = gen.forest_noise_value(xo as f32 * 0.5, zo as f32 * 0.5);
+    let mut random = mc_world::levelgen::post_process_random(seed, cx, cz);
+    mc_world::levelgen::decorate_chunk(level, seed, cx, cz, biome, forest_noise, &mut random);
+
+    // 顶层雪：getBiomeBlock(xo+8, zo+8, 16, 16) 的温度数组
+    let (temperatures, _, _) = biome_source.get_biome_block(xo + 8, zo + 8, 16, 16);
+    mc_world::levelgen::place_top_snow(level, xo, zo, &temperatures);
 }
 
 /// 某列最高的非空气方块的 y（源 Level::getHeightmap）。

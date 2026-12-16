@@ -460,3 +460,81 @@ pub fn in_world_bounds(x: f32, z: f32) -> bool {
 pub fn world_chunk_count() -> usize {
     ((LEVEL_WIDTH / CHUNK_WIDTH) * (LEVEL_DEPTH / CHUNK_WIDTH)) as usize
 }
+
+/// 源 `Level::getHeightmap`（LevelChunk 的高度图：最高遮挡光方块）。
+pub fn heightmap(level: &Level, x: i32, z: i32) -> i32 {
+    for y in (0..LEVEL_HEIGHT).rev() {
+        let id = level.get_tile(x, y, z);
+        if id != 0 {
+            let blocks = tile_table::tile(id as u8)
+                .map(|t| t.light_block != 0 || t.light_block == -1)
+                .unwrap_or(false);
+            if blocks {
+                return y + 1;
+            }
+        }
+    }
+    0
+}
+
+/// 源 `Level::canSeeSky`：y >= 高度图。
+pub fn can_see_sky(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    if y < 0 {
+        return false;
+    }
+    if y >= LEVEL_HEIGHT {
+        return true;
+    }
+    y >= heightmap(level, x, z)
+}
+
+/// 源 `Level::getRawBrightness` 的 headless 近似：天空光按高度图、无方块光传播
+/// （光照 BFS 属后续卡，差异登记 D-8）。
+pub fn raw_brightness(level: &Level, x: i32, y: i32, z: i32) -> i32 {
+    if y < 0 {
+        return 0;
+    }
+    if y >= LEVEL_HEIGHT {
+        return (15 - level.sky_darken).max(0);
+    }
+    if can_see_sky(level, x, y, z) {
+        (15 - level.sky_darken).max(0)
+    } else {
+        0
+    }
+}
+
+/// 源 `Level::isGeneratingTerrain`（装饰阶段使用；Feature 的 HeavyTile::instaFall 未移植）。
+pub fn tile_material(level: &Level, x: i32, y: i32, z: i32) -> crate::material::Material {
+    match tile_table::tile(level.get_tile(x, y, z) as u8) {
+        Some(t) => t.material,
+        None => crate::material::materials::AIR,
+    }
+}
+
+/// Feature 装饰所需的 `BlockWorld` 适配。
+impl crate::feature::BlockWorld for Level {
+    fn get_tile(&self, x: i32, y: i32, z: i32) -> u8 {
+        Level::get_tile(self, x, y, z) as u8
+    }
+
+    fn set_tile_no_update(&mut self, x: i32, y: i32, z: i32, tile: u8) -> bool {
+        Level::set_tile(self, x, y, z, tile as i32)
+    }
+
+    fn set_tile_and_data_no_update(&mut self, x: i32, y: i32, z: i32, tile: u8, data: i32) -> bool {
+        Level::set_tile_and_data(self, x, y, z, tile as i32, data)
+    }
+
+    fn get_material(&self, x: i32, y: i32, z: i32) -> crate::material::Material {
+        tile_material(self, x, y, z)
+    }
+
+    fn get_raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
+        raw_brightness(self, x, y, z)
+    }
+
+    fn can_see_sky(&self, x: i32, y: i32, z: i32) -> bool {
+        can_see_sky(self, x, y, z)
+    }
+}

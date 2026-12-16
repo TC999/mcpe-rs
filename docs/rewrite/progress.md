@@ -1115,3 +1115,18 @@
 | 已知未覆盖 | 光照 BFS、ItemEntity/拾取、MobSpawner、HUD/GUI 绘制、指针锁定、Feature 装饰 |
 | 环境限制 | 12 个字体资源用例仍失败（`assets/font/default.png` 未入库，M3 遗留，见上方 038 记录） |
 | 下一步 | M4 里程碑验收 → M5 联机 |
+
+---
+
+## M4 证据（PORT-WORLD-045 · Feature 装饰集成 + 字体资产恢复）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | `cargo test -p mc-world --test golden_decorate`：**8/8 通过** |
+| 装饰顺序 | 黏土10 → 土20/砂砾10/煤20/铁20/金2/红石8/绿宝石1/青金石1 → 树 → 花/蘑菇 → 甘蔗10 → 仙人掌 → 水泉50/岩浆泉20 → 顶层雪 |
+| 随机种子 | postProcess 的 xScale/zScale + XOR 种子公式与源一致 |
+| 树选择 | Forest(nextInt5→Birch, nextInt3 空消耗)、RainForest(nextInt3)、Taiga(nextInt3→Pine/Spruce)、其它(nextInt10) |
+| 字体资产 | 从 `cpp/handheld/project/android/assets/font/default.png` 复制到 `assets/font/default.png`（与 golden rgba 逐字节一致）；golden_font 4/4 通过 |
+| 关键发现 | `assets/images/font/default8.png` 与 golden font 数据不匹配（只差像素），必须用 android 的 default.png |
+| 已知未覆盖 | MobSpawner 初始生成、光照 BFS 精确语义、HeavyTile::instaFall |
+| 下一步 | 光照 BFS / ItemEntity 拾取 / MobSpawner / HUD / 指针锁定 |

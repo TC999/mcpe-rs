@@ -98,6 +98,11 @@ impl TerrainGenerator {
         self.random.set_seed(seed);
     }
 
+    /// 源 `forestNoise.getValue(x, z)`（postProcess 的树密度用）。
+    pub fn forest_noise_value(&self, x: f32, z: f32) -> f32 {
+        self.forest_noise.get_value(x, z)
+    }
+
     /// 各噪声的 `hashCode`（用于对拍时快速定位是哪个噪声错了）。
     pub fn noise_hashes(&self) -> [i32; 8] {
         [

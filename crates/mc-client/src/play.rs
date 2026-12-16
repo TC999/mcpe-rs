@@ -316,6 +316,17 @@ impl Game {
             survival_stop_destroy(&mut self.level);
         }
 
+        // 源 Level::tick 每 2 tick 调 MobSpawner::tick（Level.cpp:185-195）
+        if self.tick % 2 == 0 && self.level.spawn_mobs && !self.game_mode.creative {
+            let spawn_enemies = !self.level.difficulty_peaceful;
+            mc_world::mob_spawner::tick_spawner(
+                &mut self.level,
+                spawn_enemies,
+                true,
+                &mut self.random,
+            );
+        }
+
         // 源 level->tickEntities + level->tick
         self.level.tick_entities(&mut self.random);
         self.level.tick();
@@ -520,6 +531,111 @@ impl Game {
     }
 }
 
+/// 屏幕空间正交矩阵（GL 列主序）：(0,0) 左上，(w,h) 右下，z=0。
+pub fn ortho_matrix(width: f32, height: f32) -> [f32; 16] {
+    [
+        2.0 / width,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -2.0 / height,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        -1.0,
+        1.0,
+        0.0,
+        1.0,
+    ]
+}
+
+/// HUD 2D 顶点（纯色四边形；UV 指向图集 255 号纯白 tile）。
+/// 源 client/gui/Gui.cpp:61-127 的 HUD 子集：准星 + 快捷栏 + 生命条（差异登记：无图标纹理）。
+pub fn build_hud_vertices(
+    game: &Game,
+    width: u32,
+    height: u32,
+) -> Vec<mc_render::tesselator::Vertex> {
+    use mc_render::tesselator::{Mode, Tesselator};
+    let w = width as f32;
+    let h = height as f32;
+    // 源 Gui::InvGuiScale = 1/3（Gui.cpp 常量）：HUD 用 GUI 坐标绘制，
+    // 正交投影把 [0, w/3] × [0, h/3] 映满视口。
+    let inv = 1.0 / 3.0;
+    let sw = w * inv;
+    let sh = h * inv;
+    let white_u = (255 % 16) as f32 * 16.0 / 256.0 + 8.0 / 256.0;
+    let white_v = (255 / 16) as f32 * 16.0 / 256.0 + 8.0 / 256.0;
+    let mut t = Tesselator::new();
+    t.begin(Mode::Quads);
+    // wgpu 的 NDC z 区间是 [0,1]（不是 GL 的 [-1,1]）：正交矩阵 z_ndc = -z，
+    // 故 z 必须为负；深度比较是 Less，后画者要更靠前 → z 从 -0.5 递增趋近 0。
+    let mut z = -0.5f32;
+    let mut quad = |t: &mut Tesselator, x0: f32, y0: f32, x1: f32, y1: f32, color: u32| {
+        z += 0.001;
+        t.color_abgr(color);
+        // 源 GUI 顶点顺序：(x0,y0) (x0,y1) (x1,y1) (x1,y0)（Tesselator 处理 quad 拆分）
+        t.vertex_uv(x0, y0, z, white_u, white_v);
+        t.vertex_uv(x0, y1, z, white_u, white_v);
+        t.vertex_uv(x1, y1, z, white_u, white_v);
+        t.vertex_uv(x1, y0, z, white_u, white_v);
+    };
+    // 准星（屏幕中心 4x4 十字，源 Minecraft::render 里的准星）
+    let cx = sw / 2.0;
+    let cy = sh / 2.0;
+    quad(&mut t, cx - 4.0, cy - 0.5, cx + 4.0, cy + 0.5, 0xffffffff);
+    quad(&mut t, cx - 0.5, cy - 4.0, cx + 0.5, cy + 4.0, 0xffffffff);
+    // 快捷栏：源 getSlotPos（Gui.cpp:160-165）xBase = screenWidth/2 - numSlots*10、
+    // yBase = screenHeight - 22；renderToolBar（:709-721）底色 180x22、选中框 24x22。
+    let num_slots = 9i32;
+    let y_base = sh - 22.0;
+    let x_base = sw / 2.0 - num_slots as f32 * 10.0;
+    let slots_width = 20.0 * num_slots as f32;
+    quad(
+        &mut t,
+        x_base,
+        y_base,
+        x_base + slots_width,
+        y_base + 22.0,
+        0x80ffffff,
+    );
+    // 选中槽高亮（源 :733：xBase-1+20*selected, yBase-1, 24x22）
+    let sel_x = x_base - 1.0 + 20.0 * game.selected_slot as f32;
+    quad(
+        &mut t,
+        sel_x,
+        y_base - 1.0,
+        sel_x + 24.0,
+        y_base + 21.0,
+        0xffffffff,
+    );
+    // 生命条（10 颗心 = 20 血，每颗 8x8，源 renderHearts 的简化；位于快捷栏上方）
+    let health = game.player().mob.health.clamp(0, 20);
+    let hx = sw / 2.0 - 80.0;
+    let hy = y_base - 12.0;
+    for i in 0..10 {
+        let x = hx + i as f32 * 8.0;
+        let filled = health >= (i + 1) * 2;
+        let half = health == i * 2 + 1;
+        let color = if filled || half {
+            0xff3333ff
+        } else {
+            0xff000000
+        };
+        quad(&mut t, x, hy, x + 7.0, hy + 7.0, color);
+    }
+    t.end()
+}
+
+/// 源 Tile::getBrightness 与渲染层共用的亮度斜坡入口。
+pub fn brightness_at(level: &Level, x: i32, y: i32, z: i32) -> f32 {
+    level.get_brightness(x, y, z)
+}
+
 /// 帧计时器（源 Minecraft 的 tick 累积）。
 #[derive(Debug)]
 pub struct FrameClock {
@@ -578,6 +694,11 @@ pub struct PlayApp {
 }
 
 impl PlayApp {
+    /// HUD 构建所需的游戏状态只读访问。
+    pub fn game_ref(&self) -> &Game {
+        &self.game
+    }
+
     pub fn new(seed: i64) -> Self {
         PlayApp {
             game: Game::new(seed),
@@ -616,6 +737,9 @@ impl PlayApp {
 /// 渲染器（持有 GPU 资源）。
 pub struct Renderer {
     pub pipeline: RenderPipeline,
+    /// HUD 专用管线（独立 MVP uniform，避免与 3D 通道互相覆盖）。
+    pub hud_pipeline: RenderPipeline,
+    pub hud_bind_group: wgpu::BindGroup,
     pub depth: wgpu::TextureView,
     pub bind_group: wgpu::BindGroup,
     pub width: u32,
@@ -637,11 +761,25 @@ impl Renderer {
             color_format,
             wgpu::TextureFormat::Depth32Float,
         );
+        let hud_pipeline = ctx.create_pipeline_for(
+            &crate::atlas::procedural_atlas(),
+            256,
+            256,
+            color_format,
+            wgpu::TextureFormat::Depth32Float,
+        );
         let depth = create_depth(ctx, width, height);
         let bind_group =
             ctx.create_bind_group(&pipeline, &pipeline.texture_view, &pipeline.sampler);
+        let hud_bind_group = ctx.create_bind_group(
+            &hud_pipeline,
+            &hud_pipeline.texture_view,
+            &hud_pipeline.sampler,
+        );
         Renderer {
             pipeline,
+            hud_pipeline,
+            hud_bind_group,
             depth,
             bind_group,
             width,

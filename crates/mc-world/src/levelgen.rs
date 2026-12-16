@@ -154,6 +154,8 @@ pub fn decorate_chunk(
         let z = zo + random.next_int_bounded(16) + 8;
         SpringFeature::new(10).place(level, random, x, y, z);
     }
+    // 源 :455-456：生物群系初始生物（MobSpawner::postProcessSpawnMobs）
+    crate::mob_spawner::post_process_spawn_mobs(level, biome, xo + 8, zo + 8, 16, 16, random);
     let _ = seed;
 }
 

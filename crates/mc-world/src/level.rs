@@ -58,6 +58,8 @@ pub struct Level {
     pub entities: Vec<Player>,
     /// 掉落物实体（源 Level::entities 中的 ItemEntity）。
     pub item_entities: Vec<crate::entity::item::ItemEntity>,
+    /// 生物实体（源 Level::entities 中的 Mob）。
+    pub mobs: Vec<crate::entity::mob::Mob>,
     /// 源 levelData.getTime()。
     pub time: i64,
     /// 源 skyDarken（0..11）。
@@ -93,6 +95,7 @@ impl Level {
             chunks: BTreeMap::new(),
             entities: Vec::new(),
             item_entities: Vec::new(),
+            mobs: Vec::new(),
             time: 0,
             sky_darken: 0,
             is_client_side: false,
@@ -355,6 +358,72 @@ impl Level {
                 .base_tick(&mut WorldEntityLevel::default());
         }
         self.tick_item_entities(random);
+        self.tick_mobs(random);
+    }
+
+    /// 生物 tick（源 Level::tickEntities 对 Mob 的 Entity::tick + aiStep）。
+    pub fn tick_mobs(&mut self, _random: &mut Random) {
+        let mut mobs = std::mem::take(&mut self.mobs);
+        for mob in mobs.iter_mut() {
+            if mob.entity.removed {
+                continue;
+            }
+            mob.entity.tick_count += 1;
+            mob.entity.base_tick(&mut WorldEntityLevel::default());
+        }
+        mobs.retain(|m| !m.entity.removed);
+        self.mobs = mobs;
+    }
+
+    /// 源 Level::addEntity(Mob)。
+    pub fn add_mob(&mut self, mob: crate::entity::mob::Mob) {
+        self.mobs.push(mob);
+    }
+
+    /// 源 Level::countInstanceOfType（:2159-2165）。
+    pub fn count_instance_of_type(&self, type_id: i32) -> i32 {
+        self.mobs
+            .iter()
+            .filter(|m| !m.entity.removed && m.entity.entity_type == type_id)
+            .count() as i32
+    }
+
+    /// 源 Level::getMaterial(x, y, z)（:589-593）。
+    pub fn get_material_at(&self, x: i32, y: i32, z: i32) -> crate::material::Material {
+        match crate::tile_table::tile(self.get_tile(x, y, z) as u8) {
+            Some(t) => t.material,
+            None => crate::material::materials::AIR,
+        }
+    }
+
+    /// 源 Level::isSolidBlockingTile（:1693-1698）：solidBlocking && isCubeShaped。
+    pub fn is_solid_blocking_tile(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_tile(x, y, z) as u8;
+        match crate::tile_table::tile(id) {
+            Some(t) => t.material.is_solid_blocking() && crate::collision::is_cube_shaped(id),
+            None => false,
+        }
+    }
+
+    /// 源 Level::getTopSolidBlock（:1268-1291）。
+    pub fn get_top_solid_block(&self, x: i32, z: i32) -> i32 {
+        let mut y = LEVEL_HEIGHT - 1;
+        while self.get_material_at(x, y, z).blocks_motion() && y > 0 {
+            y -= 1;
+        }
+        while y > 0 {
+            let id = self.get_tile(x, y, z) as u8;
+            let material = self.get_material_at(x, y, z);
+            if id == 0
+                || !material.blocks_motion()
+                || material == crate::material::materials::LEAVES
+            {
+                y -= 1;
+            } else {
+                return y + 1;
+            }
+        }
+        -1
     }
 
     /// 掉落物 tick 与玩家拾取（源 Level::tickEntities + Player::tick 的 touch）。

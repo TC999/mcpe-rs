@@ -3,7 +3,7 @@
 //! 源 main.cpp 的 win32 消息循环 + EGL 交换链 + Minecraft::tick/render 编排。
 //! 本模块负责 GPU 与窗口的生命周期；游戏逻辑全在 play::PlayApp。
 
-use crate::play::{Camera, ChunkMeshEntry, PlayApp, Renderer};
+use crate::play::{build_hud_vertices, ortho_matrix, Camera, ChunkMeshEntry, PlayApp, Renderer};
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
 use mc_render::transform::mul;
@@ -185,7 +185,55 @@ impl WindowApp {
                 }
             }
         }
+        // 先提交 3D 主通道：MVP uniform 的写入必须排在主通道提交之后，
+        // 否则正交矩阵会覆盖主通道的透视 MVP（S1 实机验收发现）。
         ctx.gpu.queue.submit(Some(encoder.finish()));
+
+        // HUD 2D 覆盖层（源 Gui::render）：正交投影 + 同管线 + 图集 255 白 tile
+        let hud = build_hud_vertices(self.app.game_ref(), renderer.width, renderer.height);
+        if !hud.is_empty() {
+            let (hud_buf, hud_len) = ctx.gpu.upload_vertices(&hud);
+            // 源 InvGuiScale = 1/3：正交投影把 GUI 坐标铺满视口。
+            let inv_gui = 1.0 / 3.0;
+            let ortho = ortho_matrix(
+                renderer.width as f32 * inv_gui,
+                renderer.height as f32 * inv_gui,
+            );
+            ctx.gpu.set_mvp(&ortho, &renderer.hud_pipeline);
+            let mut hud_encoder =
+                ctx.gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("mc-hud-encoder"),
+                    });
+            let mut pass = hud_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mc-hud-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &renderer.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&renderer.hud_pipeline.opaque);
+            pass.set_bind_group(0, &renderer.hud_bind_group, &[]);
+            pass.set_vertex_buffer(0, hud_buf.slice(..));
+            pass.draw(0..(hud_len / 24) as u32, 0..1);
+            drop(pass);
+            ctx.gpu.queue.submit(Some(hud_encoder.finish()));
+        }
         frame.present();
     }
 }

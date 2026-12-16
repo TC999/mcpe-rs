@@ -1156,3 +1156,18 @@
 | 性能 | 81 区块生成 + 光照约 1s（release） |
 | 已知未覆盖 | MobSpawner、HUD/GUI 绘制、粒子/音效 |
 | 下一步 | MobSpawner / HUD |
+
+---
+
+## M4 证据（PORT-WORLD-047 · MobSpawner + HUD 2D）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | `golden_mob_spawner` **12/12**；`s1_play` **25/25**（含 HUD 顶点/正交矩阵 2 个新测试） |
+| MobSpawner | 类别表/权重表/沙漠友好表为空/权重随机/生成位置判定/postProcess 初始生物/create_mob 映射 |
+| HUD | 准星 + 快捷栏 + 选中框 + 生命条；HUD 独立 pipeline 与 MVP buffer |
+| 关键发现 | wgpu NDC z 为 [0,1]，正交矩阵须输出负 z；且 MVP write_buffer 必须排在主通道 submit 之后 |
+| 实机 | 窗口截图证实准星居中、快捷栏/生命条可见（截图采集受 DPI 裁剪，底部区域需按物理像素换算） |
+| 验证 | workspace clippy -D warnings 全绿；`tools/golden/verify.py` OK（168 files） |
+| 已知未覆盖 | 粒子/音效、GUI 图标纹理、文字渲染 |
+| 下一步 | S1 收尾验收记录与后续 GUI/音效卡 |

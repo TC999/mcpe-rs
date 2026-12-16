@@ -21,6 +21,7 @@ pub mod level_source;
 pub mod levelgen;
 pub mod lighting;
 pub mod material;
+pub mod mob_spawner;
 pub mod pathfinder;
 pub mod phys;
 pub mod recipes;

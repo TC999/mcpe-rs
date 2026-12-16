@@ -16,6 +16,21 @@ pub fn procedural_atlas() -> Vec<u8> {
     for row in 0..16u32 {
         for col in 0..16u32 {
             let idx = (row << 4) | col;
+            // tile 255 保留为纯白（HUD 2D 绘制用：白纹理 × 顶点色）
+            if idx == 255 {
+                for y in 0..TILE_SIZE {
+                    for x in 0..TILE_SIZE {
+                        let px = col * TILE_SIZE + x;
+                        let py = row * TILE_SIZE + y;
+                        let o = ((py * ATLAS_SIZE + px) * 4) as usize;
+                        out[o] = 255;
+                        out[o + 1] = 255;
+                        out[o + 2] = 255;
+                        out[o + 3] = 255;
+                    }
+                }
+                continue;
+            }
             // 确定性配色：让相邻 tile 可区分，便于肉眼确认 UV 正确
             let base = ((idx * 37) % 200) as u8 + 40;
             let r = base;

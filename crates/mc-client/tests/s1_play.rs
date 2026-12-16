@@ -359,3 +359,30 @@ fn mutation_view_distance_bounds_mesh_count() {
         ((mc_client::play::VIEW_CHUNKS * 2 + 1) * (mc_client::play::VIEW_CHUNKS * 2 + 1)) as usize;
     assert!(meshes.len() <= max, "网格数不超过视距范围");
 }
+
+#[test]
+fn hud_vertices_include_crosshair_hotbar_health() {
+    let game = fresh_game();
+    let verts = mc_client::play::build_hud_vertices(&game, 1024, 640);
+    // 十字 2 个 quad + 快捷栏 1 + 选中 1 + 生命 10 = 14 quads；
+    // Tesselator 把每个 quad 拆成 2 三角形 = 6 顶点 → 84 顶点
+    assert_eq!(verts.len(), 84, "HUD 顶点数（14 个四边形 × 6）");
+    // 全在 3 倍数缩放后的屏幕坐标内
+    let sw = 1024.0 / 3.0;
+    let sh = 640.0 / 3.0;
+    for v in &verts {
+        assert!(v.x >= 0.0 && v.x <= sw, "x 越界 {}", v.x);
+        assert!(v.y >= 0.0 && v.y <= sh + 0.01, "y 越界 {}", v.y);
+    }
+}
+
+#[test]
+fn ortho_matrix_maps_screen_to_clip() {
+    let m = mc_client::play::ortho_matrix(100.0, 50.0);
+    // x: 0→-1, 100→1；y: 0→1, 50→-1（屏幕 y 向下）
+    let tx = |x: f32, y: f32| (m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13]);
+    assert!((tx(0.0, 0.0).0 + 1.0).abs() < 1e-6);
+    assert!((tx(100.0, 0.0).0 - 1.0).abs() < 1e-6);
+    assert!((tx(0.0, 0.0).1 - 1.0).abs() < 1e-6);
+    assert!((tx(0.0, 50.0).1 + 1.0).abs() < 1e-6);
+}

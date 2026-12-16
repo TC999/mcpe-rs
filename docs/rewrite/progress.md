@@ -1130,3 +1130,13 @@
 | 关键发现 | `assets/images/font/default8.png` 与 golden font 数据不匹配（只差像素），必须用 android 的 default.png |
 | 已知未覆盖 | MobSpawner 初始生成、光照 BFS 精确语义、HeavyTile::instaFall |
 | 下一步 | 光照 BFS / ItemEntity 拾取 / MobSpawner / HUD / 指针锁定 |
+
+---
+
+## M4 证据（PORT-CLIENT-119 · 指针锁定）
+
+| 项 | 结果 |
+|---|---|
+| 实现 | 窗口创建后 `set_cursor_grab(Confined)` + `set_cursor_visible(false)`；视角增量改走 `DeviceEvent::MouseMotion` |
+| 关键发现 | Windows 的 winit 只支持 Confined；CursorMoved 在锁定后会重复给增量，必须停用其视角路径 |
+| 回归 | s1_play 23/23；fmt/clippy 全绿 |

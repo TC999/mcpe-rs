@@ -9,7 +9,9 @@
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -168,6 +170,9 @@ impl<A: PlatformApp> ApplicationHandler for WindowRunner<A> {
                 .create_window(attrs)
                 .expect("创建窗口失败（无图形环境？）"),
         );
+        // 源 GrabMouse：进入游戏后锁定指针（Windows 仅支持 Confined）
+        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Confined);
+        window.set_cursor_visible(false);
         self.app.on_window_created(&window);
         self.window = Some(window);
     }
@@ -207,16 +212,9 @@ impl<A: PlatformApp> ApplicationHandler for WindowRunner<A> {
                 });
             }
             WindowEvent::CursorMoved { position, .. } => {
-                // 源 Mouse.getDX/DY 是**增量**（Mouse.cpp:onMouseMotion），不是绝对坐标。
-                // 首次移动只记录基准点（源同样从 0 起步）。
-                let prev = self.last_cursor.replace((position.x, position.y));
-                if let Some((px, py)) = prev {
-                    let dx = (position.x - px) as f32;
-                    let dy = (position.y - py) as f32;
-                    if dx != 0.0 || dy != 0.0 {
-                        self.app.on_input(InputEvent::MouseMotion { dx, dy });
-                    }
-                }
+                // 指针锁定时改用 DeviceEvent::MouseMotion 的原始增量（见 device_event），
+                // 这里只记录位置供点击/命中换算。
+                self.last_cursor = Some((position.x, position.y));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
@@ -232,6 +230,25 @@ impl<A: PlatformApp> ApplicationHandler for WindowRunner<A> {
                 self.app.on_input(InputEvent::Redraw);
             }
             _ => {}
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        // 源 Mouse.getDX/DY 是相对位移：winit 的 DeviceEvent::MouseMotion 直接提供原始增量，
+        // 避免 CursorMoved 在指针锁定时被窗口边界截断（差异登记：未做灵敏度缩放）。
+        if let DeviceEvent::MouseMotion { delta } = event {
+            let (dx, dy) = delta;
+            if dx != 0.0 || dy != 0.0 {
+                self.app.on_input(InputEvent::MouseMotion {
+                    dx: dx as f32,
+                    dy: dy as f32,
+                });
+            }
         }
     }
 

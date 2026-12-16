@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 /// 源 TileEntityType（TileEntity.h:16-23）。
 pub mod chest;
+pub mod nether_reactor;
 pub mod sign;
 pub mod tile_entity_type {
     pub const UNDEFINED: i32 = 0;

@@ -98,6 +98,8 @@ pub const ANIMAL_FLEE_TICKS: i32 = 3 * 20;
 /// 子类 Mob 构造（应用 KindBehavior 覆写）。
 fn spawn_kind(behavior: &KindBehavior, counter: &EntityIdCounter, random: &mut Random) -> Mob {
     let mut m = Mob::new(counter, random);
+    // 源 getEntityTypeId() 覆写（Entity::save 要求 id != 0，Entity.cpp:824-831）
+    m.entity.entity_type = behavior.entity_type;
     m.health = behavior.max_health;
     m.run_speed = behavior.run_speed;
     m.attack_damage = behavior.attack_damage;

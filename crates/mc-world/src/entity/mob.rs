@@ -477,6 +477,22 @@ impl Mob {
         self.hurt_dir = 0.0;
     }
 
+    /// 源 Entity::save + Mob::addAdditonalSaveData 的完整链（Entity.cpp:823-845）。
+    pub fn save(&self, entity_tag: &mut BTreeMap<String, Tag>) -> bool {
+        if !self.entity.save(entity_tag) {
+            return false;
+        }
+        self.add_additional_save_data(entity_tag);
+        true
+    }
+
+    /// 源 Entity::load + Mob::readAdditionalSaveData（Entity.cpp:847-893）。
+    pub fn load(&mut self, entity_tag: &BTreeMap<String, Tag>) -> bool {
+        let ok = self.entity.load(entity_tag);
+        self.read_additional_save_data(entity_tag);
+        ok
+    }
+
     /// 源 addAdditonalSaveData(entityTag)（:652-660）。
     pub fn add_additional_save_data(&self, entity_tag: &mut BTreeMap<String, Tag>) {
         entity_tag.insert("Health".to_string(), Tag::Short(self.health as i16));

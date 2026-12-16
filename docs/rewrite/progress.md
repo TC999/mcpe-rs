@@ -1070,3 +1070,23 @@
 | verify.py | files=168, inputs=1, generator=golden@PORT-WORLD-025 |
 | 已知未覆盖 | Sensing 缓存、PathfinderMob::updateAi 主干与 Goal 注册（Zombie 构造）、BreakDoorGoal |
 | 下一步 | LevelChunk 的 TileEntities/Entities NBT 段 → S1 实机验收 |
+
+---
+
+## M4 证据（PORT-WORLD-043 · LevelChunk 实体段与 entities.dat 闭环）
+
+| 项 | 结果 |
+|---|---|
+| 测试 | cargo test -p mc-world --test golden_entities：**19/19 通过** |
+| entityBlocks | y 分段/越界钳 7/首个匹配移除/countEntities/±2 格桶外扩/AABB+except 过滤全部对拍 |
+| tileEntities | 局部坐标键、te.x&15 掩码等价、shouldSave 过滤、移除返回原值 |
+| entities.dat | 文件头 ENT\0 + version + numBytes + NBT payload；round-trip 再编码字节完全相等 |
+| 变异测试 | 4/4 捕获（桶钳 8、局部坐标键、±2 格外扩、shouldSave 过滤） |
+| 关键发现 | 源 ListTag 写出时按首元素重算类型，空列表恒 TAG_Byte——内存 Tag 的 element_type 与磁盘不同，等价判据必须用再编码字节 |
+| 关键发现 | 源 NetherReactorTileEntity::load 在 IsInitialized=false 时**不读** Progress/HasFinished（:78-81） |
+| 关键发现 | spawn_kind 此前未写 entity_type，Entity::save 会因 id==0 恒 false——本次补齐后实体才真正可存档 |
+| 回归 | cargo test -p mc-world 全绿（45 个测试二进制，0 失败） |
+| fmt / clippy | cargo fmt --all / cargo clippy -p mc-world --all-targets -- -D warnings 全绿 |
+| verify.py | files=168, inputs=1, generator=golden@PORT-WORLD-025 |
+| 已知未覆盖 | LevelStorageSource 目录管理、LevelChunk 打包进 RegionFile 的 updateMap 段、MobFactory 具体构造 |
+| 下一步 | S1 实机验收（Level 主循环 + Windows 单人可玩） |

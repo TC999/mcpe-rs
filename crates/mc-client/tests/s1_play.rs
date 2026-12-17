@@ -385,4 +385,14 @@ fn ortho_matrix_maps_screen_to_clip() {
     assert!((tx(100.0, 0.0).0 - 1.0).abs() < 1e-6);
     assert!((tx(0.0, 0.0).1 - 1.0).abs() < 1e-6);
     assert!((tx(0.0, 50.0).1 + 1.0).abs() < 1e-6);
+
+    // z：GUI 的 blitOffset(-90) 必须落在 wgpu 的 NDC [0,1] 内
+    let tz = |z: f32| m[10] * z + m[14];
+    assert!(
+        (tz(-90.0) - (1.0 - 90.0 / 2000.0)).abs() < 1e-6,
+        "blitOffset 不应被裁剪"
+    );
+    assert!((tz(0.0) - 1.0).abs() < 1e-6);
+    assert!((tz(-2000.0) - 0.0).abs() < 1e-6);
+    assert!(tz(-90.0) >= 0.0 && tz(-90.0) <= 1.0);
 }

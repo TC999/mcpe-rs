@@ -387,10 +387,144 @@ impl GpuContext {
         }
     }
 
+    /// 创建 **2D 覆盖层**（HUD / GUI / 粒子）专用管线。
+    ///
+    /// 与 3D 管线的差别，逐条对应源 `GameRenderer::setupGuiScreen` + `Gui::render`：
+    ///
+    /// - `depth_compare: Always` + `depth_write: false`：源 GUI 阶段 `glDisable(GL_DEPTH_TEST)`
+    ///   且 `glDepthMask(false)`，2D 元素按绘制顺序覆盖，不参与深度竞争；
+    /// - `cull_mode: None`：源 GUI 关闭 `GL_CULL_FACE`（四边形两个方向都可见）；
+    /// - 混合固定为 SRC_ALPHA / ONE_MINUS_SRC_ALPHA（源 `glBlendFunc` 的默认）。
+    ///
+    /// 若复用 3D 管线，HUD 的 `blitOffset = -90` 会与透视 MVP 的深度范围冲突，
+    /// 且同 z 的多个批次会被 `Less` 拒绝（S1 实机验收发现）。
+    pub fn create_hud_pipeline_for(
+        &self,
+        atlas_pixels: &[u8],
+        atlas_width: u32,
+        atlas_height: u32,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        let base = self.create_pipeline_for(
+            atlas_pixels,
+            atlas_width,
+            atlas_height,
+            color_format,
+            depth_format,
+        );
+        // 复用已建好的纹理/绑定布局，只重建管线对象。
+        let shader = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mc-hud-shader"),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER_WGSL)),
+            });
+        let pipeline_layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mc-hud-pl"),
+                bind_group_layouts: &[&base.bind_group_layout],
+                push_constant_ranges: &[],
+            });
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: 24,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 12,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Uint32,
+                    offset: 20,
+                    shader_location: 2,
+                },
+            ],
+        };
+        let make = |entry: &'static str| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: "vs_main",
+                        compilation_options: Default::default(),
+                        buffers: std::slice::from_ref(&vertex_layout),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: entry,
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: color_format,
+                            blend: Some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                            }),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: false,
+                        depth_compare: wgpu::CompareFunction::Always,
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                })
+        };
+        RenderPipeline {
+            opaque: make("fs_main"),
+            alpha_test: make("fs_main_alpha_test"),
+            blend: make("fs_main"),
+            mvp_buffer: base.mvp_buffer,
+            bind_group_layout: base.bind_group_layout,
+            texture_view: base.texture_view,
+            sampler: base.sampler,
+        }
+    }
+
     /// 更新 MVP uniform。
     pub fn set_mvp(&self, mvp: &[f32; 16], pipeline: &RenderPipeline) {
         self.queue
             .write_buffer(&pipeline.mvp_buffer.0, 0, bytemuck_bytes(mvp));
+    }
+
+    /// 用给定纹理图集创建绑定组（源 `loadAndBindTexture` 的 GPU 等价物）。
+    ///
+    /// 管线持有自己的 MVP uniform 与采样器，这里只换纹理视图，
+    /// 因此同一管线的不同批次可以各自绑定不同的 `assets/images/*.png`。
+    pub fn create_bind_group_with_atlas(
+        &self,
+        pipeline: &RenderPipeline,
+        atlas: &crate::texture::TextureAtlas,
+    ) -> wgpu::BindGroup {
+        let view = self.load_texture(atlas);
+        self.create_bind_group(pipeline, &view, &pipeline.sampler)
     }
 
     /// 创建绑定组。

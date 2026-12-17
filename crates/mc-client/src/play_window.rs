@@ -3,7 +3,7 @@
 //! 源 main.cpp 的 win32 消息循环 + EGL 交换链 + Minecraft::tick/render 编排。
 //! 本模块负责 GPU 与窗口的生命周期；游戏逻辑全在 play::PlayApp。
 
-use crate::play::{build_hud_vertices, ortho_matrix, Camera, ChunkMeshEntry, PlayApp, Renderer};
+use crate::play::{ortho_matrix, Camera, ChunkMeshEntry, PlayApp, Renderer};
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
 use mc_render::transform::mul;
@@ -189,16 +189,21 @@ impl WindowApp {
         // 否则正交矩阵会覆盖主通道的透视 MVP（S1 实机验收发现）。
         ctx.gpu.queue.submit(Some(encoder.finish()));
 
-        // HUD 2D 覆盖层（源 Gui::render）：正交投影 + 同管线 + 图集 255 白 tile
-        let hud = build_hud_vertices(self.app.game_ref(), renderer.width, renderer.height);
-        if !hud.is_empty() {
-            let (hud_buf, hud_len) = ctx.gpu.upload_vertices(&hud);
-            // 源 InvGuiScale = 1/3：正交投影把 GUI 坐标铺满视口。
-            let inv_gui = 1.0 / 3.0;
-            let ortho = ortho_matrix(
-                renderer.width as f32 * inv_gui,
-                renderer.height as f32 * inv_gui,
-            );
+        // ---- HUD + 粒子（源 GameRenderer.cpp:317-318 → Gui::render）----
+        //
+        // 源按 `loadAndBindTexture` 分批：粒子 3 桶 → HUD（icons/gui/gui_blocks/font）。
+        // 这里同样按纹理分组，每组一次 draw call，正交 MVP 只写一次。
+        self.app.update_particle_camera();
+        let particle_batches = self.app.particle_batches();
+        let hud_batches = self
+            .app
+            .hud_batches(renderer.width as i32, renderer.height as i32);
+        let inv_gui = 1.0 / 3.0;
+        let ortho = ortho_matrix(
+            renderer.width as f32 * inv_gui,
+            renderer.height as f32 * inv_gui,
+        );
+        if !particle_batches.is_empty() || !hud_batches.is_empty() {
             ctx.gpu.set_mvp(&ortho, &renderer.hud_pipeline);
             let mut hud_encoder =
                 ctx.gpu
@@ -228,11 +233,23 @@ impl WindowApp {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&renderer.hud_pipeline.opaque);
-            pass.set_bind_group(0, &renderer.hud_bind_group, &[]);
-            pass.set_vertex_buffer(0, hud_buf.slice(..));
-            pass.draw(0..(hud_len / 24) as u32, 0..1);
+            for batch in particle_batches.iter().chain(hud_batches.iter()) {
+                if batch.verts.is_empty() {
+                    continue;
+                }
+                let (buf, len) = ctx.gpu.upload_vertices(&batch.verts);
+                pass.set_bind_group(0, renderer.hud_bind_group_for(batch.texture), &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..(len / 24) as u32, 0..1);
+            }
             drop(pass);
             ctx.gpu.queue.submit(Some(hud_encoder.finish()));
+        }
+
+        // ---- 音效（源 SoundEngine::play）----
+        for (sound, volume, pitch) in self.app.game_mut().drain_sounds() {
+            // 平台后端尚未接入（差异登记：本卡只保证「要播什么」可验证）
+            let _ = (sound, volume, pitch);
         }
         frame.present();
     }
@@ -251,6 +268,7 @@ impl PlatformApp for WindowApp {
             size.width.max(1),
             size.height.max(1),
             ctx.config.format,
+            &self.app.textures,
         );
         self.renderer = Some(renderer);
         self.ctx = Some(ctx);

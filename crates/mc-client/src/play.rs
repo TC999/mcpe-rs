@@ -122,6 +122,43 @@ impl RenderLevel for WorldRender<'_> {
     }
 }
 
+/// 粒子的 Level 适配（源 `Particle` 直接持有 `Level*`）。
+pub struct ParticleWorld<'a> {
+    pub level: &'a Level,
+}
+
+impl mc_world::collision::CollisionLevel for ParticleWorld<'_> {
+    fn get_tile(&self, x: i32, y: i32, z: i32) -> u8 {
+        Level::get_tile(self.level, x, y, z) as u8
+    }
+
+    fn get_data(&self, x: i32, y: i32, z: i32) -> i32 {
+        Level::get_data(self.level, x, y, z)
+    }
+
+    fn has_chunk_at(&self, x: i32, y: i32, z: i32) -> bool {
+        Level::has_chunk_at(self.level, x, y, z)
+    }
+}
+
+impl crate::particle::ParticleLevel for ParticleWorld<'_> {
+    fn brightness(&self, x: i32, y: i32, z: i32) -> f32 {
+        Level::get_brightness(self.level, x, y, z)
+    }
+
+    fn material_at(&self, x: i32, y: i32, z: i32) -> mc_world::material::Material {
+        self.level.get_material_at(x, y, z)
+    }
+
+    fn tile_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        Level::get_tile(self.level, x, y, z)
+    }
+
+    fn data_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        Level::get_data(self.level, x, y, z)
+    }
+}
+
 impl ChunkLevel for WorldRender<'_> {
     fn get_tile(&self, x: i32, y: i32, z: i32) -> u8 {
         Level::get_tile(self.level, x, y, z) as u8
@@ -191,6 +228,29 @@ pub struct Game {
     pub selected_slot: i32,
     /// 世界几何是否变化（供渲染层重建区块网格）。
     pub geometry_dirty: bool,
+    /// 粒子引擎（源 `Minecraft::particleEngine`）。
+    pub particles: crate::particle_engine::ParticleEngine,
+    /// 音效引擎（源 `Minecraft::soundEngine`）。
+    pub sound: crate::sound::SoundEngine,
+    /// 物品栏交互状态（源 `Minecraft::gui` 的快捷栏部分）。
+    pub inventory_ui: crate::inventory_ui::InventoryUi,
+    /// 本 tick 待播放的音效（源 `Level::playSound` → `SoundEngine::play`）。
+    pub pending_sounds: Vec<SoundRequest>,
+    /// 源 `screenChooser.setScreen(SCREEN_BLOCKSELECTION)` 的待处理标记。
+    pub open_block_selection: bool,
+}
+
+/// 一次音效请求（源 `SoundEngine::play` 的参数）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundRequest {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub volume: f32,
+    pub pitch: f32,
+    /// 源 `SoundEngine::playUI` 分支（不做距离衰减）。
+    pub ui: bool,
 }
 
 impl Game {
@@ -235,6 +295,15 @@ impl Game {
             hit: None,
             selected_slot: 0,
             geometry_dirty: true,
+            particles: crate::particle_engine::ParticleEngine::new(),
+            sound: {
+                let mut s = crate::sound::SoundEngine::new(crate::sound::SOUND_DISTANCE);
+                s.init();
+                s
+            },
+            inventory_ui: crate::inventory_ui::InventoryUi::new(),
+            pending_sounds: Vec::new(),
+            open_block_selection: false,
         }
     }
 
@@ -303,6 +372,10 @@ impl Game {
                 let block_data = self.level.get_data(x, y, z);
                 if survival_continue_destroy(&mut self.level, &game_mode, speed, x, y, z, face) {
                     self.geometry_dirty = true;
+                    // 源 ParticleEngine::destroy + 破坏音效
+                    self.spawn_destroy_particles(x, y, z);
+                    let (fx, fy, fz) = (x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                    self.play_sound("random.pop", fx, fy, fz, 0.2, 1.0);
                     // 源：destroy → spawnAtLocation(ItemEntity) → 玩家拾取。
                     // ItemEntity 与拾取判定属后续卡，此处直接入包（差异登记 D-5）。
                     if !self.game_mode.creative && block_id > 0 {
@@ -325,6 +398,27 @@ impl Game {
                 true,
                 &mut self.random,
             );
+        }
+
+        // 源 Minecraft::tick → particleEngine->tick（每 tick 推进一次）
+        {
+            let world = ParticleWorld { level: &self.level };
+            let mut engine = std::mem::take(&mut self.particles);
+            engine.tick(&world);
+            self.particles = engine;
+        }
+        // 源 SoundEngine::update：听者跟随玩家插值位置
+        {
+            let p = &self.level.entities[self.player_index].mob.entity;
+            self.sound.update(p.x, p.y, p.z, p.y_rot);
+        }
+        // 源 Gui::tick 的快捷栏部分
+        {
+            let creative = self.game_mode.creative;
+            let left = self.mouse_left;
+            let mut ui = std::mem::take(&mut self.inventory_ui);
+            ui.tick(creative, left, 0, 0);
+            self.inventory_ui = ui;
         }
 
         // 源 level->tickEntities + level->tick
@@ -404,6 +498,62 @@ impl Game {
         None
     }
 
+    /// 源 `ParticleEngine::destroy`（ParticleEngine.cpp:100-119）：破坏方块碎屑。
+    pub fn spawn_destroy_particles(&mut self, x: i32, y: i32, z: i32) {
+        let world = ParticleWorld { level: &self.level };
+        let mut engine = std::mem::take(&mut self.particles);
+        let mut shared = self.random.clone();
+        let mut mth = self.random.clone();
+        engine.destroy(&world, x, y, z, &mut shared, &mut mth);
+        self.particles = engine;
+        self.random = shared;
+    }
+
+    /// 源 `Level::playSound`（Level.cpp）→ `SoundEngine::play`。
+    pub fn play_sound(&mut self, name: &str, x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
+        self.pending_sounds.push(SoundRequest {
+            name: name.to_string(),
+            x,
+            y,
+            z,
+            volume,
+            pitch,
+            ui: false,
+        });
+    }
+
+    /// 源 `SoundEngine::playUI`。
+    pub fn play_ui_sound(&mut self, name: &str, volume: f32, pitch: f32) {
+        self.pending_sounds.push(SoundRequest {
+            name: name.to_string(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            volume,
+            pitch,
+            ui: true,
+        });
+    }
+
+    /// 取出本 tick 全部已解析的音效（名字 → 具体文件 + 音量 + 音调）。
+    ///
+    /// 源在 `play` 内即时解析；这里延迟到帧末，便于平台后端批量提交。
+    pub fn drain_sounds(&mut self) -> Vec<(crate::sound::SoundDesc, f32, f32)> {
+        let reqs = std::mem::take(&mut self.pending_sounds);
+        let mut out = Vec::new();
+        for r in reqs {
+            let played = if r.ui {
+                self.sound.play_ui(&r.name, r.volume, r.pitch)
+            } else {
+                self.sound.play(&r.name, r.x, r.y, r.z, r.volume, r.pitch)
+            };
+            if let Some(v) = played {
+                out.push(v);
+            }
+        }
+        out
+    }
+
     /// 源 GameMode::startDestroyBlock（创造模式一次破坏；生存累积）。
     pub fn start_destroy(&mut self) {
         if let Some((x, y, z, face)) = self.hit {
@@ -454,6 +604,63 @@ impl Game {
         }
     }
 
+    /// 源 `Minecraft.cpp:686-717` 的键盘分派（WIN32 分支）。
+    ///
+    /// - 数字键 1..9 → 选快捷栏槽（源 `:695-700`，`digit-1`）
+    /// - 其余交给 `Gui::handleKeyPressed`（源 `:692`）
+    pub fn handle_key_pressed(&mut self, key: i32) {
+        // 数字键（源 `key >= '0' && key <= '9'`）
+        if (b'0' as i32..=b'9' as i32).contains(&key) {
+            let digit = key - b'0' as i32;
+            let slot = digit - 1;
+            if (0..self.inventory_ui.num_slots() - 1).contains(&slot) {
+                self.player_mut().inventory.select_slot(slot);
+                self.selected_slot = slot;
+            }
+            return;
+        }
+        // 源 `Gui::handleKeyPressed`：c/4 前后选槽、d 打开方块选择屏
+        let mut ui = std::mem::take(&mut self.inventory_ui);
+        let mut inv = self.player().inventory.clone();
+        let action = ui.handle_key(key, &mut inv);
+        self.inventory_ui = ui;
+        self.player_mut().inventory = inv;
+        match action {
+            crate::inventory_ui::ClickAction::SelectSlot(slot) => {
+                self.selected_slot = slot;
+            }
+            crate::inventory_ui::ClickAction::OpenBlockSelection => {
+                self.open_block_selection = true;
+            }
+            crate::inventory_ui::ClickAction::None => {}
+        }
+    }
+
+    /// 源 `Gui::handleClick`：GUI 坐标下点击快捷栏。
+    pub fn handle_gui_click(
+        &mut self,
+        button: i32,
+        x: i32,
+        y: i32,
+    ) -> crate::inventory_ui::ClickAction {
+        let mut ui = std::mem::take(&mut self.inventory_ui);
+        let mut inv = self.player().inventory.clone();
+        let action = ui.handle_click(button, x, y, &mut inv);
+        self.inventory_ui = ui;
+        self.player_mut().inventory = inv;
+        match action {
+            crate::inventory_ui::ClickAction::SelectSlot(slot) => {
+                self.selected_slot = slot;
+                self.play_ui_sound("random.click", 1.0, 1.0);
+            }
+            crate::inventory_ui::ClickAction::OpenBlockSelection => {
+                self.open_block_selection = true;
+            }
+            crate::inventory_ui::ClickAction::None => {}
+        }
+        action
+    }
+
     /// 处理输入事件（返回是否需要重绘网格）。
     pub fn handle_input(&mut self, event: &InputEvent) -> bool {
         match event {
@@ -467,6 +674,7 @@ impl Game {
                         let flying = self.player().abilities.flying;
                         self.player_mut().mob.entity.no_physics = flying;
                     }
+                    self.handle_key_pressed(*key);
                 } else {
                     self.keys_down.retain(|k| k != key);
                 }
@@ -531,7 +739,21 @@ impl Game {
     }
 }
 
-/// 屏幕空间正交矩阵（GL 列主序）：(0,0) 左上，(w,h) 右下，z=0。
+/// GUI 2D 的深度跨度（源 `GameRenderer::setupGuiScreen` 的 `glOrthof(..., 2000, 3000)`）。
+pub const HUD_Z_RANGE: f32 = 2000.0;
+
+/// 屏幕空间正交矩阵（GL 列主序）：(0,0) 左上，(w,h) 右下。
+///
+/// # z 映射
+///
+/// 源在 `setupGuiScreen` 里用 `glOrthof(0, sw, sh, 0, 2000, 3000)` + `glTranslatef(0,0,-2000)`，
+/// GUI 元素画在 `blitOffset = -90` 附近。wgpu 的 NDC z 是 **[0,1]**（GL 是 [-1,1]），
+/// 若沿用 `z_ndc = -z`，`-90` 会映射到 90 并被裁剪——HUD 整层消失（S1 实机验收发现）。
+/// 这里改为把 `z ∈ [-HUD_Z_RANGE, 0]` 线性映射到 `[0, 1]`：
+/// `z_ndc = z / 2000 + 1`，`-90 → 0.955`、`0 → 1.0`、`-2000 → 0.0`。
+///
+/// 注意 HUD 管线是 `depth_compare: Always` 且不写深度，所以 z 只影响裁剪，
+/// 前后顺序完全由绘制顺序决定（与源 GUI 阶段关闭深度测试一致）。
 pub fn ortho_matrix(width: f32, height: f32) -> [f32; 16] {
     [
         2.0 / width,
@@ -544,11 +766,11 @@ pub fn ortho_matrix(width: f32, height: f32) -> [f32; 16] {
         0.0,
         0.0,
         0.0,
-        -1.0,
+        1.0 / HUD_Z_RANGE,
         0.0,
         -1.0,
         1.0,
-        0.0,
+        1.0,
         1.0,
     ]
 }
@@ -691,6 +913,12 @@ pub struct PlayApp {
     pub rebuilt: bool,
     /// 上次构建网格时玩家所在区块（源 LevelRenderer 的视距变化判定）。
     last_chunk: Option<(i32, i32)>,
+    /// 运行期纹理集（源 `Minecraft::textures`）。
+    pub textures: crate::textures::Textures,
+    /// 位图字体（源 `Minecraft::font`）。
+    pub font: crate::font::Font,
+    /// 粒子渲染的相机基向量（每帧按插值位置重算）。
+    pub particle_cam: crate::particle_render::ParticleCamera,
 }
 
 impl PlayApp {
@@ -699,7 +927,14 @@ impl PlayApp {
         &self.game
     }
 
+    /// 可变访问（用于取出待播放音效等消费型接口）。
+    pub fn game_mut(&mut self) -> &mut Game {
+        &mut self.game
+    }
+
     pub fn new(seed: i64) -> Self {
+        let textures = crate::textures::Textures::load_default();
+        let font = load_font(&textures);
         PlayApp {
             game: Game::new(seed),
             clock: FrameClock::new(),
@@ -707,7 +942,85 @@ impl PlayApp {
             dirty: true,
             rebuilt: false,
             last_chunk: None,
+            textures,
+            font,
+            particle_cam: crate::particle_render::ParticleCamera::new(0.0, 0.0, 0.0, 0.0, 0.0),
         }
+    }
+
+    /// 按当前帧插值系数刷新粒子相机（源 `ParticleEngine::render` 的 xOff/yOff/zOff）。
+    pub fn update_particle_camera(&mut self) {
+        let a = self.clock.alpha();
+        let e = &self.game.player().mob.entity;
+        let x = e.x_old + (e.x - e.x_old) * a;
+        let y = e.y_old + (e.y - e.y_old) * a;
+        let z = e.z_old + (e.z - e.z_old) * a;
+        let y_rot = e.y_rot_o + (e.y_rot - e.y_rot_o) * a;
+        let x_rot = e.x_rot_o + (e.x_rot - e.x_rot_o) * a;
+        self.particle_cam = crate::particle_render::ParticleCamera::new(x, y, z, y_rot, x_rot);
+    }
+
+    /// 源 `Gui::render` 的 HUD 批次（按纹理分组）。
+    ///
+    /// `width`/`height` 是**物理像素**的窗口尺寸（源 `minecraft->width/height`）；
+    /// HUD 内部再乘 `InvGuiScale` 得到 GUI 坐标。传 0 会让所有坐标退化到原点。
+    pub fn hud_batches(&self, width: i32, height: i32) -> Vec<crate::hud_render::HudBatch> {
+        let game = &self.game;
+        let p = game.player();
+        let inv = &p.inventory;
+        let slots = (0..9)
+            .map(|i| {
+                inv.base.get_item(i).and_then(|item| {
+                    if item.is_null() {
+                        None
+                    } else {
+                        Some(crate::hud_render::HudSlotItem {
+                            id: item.id,
+                            aux: item.aux(),
+                            count: item.count,
+                            damage: item.damage_value(),
+                            max_damage: item.max_damage(),
+                        })
+                    }
+                })
+            })
+            .collect();
+        let selected_name = inv.get_selected().and_then(|it| {
+            if it.is_null() {
+                None
+            } else {
+                Some(item_display_name(it.id))
+            }
+        });
+        let input = crate::hud_render::HudInput {
+            width,
+            height,
+            inv_gui_scale: 1.0 / 3.0,
+            can_hurt_player: !game.game_mode.creative,
+            is_survival: !game.game_mode.creative,
+            health: p.mob.health,
+            last_health: p.mob.health,
+            invulnerable_time: p.mob.entity.invulnerable_time,
+            under_water: false,
+            air_supply: p.mob.entity.air_supply,
+            selected: game.selected_slot,
+            tick_count: game.inventory_ui.tick_count,
+            messages: Vec::new(),
+            item_name_overlay_time: game.inventory_ui.item_name_overlay_time,
+            selected_item_name: selected_name,
+            slots,
+        };
+        crate::hud_render::build_hud(&input, &self.font, &crate::hud::HudLayout::default())
+    }
+
+    /// 粒子渲染批次（源 `GameRenderer.cpp:317-318` 的 `particleEngine->render`）。
+    pub fn particle_batches(&self) -> Vec<crate::hud_render::HudBatch> {
+        let world = ParticleWorld {
+            level: &self.game.level,
+        };
+        self.game
+            .particles
+            .render(&self.particle_cam, self.clock.alpha(), &world)
     }
 
     /// 每帧推进：tick + 按需重建网格。
@@ -734,6 +1047,61 @@ impl PlayApp {
     }
 }
 
+/// 纹理名 → 静态字符串（运行期纹理集的名字全部来自 `textures::name` 常量）。
+fn texture_name_static(name: &str) -> &'static str {
+    for cand in [
+        crate::textures::name::TERRAIN,
+        crate::textures::name::PARTICLES,
+        crate::textures::name::GUI,
+        crate::textures::name::GUI_ICONS,
+        crate::textures::name::GUI_ITEMS,
+        crate::textures::name::GUI_BLOCKS,
+        crate::textures::name::DIRT,
+        crate::textures::name::FONT,
+    ] {
+        if cand == name {
+            return cand;
+        }
+    }
+    crate::textures::name::TERRAIN
+}
+
+/// 从纹理集里的 `font/default.png` 推导字符宽度表（源 `Font::init`）。
+pub fn load_font(textures: &crate::textures::Textures) -> crate::font::Font {
+    let mut f = crate::font::Font::new();
+    if let Some(tex) = textures.get(crate::textures::name::FONT) {
+        f.init(tex);
+    }
+    f
+}
+
+/// 物品显示名（源 `ItemInstance::getName()` → `I18n::get(desc + ".name")`）。
+///
+/// 源查 `assets/lang/en_US.lang`；这里按 desc_id 末段做可读化回退，
+/// 真实语言表接入见任务卡差异登记。
+pub fn item_display_name(id: i32) -> String {
+    match mc_world::item_table::item(id) {
+        Some(def) => {
+            let raw = def.desc_id.trim_start_matches("item.");
+            let mut out = String::with_capacity(raw.len());
+            let mut upper = true;
+            for ch in raw.chars() {
+                if ch == '.' || ch == '_' {
+                    out.push(' ');
+                    upper = true;
+                } else if upper {
+                    out.extend(ch.to_uppercase());
+                    upper = false;
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        }
+        None => format!("Item {id}"),
+    }
+}
+
 /// 渲染器（持有 GPU 资源）。
 pub struct Renderer {
     pub pipeline: RenderPipeline,
@@ -744,6 +1112,8 @@ pub struct Renderer {
     pub bind_group: wgpu::BindGroup,
     pub width: u32,
     pub height: u32,
+    /// HUD/粒子批次用的每纹理绑定组（源 `loadAndBindTexture` 的 GPU 等价物）。
+    pub hud_bind_groups: Vec<(&'static str, wgpu::BindGroup)>,
 }
 
 impl Renderer {
@@ -752,22 +1122,43 @@ impl Renderer {
         width: u32,
         height: u32,
         color_format: wgpu::TextureFormat,
+        textures: &crate::textures::Textures,
     ) -> Self {
-        // 程序化生成 256x256 图集（源 terrain.png 缺失时的占位；差异登记 D-3）
+        // 真实地形图集（源 terrain.png）；缺失时 Textures 已回退程序化占位（D-3）
+        let terrain = textures
+            .get(crate::textures::name::TERRAIN)
+            .cloned()
+            .unwrap_or_else(|| mc_render::texture::TextureAtlas {
+                width: crate::atlas::ATLAS_SIZE,
+                height: crate::atlas::ATLAS_SIZE,
+                rgba: crate::atlas::procedural_atlas(),
+            });
         let pipeline = ctx.create_pipeline_for(
-            &crate::atlas::procedural_atlas(),
-            256,
-            256,
+            &terrain.rgba,
+            terrain.width,
+            terrain.height,
             color_format,
             wgpu::TextureFormat::Depth32Float,
         );
-        let hud_pipeline = ctx.create_pipeline_for(
-            &crate::atlas::procedural_atlas(),
-            256,
-            256,
+        // HUD/粒子走 2D 管线：不参与深度测试、不写深度、不剔除（源 setupGuiScreen 之后
+        // GUI 阶段的 glDisable(GL_DEPTH_TEST) + glDepthMask(false) + 关 CULL_FACE）
+        let hud_pipeline = ctx.create_hud_pipeline_for(
+            &terrain.rgba,
+            terrain.width,
+            terrain.height,
             color_format,
             wgpu::TextureFormat::Depth32Float,
         );
+        // 每个运行期纹理一个绑定组（源按名字绑定）
+        let hud_bind_groups: Vec<(&'static str, wgpu::BindGroup)> = textures
+            .iter()
+            .map(|(name, atlas)| {
+                (
+                    texture_name_static(name),
+                    ctx.create_bind_group_with_atlas(&hud_pipeline, atlas),
+                )
+            })
+            .collect();
         let depth = create_depth(ctx, width, height);
         let bind_group =
             ctx.create_bind_group(&pipeline, &pipeline.texture_view, &pipeline.sampler);
@@ -784,7 +1175,17 @@ impl Renderer {
             bind_group,
             width,
             height,
+            hud_bind_groups,
         }
+    }
+
+    /// 按纹理名取 HUD 绑定组（源 `textures->loadAndBindTexture(name)`）。
+    pub fn hud_bind_group_for(&self, name: &str) -> &wgpu::BindGroup {
+        self.hud_bind_groups
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, g)| g)
+            .unwrap_or(&self.hud_bind_group)
     }
 
     pub fn resize(&mut self, ctx: &GpuContext, width: u32, height: u32) {

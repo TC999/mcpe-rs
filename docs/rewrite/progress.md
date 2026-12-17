@@ -1171,3 +1171,74 @@
 | 验证 | workspace clippy -D warnings 全绿；`tools/golden/verify.py` OK（168 files） |
 | 已知未覆盖 | 粒子/音效、GUI 图标纹理、文字渲染 |
 | 下一步 | S1 收尾验收记录与后续 GUI/音效卡 |
+
+
+---
+
+## M4 证据（PORT-CLIENT-120 · 粒子系统）
+
+| 项 | 结果 |
+|---|---|
+| 模块 | `particle.rs`（基类 + 6 子类 tick 分派）、`particle_render.rs`（相机基向量 + 四边形）、`particle_engine.rs`（分桶/tick/destroy/crack/render） |
+| golden | `tests/golden/client/particle.json`：6 组 base UV + 4 组 terrain UV + 4 组相机基向量 + 3 组四边形（18 顶点） |
+| 对拍 | `cargo test -p mc-client --test golden_particle` **2/2**（UV 与顶点位串逐位一致） |
+| 变异锚点 | `0.999f/16` 收缩、`uo/4` 子 tile 步长、`-za*sin(xRot)` 的符号、顶点序 |
+| 关键发现 | `ParticleEngine::destroy` 的 `yy` 循环从 **1** 开始 → 3×2×3 = 18 个碎屑（不是 27）；`crack` 的位置抖动用的是引擎自身的 `random`，与 `sharedRandom` 不同源 |
+| 差异 | D-7：源两个随机源时间播种不可复现，改为显式注入 `Random`；WaterDrop/Splash 父类源文件缺失，未移植 |
+
+---
+
+## M4 证据（PORT-CLIENT-121 · GUI 图标纹理 + HUD 绘制批次）
+
+| 项 | 结果 |
+|---|---|
+| 模块 | `textures.rs`（运行期纹理集）、`asset_paths.rs`（资源查找）、`hud_render.rs`（按纹理分组的绘制批次）、`build.rs`（构建期资源复制） |
+| 资源 | `assets/images/terrain.png`(256²)、`particles.png`(128²)、`gui/gui.png`(256²)、`gui/icons.png`(256²)、`gui/items.png`(256²)、`gui/gui_blocks.png`(512²)、`font/default.png`(128²) 全部就位 |
+| 部署 | `build.rs` 复制 128 个运行期资源文件到 `target/<profile>/assets`（用户提示的「assets 复制到程序同目录」） |
+| golden | `tests/golden/client/hud_icon.json`：8 闪烁 + 6 气泡 + 7 透明度 + 6 组 blit 顶点（准星/两段快捷栏/选中框/3 颗心） |
+| 对拍 | `cargo test -p mc-client --test golden_hud_icon` **2/2** |
+| 关键发现 | **准星用整数除法** `screenWidth/2`（Gui.cpp:509），浮点 `/2.0` 会差 0.5px；**选中框仍在 `glColor4f2(1,1,1,.5)` 状态**（:734 才复位），所以 alpha 是 0x80 不是 0xFF |
+| 差异 | D-3 保留：`terrain.png` 缺失时回退程序化图集；物品名走 desc_id 可读化回退 |
+
+---
+
+## M4 证据（PORT-CLIENT-122 · 完整物品栏交互）
+
+| 项 | 结果 |
+|---|---|
+| 模块 | `inventory_ui.rs`（快捷栏点击/按键/长按丢弃/闪烁）、`block_selection.rs`（创造模式方块选择屏） |
+| 接线 | 数字键 1..9 选槽、`c`/`4` 前后选槽、`d` 开方块选择屏（Minecraft.cpp:692-717 的 WIN32 分支） |
+| golden | `tests/golden/client/block_selection.json`：2 种布局 + 2 组槽位 y + 6 组命中 + 4 组允许 + 2 组底板几何 |
+| 对拍 | `cargo test -p mc-client --test golden_block_selection` **2/2** |
+| 单元 | `inventory_ui::tests` 6 项（点击选槽/开屏、按键边界、40 tick 丢弃、最后一格不丢、闪烁 200ms 失效、进度条高度）、`block_selection::tests` 9 项 |
+| 关键发现 | `getSlotIdAt` 的 y 只接受 `[sh-19, sh]`，而 `getSlotPos` 返回的 y 是 `sh-22`——**槽位顶部 3px 不命中**（源行为）；`init` 的选中项回溯在找不到时**不重置**为 0 |
+
+---
+
+## M4 证据（PORT-CLIENT-123 · 文字渲染接入 + 音效引擎）
+
+| 项 | 结果 |
+|---|---|
+| 模块 | `sound.rs`（SoundRepository + SoundEngine 的播放判定与距离衰减） |
+| 文字 | HUD 的数量文字/消息/选中物品名全部走 `font/default.png` 推导的真实字体（`drawShadow` 双遍） |
+| 接线 | `Game::play_sound` / `play_ui_sound` / `drain_sounds`；破坏方块触发 `random.pop`；选槽触发 `random.click` |
+| 单元 | `sound::tests` 5 项（衰减三点 0/16/32、静音、未知音效、44 个名字的注册、playUI 不衰减） |
+| 音效表 | 源 `SoundEngine::init` 的 44 个名字 / 108 个 `.m4a` 文件全部登记 |
+| 差异 | 音频后端未接入（02 §12 白名单含 `kira`，需 ADR）；AAC 解码与播放留在平台层 |
+
+---
+
+## M4 收尾（2026-12-16 · 本轮）
+
+| 项 | 结果 |
+|---|---|
+| 交付 | GUI 图标纹理、文字渲染、粒子、音效引擎、完整物品栏交互（快捷栏 + 方块选择屏） |
+| 未移植 | **Creeper**：源 `Creeper.cpp` 实为 Spider 代码（PORT-WORLD-039 已登记），无可提取实现，保持未移植 |
+| 门禁 | `cargo fmt --check` ✅ / `cargo clippy --workspace --all-targets -- -D warnings` ✅ / `cargo test -p mc-client`（124 个测试二进制、215 用例）✅ / `cargo test -p mc-world` ✅ / `cargo test -p mc-render -- --skip offscreen_` ✅ / `python tools/golden/verify.py`（168 files）✅ |
+| golden 新增 | `client/particle.json`、`client/hud_icon.json`、`client/block_selection.json` |
+| 注 | `gpu_render` 的两个 offscreen 基线在本机死锁（PORT-WORLD-025 已如实登记），与本轮改动无关，按既有口径 `--skip offscreen_` 执行 |
+| 工具链修复 | `build/golden` 的 CMake 缓存指向 Hostx86/x86 的 cl.exe，导致链接期 146 个符号不匹配；重配为 `HostX64/x64/cl.exe` 后正常 |
+| 实机 | `build/s2_hud_final.png`（PrintWindow 截图）：10 颗真实心形图标、准星、快捷栏底板与选中框全部按 `gui/icons.png` / `gui/gui.png` 正确采样 |
+| 实机发现 1 | HUD 的 `blitOffset = -90` 经 `z_ndc = -z` 映射到 NDC z=90，被 wgpu 的 [0,1] 裁剪 → **整层 HUD 消失**。改为 `z_ndc = z/2000 + 1`（对应源 `glOrthof(..., 2000, 3000)` 的深度跨度） |
+| 实机发现 2 | HUD 复用 3D 管线会被深度测试拒绝（同 z 批次 `Less` 失败）。新增 `create_hud_pipeline_for`：`depth_compare: Always` + 不写深度 + 不剔除，对应源 GUI 阶段的 `glDisable(GL_DEPTH_TEST)` |
+| 实机发现 3 | `hud_batches()` 初版传入 `width=0, height=0`，所有 GUI 坐标退化到原点、HUD 挤在左上角。必须传**物理像素**窗口尺寸 |

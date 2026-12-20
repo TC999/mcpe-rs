@@ -917,6 +917,8 @@ pub struct PlayApp {
     pub textures: crate::textures::Textures,
     /// 位图字体（源 `Minecraft::font`）。
     pub font: crate::font::Font,
+    /// 语言表（源 `I18n::_strings`，PORT-CLIENT-124）。
+    pub i18n: crate::i18n::I18n,
     /// 粒子渲染的相机基向量（每帧按插值位置重算）。
     pub particle_cam: crate::particle_render::ParticleCamera,
 }
@@ -935,6 +937,8 @@ impl PlayApp {
     pub fn new(seed: i64) -> Self {
         let textures = crate::textures::Textures::load_default();
         let font = load_font(&textures);
+        let mut i18n = crate::i18n::I18n::new();
+        i18n.load_language("en_US");
         PlayApp {
             game: Game::new(seed),
             clock: FrameClock::new(),
@@ -944,6 +948,7 @@ impl PlayApp {
             last_chunk: None,
             textures,
             font,
+            i18n,
             particle_cam: crate::particle_render::ParticleCamera::new(0.0, 0.0, 0.0, 0.0, 0.0),
         }
     }
@@ -989,7 +994,7 @@ impl PlayApp {
             if it.is_null() {
                 None
             } else {
-                Some(item_display_name(it.id))
+                Some(item_display_name(&self.i18n, &it))
             }
         });
         let input = crate::hud_render::HudInput {
@@ -1077,9 +1082,19 @@ pub fn load_font(textures: &crate::textures::Textures) -> crate::font::Font {
 
 /// 物品显示名（源 `ItemInstance::getName()` → `I18n::get(desc + ".name")`）。
 ///
-/// 源查 `assets/lang/en_US.lang`；这里按 desc_id 末段做可读化回退，
-/// 真实语言表接入见任务卡差异登记。
-pub fn item_display_name(id: i32) -> String {
+/// 源查 `assets/lang/en_US.lang`；语言表为空（资产缺失）时回退到旧的可读化占位（差异 D-1）。
+pub fn item_display_name(
+    i18n: &crate::i18n::I18n,
+    item: &mc_world::item_instance::ItemInstance,
+) -> String {
+    if i18n.is_empty() {
+        return readable_item_name(item.id);
+    }
+    i18n.get_or_fallback(&format!("{}.name", item.description_id()))
+}
+
+/// 语言表缺失时的可读化回退（旧行为；源无此分支）。
+fn readable_item_name(id: i32) -> String {
     match mc_world::item_table::item(id) {
         Some(def) => {
             let raw = def.desc_id.trim_start_matches("item.");

@@ -62,6 +62,7 @@ pub mod held_item_id;
 pub mod hoe_item;
 pub mod hud;
 pub mod hud_render;
+pub mod i18n;
 pub mod input_dispatch;
 pub mod inventory_pane;
 pub mod inventory_tool;

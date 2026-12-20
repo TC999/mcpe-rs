@@ -22,6 +22,36 @@ const NBT_ID: &str = "id";
 const NBT_COUNT: &str = "Count";
 const NBT_DAMAGE: &str = "Damage";
 
+/// 源 `DyePowderItem::COLOR_DESCS`（DyePowderItem.cpp:14-16）。
+static DYE_COLOR_DESCS: [&str; 16] = [
+    "black",
+    "red",
+    "green",
+    "brown",
+    "blue",
+    "purple",
+    "cyan",
+    "silver",
+    "gray",
+    "pink",
+    "lime",
+    "yellow",
+    "lightBlue",
+    "magenta",
+    "orange",
+    "white",
+];
+
+/// 源 `StoneSlabTile::SLAB_NAMES`（StoneSlabTile.cpp:7-9）。
+static SLAB_NAMES: [&str; 6] = [
+    "stone",
+    "sand",
+    "wood",
+    "cobble",
+    "brick",
+    "smoothStoneBrick",
+];
+
 impl ItemInstance {
     /// 源 `ItemInstance(int id, int count, int damage)`（ItemInstance.cpp:34-36）。
     pub fn new(id: i32, count: i32, damage: i32) -> Self {
@@ -230,12 +260,52 @@ impl ItemInstance {
             .unwrap_or(false)
     }
 
-    /// 源 `getDescriptionId()`（:196-198）。
-    pub fn description_id(&self) -> &'static str {
+    /// 源 `getDescriptionId()`（ItemInstance.cpp:196-198）。
+    ///
+    /// `id ? Item::items[id]->getDescriptionId(this) : "EmptyItemInstance"`：虚派发到
+    /// `Item::getDescriptionId(const ItemInstance*) const` 的覆写：
+    /// - TileItem（含 AuxData/Sapling/Leaf 子类）：`Tile::tiles[tileId]->getDescriptionId()`
+    ///   → `tile_table::tile_description_id(tileId)`；
+    /// - ClothTileItem：`tile.cloth` + "." + COLOR_DESCS[(~aux) & 0xf]
+    ///   （ClothTileItem.h:32-34）；
+    /// - StoneSlabTileItem：`tile.stoneSlab` + "." + SLAB_NAMES[clamp(aux,0,5)]
+    ///   （StoneSlabTileItem.h:35-41）；
+    /// - DyePowderItem：`item.dyePowder` + "." + COLOR_DESCS[clamp(aux,0,15)]
+    ///   （DyePowderItem.cpp:35-39）；
+    /// - 其余（含 CoalItem：源 CoalItem.h:21 的 `getDescriptionId(ItemInstance*)`
+    ///   不带 `const`，不构成对虚函数的覆写，经 `Item*` 调用走基类实现）返回
+    ///   `Item::descriptionId`（item_table 的 `desc_id`）。
+    pub fn description_id(&self) -> String {
         if self.id == 0 {
-            return "EmptyItemInstance";
+            return "EmptyItemInstance".to_string();
         }
-        item(self.id).map(|d| d.desc_id).unwrap_or("")
+        let Some(def) = item(self.id) else {
+            return String::new();
+        };
+        match def.kind {
+            ItemKind::Tile { parent } | ItemKind::AuxTile { parent } => {
+                crate::tile_table::tile_description_id(parent as u8).to_string()
+            }
+            ItemKind::SaplingTile | ItemKind::LeafTile => {
+                crate::tile_table::tile_description_id(def.id as u8).to_string()
+            }
+            ItemKind::ClothTile => {
+                let idx = ((!self.aux_value) & 0xf) as usize;
+                format!("tile.cloth.{}", DYE_COLOR_DESCS[idx])
+            }
+            ItemKind::SlabTile => {
+                let mut aux = self.aux_value;
+                if aux < 0 || aux as usize >= SLAB_NAMES.len() {
+                    aux = 0;
+                }
+                format!("tile.stoneSlab.{}", SLAB_NAMES[aux as usize])
+            }
+            ItemKind::DyePowder => {
+                let idx = self.aux_value.clamp(0, 15) as usize;
+                format!("item.dyePowder.{}", DYE_COLOR_DESCS[idx])
+            }
+            _ => def.desc_id.to_string(),
+        }
     }
 
     /// 源 save(compoundTag)（:231-236）：putShort(id) + putByte(Count) + putShort(Damage)。

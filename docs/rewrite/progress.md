@@ -1242,3 +1242,21 @@
 | 实机发现 1 | HUD 的 `blitOffset = -90` 经 `z_ndc = -z` 映射到 NDC z=90，被 wgpu 的 [0,1] 裁剪 → **整层 HUD 消失**。改为 `z_ndc = z/2000 + 1`（对应源 `glOrthof(..., 2000, 3000)` 的深度跨度） |
 | 实机发现 2 | HUD 复用 3D 管线会被深度测试拒绝（同 z 批次 `Less` 失败）。新增 `create_hud_pipeline_for`：`depth_compare: Always` + 不写深度 + 不剔除，对应源 GUI 阶段的 `glDisable(GL_DEPTH_TEST)` |
 | 实机发现 3 | `hud_batches()` 初版传入 `width=0, height=0`，所有 GUI 坐标退化到原点、HUD 挤在左上角。必须传**物理像素**窗口尺寸 |
+
+---
+
+## M4 证据（PORT-CLIENT-124 · I18n 语言表接入）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 关闭 PORT-CLIENT-121/123 的差异「物品名 I18n 另卡」；新增 `mc-client::i18n`（loadLanguage/fillTranslations/get/getDescriptionString） |
+| 描述 id | `mc-world::item_instance::description_id()` 补全虚派发表（TileItem/Aux/Sapling/Leaf/Cloth/Slab/Dye/Coal）；`tile_table::TILE_DESC_IDS` 由 `extract_tiles.py` 从 Tile.cpp 提取（89 项） |
+| 接线 | `PlayApp::i18n` 启动加载 `lang/en_US.lang`；`item_display_name` 走真实语言表（空表回退旧可读化占位，D-1） |
+| 资源 | `build.rs` 复制清单加 `lang/en_US.lang`（129 个文件） |
+| golden | 新增 `client/i18n.json`（parse 8 / load 7 / desc_id 26 / desc_string 26 / name 26 = 93 条）；manifest files 168 → 169 |
+| 变异 | 10/10 捕获（初跑 slab 越界钳制 `>=`→`>` 漏网，补 `{44,6}` 用例后捕获） |
+| 测试 | `golden_i18n` 1/1；`mc-client --lib i18n` 6/6；`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test -p mc-client`、`cargo test -p mc-world`、`verify.py` 全绿 |
+| 关键发现 | `std::map::insert` 不覆盖已存在键 → `fillTranslations` 的重复键**首次出现**胜出（overwrite 对重复键无效） |
+| 关键发现 | `CoalItem::getDescriptionId(ItemInstance*)` 不带 const → 不覆写虚方法 → 经 `Item*` 调用恒 `item.coal`（aux=1 也不返回 charcoal） |
+| 关键发现 | cloth 颜色索引为 `(~aux) & 0xf`（aux=0 → white，aux=1 → orange）；slab 越界/负 aux 钳到 0 |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-124.md` |

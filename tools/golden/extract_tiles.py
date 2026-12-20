@@ -142,6 +142,9 @@ def extract():
         lb = re.search(r'setLightBlock\(\s*(\d+)\s*\)', stmt)
         le = re.search(r'setLightEmission\(\s*([^)]+?)\s*\)', stmt)
         mat = re.search(r'Material::(\w+)', stmt)
+        # 源 `Tile::setDescriptionId`（Tile.cpp:653-657）：descriptionId = "tile." + id；
+        # 未调用时 descriptionId 为空串（Tile.h:386 默认构造）。
+        de = re.search(r'setDescriptionId\("([^"]*)"\)', stmt)
 
         # 模拟源的 setter 语义（Tile.cpp:681-692）：
         #   setDestroyTime(v): destroySpeed = v;
@@ -173,6 +176,7 @@ def extract():
             'explosionResistance': explosion,
             'lightBlock': int(lb.group(1)) if lb else None,
             'lightEmissionExpr': le.group(1) if le else None,
+            'descName': de.group(1) if de else '',
             'srcLine': st,
         })
     return entries
@@ -207,6 +211,9 @@ assert by_id[1]['destroySpeed'] == 1.5, 'rock destroySpeed'
 assert len(entries) >= 80, f'条目过少 {len(entries)}'
 by_class = {e['id']: e['class'] for e in entries}
 assert by_class[18] == 'LeafTile', 'id=18 应为 LeafTile'
+assert by_id[1]['descName'] == 'stone', 'id=1 描述名 '
+assert by_id[35]['descName'] == 'cloth', 'id=35 描述名 '
+assert by_id[95]['descName'] == '' and by_id[255]['descName'] == '', 'id=95/255 无描述名'
 assert CLASS_MATERIAL['LeafTile'] == 'leaves'
 assert CLASS_MATERIAL['FenceTile'] == 'wood'
 
@@ -234,6 +241,13 @@ for e in sorted(entries, key=lambda x: x['id']):
     lb = e['lightBlock'] if e['lightBlock'] is not None else -1
     le = e['lightEmission']
     rows.append('    ({}, materials::{}, {}, {}, {}, {}),'.format(e['id'], mat, ds, ex, lb, le))
+
+# 源 Tile::descriptionId（Tile.cpp:653-657："tile." + id；未调用 setDescriptionId 为空串）。
+# PORT-CLIENT-124：I18n 物品名/描述串。
+desc_rows = []
+for e in sorted(entries, key=lambda x: x['id']):
+    full = ('tile.' + e['descName']) if e['descName'] else ''
+    desc_rows.append('    ({}, "{}"),'.format(e['id'], full))
 
 rs = '''//! 方块属性表（由 `tools/golden/extract_tiles.py` 从源生成，请勿手改）。
 //!
@@ -308,7 +322,23 @@ pub fn tile(id: u8) -> Option<TileDef> {{
         light_emission: t.5,
     }})
 }}
-'''.format(count=len(rows), rows='\n'.join(rows))
+
+/// 源 `Tile::descriptionId`（`Tile::setDescriptionId` 写入：`"tile." + name`）。
+///
+/// 未调用 `setDescriptionId` 的方块（95、255）为空串（`Tile.h:386` 默认构造）。
+pub static TILE_DESC_IDS: [(u8, &str); {count}] = [
+{desc_rows}
+];
+
+/// 源 `Tile::getDescriptionId()`（`Tile.cpp:664-667`）：返回 `descriptionId`。
+pub fn tile_description_id(id: u8) -> &'static str {{
+    TILE_DESC_IDS
+        .iter()
+        .find(|t| t.0 == id)
+        .map(|t| t.1)
+        .unwrap_or("")
+}}
+'''.format(count=len(rows), rows='\n'.join(rows), desc_rows='\n'.join(desc_rows))
 
 OUT_RS.parent.mkdir(parents=True, exist_ok=True)
 OUT_RS.write_text(rs + appendix, encoding='utf-8')

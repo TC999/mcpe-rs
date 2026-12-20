@@ -160,6 +160,110 @@ pub fn tile(id: u8) -> Option<TileDef> {
     })
 }
 
+/// 源 `Tile::descriptionId`（`Tile::setDescriptionId` 写入：`"tile." + name`）。
+///
+/// 未调用 `setDescriptionId` 的方块（95、255）为空串（`Tile.h:386` 默认构造）。
+pub static TILE_DESC_IDS: [(u8, &str); 89] = [
+    (1, "tile.stone"),
+    (2, "tile.grass"),
+    (3, "tile.dirt"),
+    (4, "tile.stonebrick"),
+    (5, "tile.wood"),
+    (6, "tile.sapling"),
+    (7, "tile.bedrock"),
+    (8, "tile.water"),
+    (9, "tile.water"),
+    (10, "tile.lava"),
+    (11, "tile.lava"),
+    (12, "tile.sand"),
+    (13, "tile.gravel"),
+    (14, "tile.oreGold"),
+    (15, "tile.oreIron"),
+    (16, "tile.oreCoal"),
+    (17, "tile.log"),
+    (18, "tile.leaves"),
+    (20, "tile.glass"),
+    (21, "tile.oreLapis"),
+    (22, "tile.blockLapis"),
+    (24, "tile.sandStone"),
+    (26, "tile.bed"),
+    (30, "tile.web"),
+    (31, "tile.tallgrass"),
+    (35, "tile.cloth"),
+    (37, "tile.flower"),
+    (38, "tile.rose"),
+    (39, "tile.mushroom"),
+    (40, "tile.mushroom"),
+    (41, "tile.blockGold"),
+    (42, "tile.blockIron"),
+    (43, "tile.stoneSlab"),
+    (44, "tile.stoneSlab"),
+    (45, "tile.brick"),
+    (46, "tile.tnt"),
+    (47, "tile.bookshelf"),
+    (48, "tile.stoneMoss"),
+    (49, "tile.obsidian"),
+    (50, "tile.torch"),
+    (51, "tile.fire"),
+    (53, "tile.stairsWood"),
+    (54, "tile.chest"),
+    (56, "tile.oreDiamond"),
+    (57, "tile.blockDiamond"),
+    (58, "tile.workbench"),
+    (59, "tile.crops"),
+    (60, "tile.farmland"),
+    (61, "tile.furnace"),
+    (62, "tile.furnace"),
+    (63, "tile.sign"),
+    (64, "tile.doorWood"),
+    (65, "tile.ladder"),
+    (67, "tile.stairsStone"),
+    (68, "tile.sign"),
+    (71, "tile.doorIron"),
+    (73, "tile.oreRedstone"),
+    (74, "tile.oreRedstone"),
+    (78, "tile.snow"),
+    (79, "tile.ice"),
+    (80, "tile.snow"),
+    (81, "tile.cactus"),
+    (82, "tile.clay"),
+    (83, "tile.reeds"),
+    (85, "tile.fence"),
+    (87, "tile.hellrock"),
+    (89, "tile.lightgem"),
+    (95, ""),
+    (96, "tile.trapdoor"),
+    (98, "tile.stonebricksmooth"),
+    (102, "tile.thinGlass"),
+    (103, "tile.melon"),
+    (105, "tile.pumpkinStem"),
+    (107, "tile.fenceGate"),
+    (108, "tile.stairsBrick"),
+    (109, "tile.stairsStoneBrickSmooth"),
+    (112, "tile.netherBrick"),
+    (114, "tile.stairsNetherBrick"),
+    (128, "tile.stairsSandStone"),
+    (155, "tile.quartzBlock"),
+    (156, "tile.stairsQuartz"),
+    (245, "tile.stonecutter"),
+    (246, "tile.glowingobsidian"),
+    (247, "tile.netherreactor"),
+    (248, "tile.info_update"),
+    (249, "tile.info_update"),
+    (253, "tile.grass"),
+    (254, "tile.leaves"),
+    (255, ""),
+];
+
+/// 源 `Tile::getDescriptionId()`（`Tile.cpp:664-667`）：返回 `descriptionId`。
+pub fn tile_description_id(id: u8) -> &'static str {
+    TILE_DESC_IDS
+        .iter()
+        .find(|t| t.0 == id)
+        .map(|t| t.1)
+        .unwrap_or("")
+}
+
 /// 非实心方块 ID（源 `Tile::solid[id] = false`）。
 ///
 /// 由各子类覆写 `isSolidRender()` 返回 false 决定。

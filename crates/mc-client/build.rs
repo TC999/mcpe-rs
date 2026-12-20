@@ -58,6 +58,7 @@ fn main() {
         "images/gui/background.png",
         "images/gui/touchgui.png",
         "font/default.png",
+        "lang/en_US.lang",
     ];
     let dirs = ["images/mob", "sound/aac"];
 

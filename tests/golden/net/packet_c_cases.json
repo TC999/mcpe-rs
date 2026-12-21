@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {"args": "90|8", "case": "moveentity_write", "i": 0, "op": "state"},
+    {"args": "|0;00000000;00000000;00000000;00000000;00000000;0", "case": "moveentity_read", "i": 0, "op": "state"},
+    {"args": "930000002a3fc0000042808000c070000042b40000c2340000|200", "case": "moveentityposrot_write", "i": 0, "op": "state"},
+    {"args": "0000002a3fc0000042808000c070000042b40000c2340000|42;3fc00000;42808000;c0700000;42b40000;c2340000", "case": "moveentityposrot_read", "i": 0, "op": "state"},
+    {"args": "94000000073fc0000042808000c070000042b48000c2360000|200", "case": "moveplayer_write", "i": 0, "op": "state"},
+    {"args": "000000073fc0000042808000c070000042b48000c2360000|7;3fc00000;42808000;c0700000;42b48000;c2360000", "case": "moveplayer_read", "i": 0, "op": "state"},
+    {"args": "8c0000002a2c3fc0000042808000c0700000000000011f40f06079e0|224", "case": "addentity_write", "i": 0, "op": "state"},
+    {"args": "0000002a2c3fc0000042808000c0700000000000011f40f06079e0|42;44;3fc00000;42808000;c0700000;1;3f800000;bf000000;4079999a", "case": "addentity_read", "i": 0, "op": "state"},
+    {"args": "8c000000070a3f000000428c00004000000000000000|176", "case": "addentity_nomove_write", "i": 0, "op": "state"},
+    {"args": "000000070a3f000000428c00004000000000000000|7;10;3f000000;428c0000;40000000;0;00000000;00000000;00000000", "case": "addentity_nomove_read", "i": 0, "op": "state"},
+    {"args": "8e0000002a01000100033fc0000042808000c0700000fb0007|200", "case": "additementity_write", "i": 0, "op": "state"},
+    {"args": "0000002a01000100033fc0000042808000c0700000fb0007|42;256;1;3;3fc00000;42808000;c0700000;-5;0;7", "case": "additementity_read", "i": 0, "op": "state"},
+    {"args": "980000002a0000000a00000040ffffffec0000000200054b65626162|224", "case": "addpainting_write", "i": 0, "op": "state"},
+    {"args": "0000002a0000000a00000040ffffffec0000000200054b65626162|42;10;64;-20;2;Kebab", "case": "addpainting_read", "i": 0, "op": "state"},
+    {"args": "8a0000002a1122334455667788|104", "case": "removeplayer_write", "i": 0, "op": "state"},
+    {"args": "0000002a1122334455667788|42;1234605616436508552", "case": "removeplayer_read", "i": 0, "op": "state"},
+    {"args": "9f0000002a01040003|72", "case": "playerequipment_write", "i": 0, "op": "state"},
+    {"args": "0000002a01040003|42;260;3", "case": "playerequipment_read", "i": 0, "op": "state"},
+    {"args": "a00000002a01020304|72", "case": "playerarmorequipment_write", "i": 0, "op": "state"},
+    {"args": "0000002a01020304|42;1;2;3;4", "case": "playerarmorequipment_read", "i": 0, "op": "state"},
+    {"args": "a4|8", "case": "updatearmor_write", "i": 0, "op": "state"},
+    {"args": "|ok", "case": "updatearmor_read", "i": 0, "op": "state"}
+  ]
+}

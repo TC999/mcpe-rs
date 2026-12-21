@@ -1116,6 +1116,507 @@ fn read_data_string(bs: &mut BitStream) -> Option<String> {
     Some(String::from_utf8_lossy(&buf[..end]).into_owned())
 }
 
+/// 源 `MoveEntityPacket`（MoveEntityPacket.h:6-28）：基类 `write` 只写包 id（PACKET_MOVEENTITY），
+/// `read` 为空（源注释：`PACKET_MOVEENTITY is unknown and undefined (and not used)`）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MoveEntityPacket {
+    pub entity_id: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub x_rot: f32,
+    pub y_rot: f32,
+    pub has_rot: bool,
+}
+
+impl MoveEntityPacket {
+    /// 源 `write`（MoveEntityPacket.h:13-16）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::MOVEENTITY);
+    }
+
+    /// 源 `read`（MoveEntityPacket.h:18）：空。
+    pub fn read(_bs: &mut BitStream) -> Self {
+        Self::default()
+    }
+}
+
+/// 源 `MoveEntityPacket_PosRot`（MoveEntityPacket.h:30-68）：包 id 用 `PACKET_MOVEENTITY_POSROT`。
+/// 字段写出顺序：entityId, x, y, z, **yRot, xRot**。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveEntityPacketPosRot {
+    pub entity_id: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub x_rot: f32,
+    pub y_rot: f32,
+    pub has_rot: bool,
+}
+
+impl Default for MoveEntityPacketPosRot {
+    fn default() -> Self {
+        MoveEntityPacketPosRot {
+            entity_id: 0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            x_rot: 0.0,
+            y_rot: 0.0,
+            has_rot: true,
+        }
+    }
+}
+
+impl MoveEntityPacketPosRot {
+    /// 源 `write`（MoveEntityPacket.h:53-63）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::MOVEENTITY_POSROT);
+        bs.write_i32(self.entity_id);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_f32(self.y_rot);
+        bs.write_f32(self.x_rot);
+    }
+
+    /// 源 `read`（MoveEntityPacket.h:65-73）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y_rot = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x_rot = v;
+        }
+        p
+    }
+}
+
+/// 源 `MovePlayerPacket`（MovePlayerPacket.h:6-50）：字段写出顺序 entityId,x,y,z,**yRot,xRot**。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MovePlayerPacket {
+    pub entity_id: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub x_rot: f32,
+    pub y_rot: f32,
+}
+
+impl MovePlayerPacket {
+    /// 源 `write`（MovePlayerPacket.h:26-37）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::MOVEPLAYER);
+        bs.write_i32(self.entity_id);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_f32(self.y_rot);
+        bs.write_f32(self.x_rot);
+    }
+
+    /// 源 `read`（MovePlayerPacket.h:39-50）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y_rot = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x_rot = v;
+        }
+        p
+    }
+}
+
+/// 源 `AddEntityPacket`（AddEntityPacket.h:8-97）。
+///
+/// 写：`entityId; (uchar)type; x,y,z; _data; [若 _data>0：3 个 short 速度]`。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AddEntityPacket {
+    pub entity_id: i32,
+    /// 源 `int type`（线上是 `unsigned char` 截断）。
+    pub type_: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub xd: f32,
+    pub yd: f32,
+    pub zd: f32,
+    /// 源私有字段 `_data`（访问器 `data()`）；`> 0` 时携带速度。
+    pub data: i32,
+}
+
+impl AddEntityPacket {
+    /// 源 `hasMovementData()`（AddEntityPacket.h:92-94）。
+    pub fn has_movement_data(&self) -> bool {
+        self.data > 0
+    }
+
+    /// 源 `write`（AddEntityPacket.h:29-54）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADDENTITY);
+        bs.write_i32(self.entity_id);
+        bs.write_u8(self.type_ as u8);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_i32(self.data);
+        if self.has_movement_data() {
+            const M: f32 = 3.9;
+            let xa = (8000.0f32 * self.xd.clamp(-M, M)) as i16;
+            let ya = (8000.0f32 * self.yd.clamp(-M, M)) as i16;
+            let za = (8000.0f32 * self.zd.clamp(-M, M)) as i16;
+            bs.write_i16(xa);
+            bs.write_i16(ya);
+            bs.write_i16(za);
+        }
+    }
+
+    /// 源 `read`（AddEntityPacket.h:56-79）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.type_ = v as i32;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.data = v;
+        }
+        if p.has_movement_data() {
+            if let Some(v) = bs.read_i16() {
+                p.xd = v as f32 / 8000.0f32;
+            }
+            if let Some(v) = bs.read_i16() {
+                p.yd = v as f32 / 8000.0f32;
+            }
+            if let Some(v) = bs.read_i16() {
+                p.zd = v as f32 / 8000.0f32;
+            }
+        }
+        p
+    }
+}
+
+/// 源 `AddItemEntityPacket`（AddItemEntityPacket.h:10-72）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AddItemEntityPacket {
+    pub id: i32,
+    pub item_id: i16,
+    pub item_count: u8,
+    pub aux_value: i16,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// 源私有 `signed char _xa/_ya/_za`：速度 × 128 的量化值；由访问器 `xa()` 还原。
+    pub xa: i8,
+    pub ya: i8,
+    pub za: i8,
+}
+
+impl Default for AddItemEntityPacket {
+    fn default() -> Self {
+        AddItemEntityPacket {
+            id: 0,
+            item_id: 0,
+            item_count: 0,
+            aux_value: 0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            xa: 0,
+            ya: 0,
+            za: 0,
+        }
+    }
+}
+
+impl AddItemEntityPacket {
+    /// 源 `xa()`（AddItemEntityPacket.h:66）。
+    pub fn xa(&self) -> f32 {
+        self.xa as f32 / 128.0f32
+    }
+
+    /// 源 `ya()`。
+    pub fn ya(&self) -> f32 {
+        self.ya as f32 / 128.0f32
+    }
+
+    /// 源 `za()`。
+    pub fn za(&self) -> f32 {
+        self.za as f32 / 128.0f32
+    }
+
+    /// 源 `write`（AddItemEntityPacket.h:44-62）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADDITEMENTITY);
+        bs.write_i32(self.id);
+        bs.write_i16(self.item_id);
+        bs.write_u8(self.item_count);
+        bs.write_i16(self.aux_value);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_i8(self.xa);
+        bs.write_i8(self.ya);
+        bs.write_i8(self.za);
+    }
+
+    /// 源 `read`（AddItemEntityPacket.h:30-42）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.item_id = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.item_count = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.aux_value = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_i8() {
+            p.xa = v;
+        }
+        if let Some(v) = bs.read_i8() {
+            p.ya = v;
+        }
+        if let Some(v) = bs.read_i8() {
+            p.za = v;
+        }
+        p
+    }
+}
+
+/// 源 `AddPaintingPacket`（AddPaintingPacket.h:5-37）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddPaintingPacket {
+    pub entity_id: i32,
+    pub x_tile: i32,
+    pub y_tile: i32,
+    pub z_tile: i32,
+    pub dir: i32,
+    pub motive: String,
+}
+
+impl Default for AddPaintingPacket {
+    fn default() -> Self {
+        // 源默认构造：dir = -1，其余 0
+        AddPaintingPacket {
+            entity_id: 0,
+            x_tile: 0,
+            y_tile: 0,
+            z_tile: 0,
+            dir: -1,
+            motive: String::new(),
+        }
+    }
+}
+
+impl AddPaintingPacket {
+    /// 源 `write`（AddPaintingPacket.h:20-29）：motive 走 `Write(RakString)`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADDPAINTING);
+        bs.write_i32(self.entity_id);
+        bs.write_i32(self.x_tile);
+        bs.write_i32(self.y_tile);
+        bs.write_i32(self.z_tile);
+        bs.write_i32(self.dir);
+        bs.write_rak_string(&self.motive);
+    }
+
+    /// 源 `read`（AddPaintingPacket.h:30-38）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.x_tile = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.y_tile = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.z_tile = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.dir = v;
+        }
+        if let Some(s) = bs.read_rak_string() {
+            p.motive = s;
+        }
+        p
+    }
+}
+
+/// 源 `RemovePlayerPacket`（RemovePlayerPacket.h:6-36）。
+/// `owner` 是 `RakNetGUID`：源 `BitStream::Write(const RakNetGUID&)` 只写 `g`（`uint64_t`，大端 8 字节）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemovePlayerPacket {
+    pub entity_id: i32,
+    pub owner: u64,
+}
+
+impl RemovePlayerPacket {
+    /// 源 `write`（RemovePlayerPacket.h:19-25）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::REMOVEPLAYER);
+        bs.write_i32(self.entity_id);
+        bs.write_u64(self.owner);
+    }
+
+    /// 源 `read`（RemovePlayerPacket.h:27-31）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_u64() {
+            p.owner = v;
+        }
+        p
+    }
+}
+
+/// 源 `PlayerEquipmentPacket`（PlayerEquipmentPacket.h）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerEquipmentPacket {
+    pub entity_id: i32,
+    pub item_id: u16,
+    pub item_aux_value: u16,
+}
+
+impl PlayerEquipmentPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::PLAYEREQUIPMENT);
+        bs.write_i32(self.entity_id);
+        bs.write_u16(self.item_id);
+        bs.write_u16(self.item_aux_value);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_u16() {
+            p.item_id = v;
+        }
+        if let Some(v) = bs.read_u16() {
+            p.item_aux_value = v;
+        }
+        p
+    }
+}
+
+/// 源 `PlayerArmorEquipmentPacket`（PlayerArmorEquipmentPacket.h:9-77）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerArmorEquipmentPacket {
+    pub entity_id: i32,
+    pub head: i8,
+    pub torso: i8,
+    pub legs: i8,
+    pub feet: i8,
+}
+
+impl PlayerArmorEquipmentPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::PLAYERARMOREQUIPMENT);
+        bs.write_i32(self.entity_id);
+        bs.write_i8(self.head);
+        bs.write_i8(self.torso);
+        bs.write_i8(self.legs);
+        bs.write_i8(self.feet);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_i8() {
+            p.head = v;
+        }
+        if let Some(v) = bs.read_i8() {
+            p.torso = v;
+        }
+        if let Some(v) = bs.read_i8() {
+            p.legs = v;
+        }
+        if let Some(v) = bs.read_i8() {
+            p.feet = v;
+        }
+        p
+    }
+}
+
+/// 源 `UpdateArmorPacket`（UpdateArmorPacket.h:6-25）：**空包体**，只有包 id。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateArmorPacket;
+
+impl UpdateArmorPacket {
+    /// 源 `write`（UpdateArmorPacket.h:16-21）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::UPDATEARMOR);
+    }
+
+    /// 源 `read`（UpdateArmorPacket.h:23-26）：空。
+    pub fn read(_bs: &mut BitStream) -> Self {
+        UpdateArmorPacket
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

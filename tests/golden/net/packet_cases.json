@@ -1,0 +1,31 @@
+{
+  "cases": [
+    {"args": "8200055374657665000000220000001e|128", "case": "login_write", "i": 0, "op": "state"},
+    {"args": "00055374657665000000220000001e|Steve;34;30", "case": "login_read", "i": 0, "op": "state"},
+    {"args": "0004416c6578|Alex;-1;-1", "case": "login_old_read", "i": 0, "op": "state"},
+    {"args": "8300000001|40", "case": "loginstatus_write", "i": 0, "op": "state"},
+    {"args": "00000001|1", "case": "loginstatus_read", "i": 0, "op": "state"},
+    {"args": "8402|16", "case": "ready_write", "i": 0, "op": "state"},
+    {"args": "02|2", "case": "ready_read", "i": 0, "op": "state"},
+    {"args": "85000b68656c6c6f20776f726c64|112", "case": "message_write", "i": 0, "op": "state"},
+    {"args": "000b68656c6c6f20776f726c64|hello world", "case": "message_read", "i": 0, "op": "state"},
+    {"args": "860001e240|40", "case": "settime_write", "i": 0, "op": "state"},
+    {"args": "0001e240|123456", "case": "settime_read", "i": 0, "op": "state"},
+    {"args": "aa010000002a|48", "case": "animate_write", "i": 0, "op": "state"},
+    {"args": "010000002a|1;42", "case": "animate_read", "i": 0, "op": "state"},
+    {"args": "b4000b68656c6c6f20776f726c64|112", "case": "chat_write", "i": 0, "op": "state"},
+    {"args": "000b68656c6c6f20776f726c64|hello world", "case": "chat_read", "i": 0, "op": "state"},
+    {"args": "ad00000007000100010003|88", "case": "dropitem_write", "i": 0, "op": "state"},
+    {"args": "00000007000100010003|7;0;256;1;3", "case": "dropitem_read", "i": 0, "op": "state"},
+    {"args": "a3000000000000000a00000040ffffffec000000010000002a|200", "case": "playeraction_write", "i": 0, "op": "state"},
+    {"args": "000000000000000a00000040ffffffec000000010000002a|0;10;64;-20;1;42", "case": "playeraction_read", "i": 0, "op": "state"},
+    {"args": "960000002a0000000affffffec40|112", "case": "removeblock_write", "i": 0, "op": "state"},
+    {"args": "0000002a0000000affffffec40|42;10;-20;64", "case": "removeblock_read", "i": 0, "op": "state"},
+    {"args": "970000000affffffec400102|96", "case": "updateblock_write", "i": 0, "op": "state"},
+    {"args": "0000000affffffec400102|10;-20;64;1;2", "case": "updateblock_read", "i": 0, "op": "state"},
+    {"args": "9d0000000affffffec|72", "case": "requestchunk_write", "i": 0, "op": "state"},
+    {"args": "0000000affffffec|10;-20", "case": "requestchunk_read", "i": 0, "op": "state"},
+    {"args": "a1010000000a0000002a|80", "case": "interact_write", "i": 0, "op": "state"},
+    {"args": "010000000a0000002a|1;10;42", "case": "interact_read", "i": 0, "op": "state"}
+  ]
+}

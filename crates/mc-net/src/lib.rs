@@ -2,3 +2,4 @@
 //! 对应源 `cpp/handheld/src/network`、`cpp/handheld/src/raknet`。
 
 pub mod bitstream;
+pub mod packet;

@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {"args": "u8,143;i16,4660;i32,287454020;f32,3fc00000;b,1;s,hi|8f1234112233443fc000008001006869|128", "case": "write", "i": 0, "op": "state"},
+    {"args": "i8,-2;i16,-1234;i32,-1;i64,-2;u64,1234567890123;b,0|fefb2efffffffffffffffffffffffe0000011f71fb04cb00|185", "case": "write", "i": 1, "op": "state"},
+    {"args": "f32,3fc00000;f64,4004000000000000;f32,0;f64,8000000000000000|3fc000004004000000000000000000008000000000000000|192", "case": "write", "i": 2, "op": "state"},
+    {"args": "b,1;al,deadbeef|80deadbeef|40", "case": "write", "i": 3, "op": "state"},
+    {"args": "al,0102;u8,3;b,1;s,abc|010203800180616263|72", "case": "write", "i": 4, "op": "state"},
+    {"args": "wb,ff,3,1;wb,05,4,1;w0;w1|ea80|9", "case": "write", "i": 5, "op": "state"},
+    {"args": "wb,ff,3,0;u8,7|ffe0|11", "case": "write", "i": 6, "op": "state"},
+    {"args": "s,;s,abc;s,hello world|00000003616263000b68656c6c6f20776f726c64|160", "case": "write", "i": 7, "op": "state"},
+    {"args": "u8,1;b,1;u16,43981;s,xyz;b,0;u32,3735928559|01d5e680018078797a6f56df7780|105", "case": "write", "i": 8, "op": "state"},
+    {"args": "w0;w0;w0;w0;w0;w0;w0;w0;w1|0080|9", "case": "write", "i": 9, "op": "state"},
+    {"args": "b,1;b,0;b,1;wb,80,1,1;al,0102|a00102|24", "case": "write", "i": 10, "op": "state"},
+    {"args": "b,1;s,|800000|24", "case": "write", "i": 11, "op": "state"},
+    {"args": "8f1234112233443fc000008001006869|u8;i16;i32;f32;b;s;off;unread|143;4660;287454020;3fc00000;1;6869;128;0", "case": "read", "i": 0, "op": "state"},
+    {"args": "fefb2efffffffffffffffffffffffe0000011f71fb04cb00|i8;i16;i32;i64;u64;b;off;unread|-2;-1234;-1;-2;1234567890123;0;185;7", "case": "read", "i": 1, "op": "state"},
+    {"args": "3fc000004004000000000000000000008000000000000000|f32;f64;f32;f64;off|3fc00000;4004000000000000;00000000;8000000000000000;192", "case": "read", "i": 2, "op": "state"},
+    {"args": "80deadbeef|b;align;al,4;off;unread|1;-;deadbeef;40;0", "case": "read", "i": 3, "op": "state"},
+    {"args": "010203800180616263|al,2;u8;b;s;off;unread|0102;3;1;616263;72;0", "case": "read", "i": 4, "op": "state"},
+    {"args": "00000003616263000b68656c6c6f20776f726c64|s;s;s;off;unread|;616263;68656c6c6f20776f726c64;160;0", "case": "read", "i": 5, "op": "state"},
+    {"args": "01d5e680018078797a6f56df7780|u8;b;u16;s;b;u32;off|1;1;43981;78797a;0;3735928559;105", "case": "read", "i": 6, "op": "state"},
+    {"args": "a00102|b;b;b;bit;al,2;unread|1;0;1;0;0102;0", "case": "read", "i": 7, "op": "state"},
+    {"args": "800000|b;s;off;unread|1;;24;0", "case": "read", "i": 8, "op": "state"},
+    {"args": "ea80|rb,3,1;off;rb,4,1;off;rb,1,1;off;unread|07;3;05;7;00;8;8", "case": "read", "i": 9, "op": "state"},
+    {"args": "ea80|rb,3,0;off;rb,4,1;off|ea;3;05;7", "case": "read", "i": 10, "op": "state"},
+    {"args": "12|u16;off;u8;off|ERR;0;18;8", "case": "read_fail", "i": 11, "op": "state"},
+    {"args": "80|b;u16;off;b;off|1;ERR;1;0;2", "case": "read_fail", "i": 12, "op": "state"},
+    {"args": "0102|u16;al,2;off|258;ERR;16", "case": "read_fail", "i": 13, "op": "state"},
+    {"args": "0002|s;off|ERR;16", "case": "read_fail", "i": 14, "op": "state"},
+    {"args": "ff|al,1;off;u8;off|ff;8;ERR;8", "case": "read_fail", "i": 15, "op": "state"}
+  ]
+}

@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | ⬜ 未开始 | |
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001 BitStream 完成并对拍（L0）；下一步 NET-002 包 codec |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -32,7 +32,7 @@
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
-| 包 codec | mc-net | ⬜ | - | - | - | 50 包，L0 |
+| 包 codec | mc-net | 🟡 | PORT-NET-001 | - | 12+11+5 | BitStream 子集（位级读写/对齐/大端/1-bit bool/字符串）L0 对拍；50 包 codec 待开 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
@@ -1276,3 +1276,18 @@
 | 关键发现 | kira 默认 feature 不解码 AAC：必须开 `aac`+`isomp4`；解码后的 `StaticSoundData` 克隆廉价、按路径缓存即可 |
 | 已知未覆盖 | 实机出声验收（需声卡）、流式/循环音效；3D 空间化源未使用 |
 | 文档 | 任务卡 `docs/rewrite/tasks/PORT-PLAT-001.md`、ADR-006 |
+
+---
+
+## M5 证据（PORT-NET-001 · RakNet BitStream）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | M5 联机第一张卡：packet codec 依赖的 RakNet BitStream 子集 |
+| 模块 | `mc-net::bitstream::BitStream`：WriteBits/Write0/Write1/对齐/WriteAlignedBytes、大端整数/浮点、1-bit bool、u16 长度前缀字符串（RakString 等价物）；Option 读、越界不改输出/游标 |
+| golden | 新增 `net/bitstream.json`（write 12 / read 11 / read_fail 5）；**直接链接只读源 `raknet/BitStream.cpp` + `RakMemoryOverride.cpp`**（不复制实现），`raknet_stub.cpp` 仅补 SystemAddress 构造与未用到的 `RakString::Deserialize(char*)`；`CMakeLists.txt` 加源与 ws2_32 |
+| 测试 | `cargo test -p mc-net`：golden 1/1 + 单测 5/5；变异 7/7 捕获 |
+| 关键发现 | 源 `Write(bool)` 是 **1 bit**（非 1 字节）；源未定义 `__BITSTREAM_NATIVE_END` → 小端主机写入前 `ReverseBytes` → 大端位序列；`WriteBits` 的 mod8 在循环外计算 |
+| 关键发现 | golden 首版空串读的对齐与 ReadBits 末字节对齐未被覆盖（2 变异漏网）→ 补 `b,1;s,` 与 `rb,n,right` 用例 |
+| 门禁 | fmt / workspace clippy `-D warnings` / `cargo test -p mc-net` / `python tools/golden/verify.py`（files=170）全绿 |
+| 下一步 | PORT-NET-002 包 codec（50 包分批）|

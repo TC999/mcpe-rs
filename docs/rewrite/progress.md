@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001 BitStream、PORT-NET-002 包 codec 第一批（PacketUtil + 13 包）完成并对拍（L0）；下一步 NET-003 第二批包 |
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001 BitStream、PORT-NET-002 包 codec 第一批（PacketUtil + 13 包）、PORT-NET-003 第二批（13 包）完成并对拍（L0）；下一步 NET-004 第三批包 |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -32,7 +32,7 @@
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
-| 包 codec | mc-net | 🟡 | PORT-NET-002 | - | 12+11+5 / 13+14 | BitStream 子集（NET-001）+ 包 id 表/PacketUtil/13 个包（NET-002）L0 对拍；其余包待开 |
+| 包 codec | mc-net | 🟡 | PORT-NET-003 | - | 12+11+5 / 13+14 / 13+13 | BitStream 子集（NET-001）+ 包 id 表/PacketUtil/13 包（NET-002）+ 第二批 13 包（NET-003）L0 对拍；其余包待开 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
@@ -1306,3 +1306,18 @@
 | 关键发现 | ChatPacket 的 `Read(char*)` 走 `RakString::Deserialize(char*,bs)`：`l==0` **不对齐**，与 `Read(RakString)` 不同；源 `read()` 返回 void 且忽略失败；SetTime 的 `long` 在 Windows/Android 是 4 字节 |
 | 差异 | 源未初始化字段→Rust 默认值；Chat 读缓冲按长度分配（源固定栈数组无上限）；旋转越界按 MSVC 回绕 |
 | 下一步 | PORT-NET-003 第二批包（容器/实体/装备/移动/MovePlayer/UseItem/PlaceBlock 等） |
+
+---
+
+## M5 证据（PORT-NET-003 · 包 codec 第二批）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | M5 第三张卡：实体/事件/爆炸/冒险设置/告示牌 13 个包 |
+| 模块 | `mc-net::packet` 追加 `SetEntityMotion/RemoveEntity/TakeItemEntity/HurtArmor/SetHealth/SetSpawnPosition/Respawn/LevelEvent/TileEvent/EntityEvent/Explode/AdventureSettings/SignUpdate` + `TilePos` + `adventure_flags` |
+| golden | 新增 `net/packet_b_cases.json`（write 13 / read 13） |
+| 关键发现 | SignUpdate 的四行用 `DataIO::writeString`：**小端 u16 长度** + 原始字节（与 RakString 的大端长度不同），读后每行截 15 字节并遇 NUL 截断 |
+| 关键发现 | SetEntityMotion 写 `(short)(8000*clamp(v,-3.9,3.9))`，读 `short/8000.0f`；SetSpawnPosition 的 `entityId` 不序列化；SetHealth/HurtArmor 为 signed char |
+| 差异 | Explode 负 count / DataIO 负长度 / 未初始化字段均按安全语义处理（登记） |
+| 测试 | `cargo test -p mc-net`：golden_packet_b 1/1 + 其余全绿 |
+| 下一步 | PORT-NET-004 第三批包 |

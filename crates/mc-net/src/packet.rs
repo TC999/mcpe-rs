@@ -581,6 +581,541 @@ impl InteractPacket {
         p
     }
 }
+/// 源 `TilePos`（Explode 包的目标方块相对坐标）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TilePos {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+/// 源 `SetEntityMotionPacket`（SetEntityMotionPacket.h:10-70）。
+///
+/// write 把速度钳到 `±3.9` 再 `* 8000` 截断为 `short`；read 再 `/ 8000.0f` 还原。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SetEntityMotionPacket {
+    pub id: i32,
+    pub xd: f32,
+    pub yd: f32,
+    pub zd: f32,
+}
+
+impl SetEntityMotionPacket {
+    pub const MAX_MOTION: f32 = 3.9;
+
+    /// 源 `write`（SetEntityMotionPacket.h:30-45）。
+    pub fn write(&self, bs: &mut BitStream) {
+        const M: f32 = SetEntityMotionPacket::MAX_MOTION;
+        let xa = (8000.0f32 * self.xd.clamp(-M, M)) as i16;
+        let ya = (8000.0f32 * self.yd.clamp(-M, M)) as i16;
+        let za = (8000.0f32 * self.zd.clamp(-M, M)) as i16;
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::SETENTITYMOTION);
+        bs.write_i32(self.id);
+        bs.write_i16(xa);
+        bs.write_i16(ya);
+        bs.write_i16(za);
+    }
+
+    /// 源 `read`（SetEntityMotionPacket.h:47-59）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.xd = v as f32 / 8000.0f32;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.yd = v as f32 / 8000.0f32;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.zd = v as f32 / 8000.0f32;
+        }
+        p
+    }
+}
+
+/// 源 `RemoveEntityPacket`（RemoveEntityPacket.h:6-30）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoveEntityPacket {
+    pub entity_id: i32,
+}
+
+impl RemoveEntityPacket {
+    /// 源 `write`（RemoveEntityPacket.h）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::REMOVEENTITY);
+        bs.write_i32(self.entity_id);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        p
+    }
+}
+
+/// 源 `TakeItemEntityPacket`（TakeItemEntityPacket.h:6-32）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TakeItemEntityPacket {
+    pub item_id: i32,
+    pub player_id: i32,
+}
+
+impl TakeItemEntityPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::TAKEITEMENTITY);
+        bs.write_i32(self.item_id);
+        bs.write_i32(self.player_id);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.item_id = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.player_id = v;
+        }
+        p
+    }
+}
+
+/// 源 `HurtArmorPacket`（HurtArmorPacket.h:6-28）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HurtArmorPacket {
+    pub dmg: i8,
+}
+
+impl HurtArmorPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::HURTARMOR);
+        bs.write_i8(self.dmg);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i8() {
+            p.dmg = v;
+        }
+        p
+    }
+}
+
+/// 源 `SetHealthPacket`（SetHealthPacket.h:7-40）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetHealthPacket {
+    pub health: i32,
+}
+
+impl SetHealthPacket {
+    /// 源 `HEALTH_MODIFY_OFFSET`（SetHealthPacket.h:10）。
+    pub const HEALTH_MODIFY_OFFSET: i32 = -64;
+
+    /// 源 `write`（:23-27）：`(signed char)health` 截断为 1 字节。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::SETHEALTH);
+        bs.write_i8(self.health as i8);
+    }
+
+    /// 源 `read`（:29-34）：`health = tmpHealth`（经 signed char 扩宽）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i8() {
+            p.health = v as i32;
+        }
+        p
+    }
+}
+
+/// 源 `SetSpawnPositionPacket`（SetSpawnPositionPacket.h:6-44）。
+///
+/// 源 `write/read` 只编解码 `x,z,y`；`entityId` 不参与序列化。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetSpawnPositionPacket {
+    pub entity_id: i32,
+    pub x: i32,
+    pub z: i32,
+    pub y: u8,
+}
+
+impl SetSpawnPositionPacket {
+    /// 源 `write`（:27-34）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::SETSPAWNPOSITION);
+        bs.write_i32(self.x);
+        bs.write_i32(self.z);
+        bs.write_u8(self.y);
+    }
+
+    /// 源 `read`（:36-41）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.y = v;
+        }
+        p
+    }
+}
+
+/// 源 `RespawnPacket`（RespawnPacket.h）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RespawnPacket {
+    pub entity_id: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl RespawnPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::RESPAWN);
+        bs.write_i32(self.entity_id);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        p
+    }
+}
+
+/// 源 `LevelEventPacket`（LevelEventPacket.h:6-54）：eventId/x/y/z 是 `short`，data 是 `int`。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LevelEventPacket {
+    pub event_id: i16,
+    pub x: i16,
+    pub y: i16,
+    pub z: i16,
+    pub data: i32,
+}
+
+impl LevelEventPacket {
+    /// 源 `write`（:26-33）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::LEVELEVENT);
+        bs.write_i16(self.event_id);
+        bs.write_i16(self.x);
+        bs.write_i16(self.y);
+        bs.write_i16(self.z);
+        bs.write_i32(self.data);
+    }
+
+    /// 源 `read`（:35-43）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i16() {
+            p.event_id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.data = v;
+        }
+        p
+    }
+}
+
+/// 源 `TileEventPacket`（TileEventPacket.h:6-40）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TileEventPacket {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub b0: i32,
+    pub b1: i32,
+}
+
+impl TileEventPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::TILEEVENT);
+        bs.write_i32(self.x);
+        bs.write_i32(self.y);
+        bs.write_i32(self.z);
+        bs.write_i32(self.b0);
+        bs.write_i32(self.b1);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.b0 = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.b1 = v;
+        }
+        p
+    }
+}
+
+/// 源 `EntityEventPacket`（EntityEventPacket.h:6-34）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntityEventPacket {
+    pub entity_id: i32,
+    pub event_id: u8,
+}
+
+impl EntityEventPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ENTITYEVENT);
+        bs.write_i32(self.entity_id);
+        bs.write_u8(self.event_id);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.event_id = v;
+        }
+        p
+    }
+}
+
+/// 源 `ExplodePacket`（ExplodePacket.h:8-78）：圆心/半径 + 相对圆心整格的 `i8` 偏移列表。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExplodePacket {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub r: f32,
+    pub to_blow: Vec<TilePos>,
+}
+
+impl ExplodePacket {
+    /// 源 `write`（ExplodePacket.h:24-48）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::EXPLODE);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_f32(self.r);
+        let xp = self.x as i32;
+        let yp = self.y as i32;
+        let zp = self.z as i32;
+        let count = self.to_blow.len() as i32;
+        bs.write_i32(count);
+        for tp in &self.to_blow {
+            bs.write_i8((tp.x - xp) as i8);
+            bs.write_i8((tp.y - yp) as i8);
+            bs.write_i8((tp.z - zp) as i8);
+        }
+    }
+
+    /// 源 `read`（ExplodePacket.h:50-76）：`count` 为负时源会 `reserve` 巨量内存（UB）；
+    /// 本实现按空表处理（差异登记）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.r = v;
+        }
+        let xp = p.x as i32;
+        let yp = p.y as i32;
+        let zp = p.z as i32;
+        if let Some(count) = bs.read_i32() {
+            if count > 0 {
+                for _ in 0..count {
+                    let (Some(xx), Some(yy), Some(zz)) = (bs.read_i8(), bs.read_i8(), bs.read_i8())
+                    else {
+                        break;
+                    };
+                    p.to_blow.push(TilePos {
+                        x: xp + xx as i32,
+                        y: yp + yy as i32,
+                        z: zp + zz as i32,
+                    });
+                }
+            }
+        }
+        p
+    }
+}
+
+/// 源 `AdventureSettingsPacket`（AdventureSettingsPacket.h:8-70）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdventureSettingsPacket {
+    pub flags: u32,
+}
+
+/// 源 `AdventureSettingsPacket::Flags`（AdventureSettingsPacket.h:11-18）。
+pub mod adventure_flags {
+    pub const WORLD_IMMUTABLE: u32 = 1;
+    pub const NO_PVP: u32 = 2;
+    pub const NO_PVM: u32 = 4;
+    pub const NO_MVP: u32 = 8;
+    pub const STATIC_TIME: u32 = 16;
+    pub const SHOW_NAME_TAGS: u32 = 32;
+}
+
+impl AdventureSettingsPacket {
+    /// 源 `write`（:38-42）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADVENTURESETTINGS);
+        bs.write_u32(self.flags);
+    }
+
+    /// 源 `read`（:44-47）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u32() {
+            p.flags = v;
+        }
+        p
+    }
+
+    /// 源 `isSet`（:72）。
+    pub fn is_set(&self, flag: u32) -> bool {
+        (self.flags & flag) != 0
+    }
+}
+
+/// 源 `SignUpdatePacket`（SignUpdatePacket.h:10-58）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignUpdatePacket {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub lines: [String; 4],
+}
+
+impl SignUpdatePacket {
+    /// 源 `SignTileEntity::MAX_LINE_LENGTH`（SignTileEntity.h:16）。
+    pub const MAX_LINE_LENGTH: usize = 15;
+
+    /// 源 `write`（SignUpdatePacket.h:41-54）：坐标用 short/uchar 截断，四行用
+    /// `RakDataOutput::writeString`（`DataIO.cpp:7-13`：**小端** u16 长度 + 原始字节）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::SIGNUPDATE);
+        bs.write_i16(self.x as i16);
+        bs.write_u8(self.y as u8);
+        bs.write_i16(self.z as i16);
+        for line in &self.lines {
+            write_data_string(bs, line);
+        }
+    }
+
+    /// 源 `read`（SignUpdatePacket.h:28-40）。每行读后截到 `MAX_LINE_LENGTH` 字节。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i16() {
+            p.x = v as i32;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.y = v as i32;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.z = v as i32;
+        }
+        for i in 0..4 {
+            let Some(s) = read_data_string(bs) else {
+                break;
+            };
+            let bytes = s.as_bytes();
+            let line = if bytes.len() > Self::MAX_LINE_LENGTH {
+                String::from_utf8_lossy(&bytes[..Self::MAX_LINE_LENGTH]).into_owned()
+            } else {
+                s
+            };
+            p.lines[i] = line;
+        }
+        p
+    }
+}
+
+/// 源 `BytesDataOutput::writeString`（DataIO.cpp:7-13）+ `RakDataOutput::writeBytes`
+/// （RakDataIO.h:17-19）：`int length = len & 0x7fff; writeShort(length); writeBytes(bytes, length)`。
+/// `writeShort` 写的是**本机字节序**（x86/ARM 小端）的 2 字节（DataIO.h:67-69）。
+fn write_data_string(bs: &mut BitStream, s: &str) {
+    let bytes = s.as_bytes();
+    let len = (bytes.len() & 0x7fff) as u16;
+    let le = len.to_le_bytes();
+    bs.write_bytes_bits(&le, 16);
+    bs.write_bytes_bits(&bytes[..len as usize], (len as usize) * 8);
+}
+
+/// 源 `BytesDataInput::readString`（DataIO.cpp:18-29）：`int len = readShort()`（小端）；
+/// `len > MAX_STRING_LENGTH - 1`（32766）时钳制；读 `len` 字节；按 C 字符串截到首个 NUL。
+/// 源对负长度未检查（`new char[len+1]` UB）；本实现按空串处理（差异登记）。
+fn read_data_string(bs: &mut BitStream) -> Option<String> {
+    let mut len_bytes = [0u8; 2];
+    if !bs.read_bits(&mut len_bytes, 16, true) {
+        return None;
+    }
+    let mut len = i16::from_le_bytes(len_bytes) as i32;
+    if len > 32766 {
+        len = 32766;
+    }
+    if len < 0 {
+        return Some(String::new());
+    }
+    let mut buf = vec![0u8; len as usize];
+    if len > 0 && !bs.read_bits(&mut buf, len as usize * 8, true) {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Some(String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

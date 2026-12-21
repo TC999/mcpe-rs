@@ -7,11 +7,14 @@ members = ["crates/mc-core", "crates/mc-world", "crates/mc-net", "crates/mc-rend
 wgpu = "22.1.0"
 # PORT-RENDER-011：PNG 解码（02-architecture §12 白名单「图像：image 替代 libpng」）
 image = { version = "0.25", default-features = false, features = ["png"] }
+# PORT-PLAT-001：音频后端（02-architecture §12 白名单「音频：kira（cpal 后端）」；ADR-006）
+# aac + isomp4：源音效为 AAC/M4A（assets/sound/aac/**/*.m4a）。
+kira = { version = "0.12.6", features = ["aac", "isomp4"] }
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 publish = false
 
 # 本卡（PORT-CORE-001）不引入任何第三方依赖；白名单见 docs/rewrite/02-architecture.md §12。

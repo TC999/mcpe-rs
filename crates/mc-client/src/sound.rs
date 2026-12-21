@@ -9,8 +9,9 @@
 //! 2. 播放条件与音量衰减（源 `SoundEngine::play/playUI/_getVolumeMult`），
 //! 3. 每帧的听者位置更新（源 `SoundEngine::update`）。
 //!
-//! 实际发声由平台后端完成（见 `mc-platform` 的音频 sink trait）；本模块
-//! 只输出「要播哪个文件、多大声、什么音调」的指令，因此可以逐位对拍。
+//! 实际发声由平台后端完成（`mc_platform::audio::AudioBackend`，kira + AAC/M4A
+//! 解码，见 ADR-006 / PORT-PLAT-001）；本模块只输出「要播哪个文件、多大声、
+//! 什么音调」的指令，因此可以逐位对拍。
 //!
 //! # 与源的关键差异
 //!

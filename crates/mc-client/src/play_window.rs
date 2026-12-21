@@ -83,6 +83,8 @@ pub struct WindowApp {
     renderer: Option<Renderer>,
     uploaded: Vec<(i32, i32, MeshBuffers)>,
     pending_close: bool,
+    /// 音频后端（源 `SoundEngine` 的平台播放层；ADR-006 / PORT-PLAT-001）。
+    audio: Option<mc_platform::audio::AudioBackend>,
 }
 
 impl WindowApp {
@@ -93,6 +95,7 @@ impl WindowApp {
             renderer: None,
             uploaded: Vec::new(),
             pending_close: false,
+            audio: mc_platform::audio::AudioBackend::new(),
         }
     }
 
@@ -247,9 +250,15 @@ impl WindowApp {
         }
 
         // ---- 音效（源 SoundEngine::play）----
-        for (sound, volume, pitch) in self.app.game_mut().drain_sounds() {
-            // 平台后端尚未接入（差异登记：本卡只保证「要播什么」可验证）
-            let _ = (sound, volume, pitch);
+        // 平台播放后端：kira（ADR-006）。assets 缺失或无音频设备时静默跳过。
+        let sounds = self.app.game_mut().drain_sounds();
+        if !sounds.is_empty() {
+            let root = crate::asset_paths::assets_root();
+            if let (Some(audio), Some(root)) = (self.audio.as_mut(), root) {
+                for (sound, volume, pitch) in sounds {
+                    audio.play_file(&root.join(&sound.path), volume, pitch);
+                }
+            }
         }
         frame.present();
     }

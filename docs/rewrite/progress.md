@@ -39,8 +39,8 @@
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
 | GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-118 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；剩平台窗口/触摸事件泵（需依赖决策） |
-| 声音 | mc-client | ⬜ | - | - | - | kira |
-| 平台-Windows | mc-platform | ⬜ | - | - | - | 开发主平台 |
+| 声音 | mc-client | 🟡 | PORT-PLAT-001 | - | 6/6 | `SoundEngine` 播放判定（PORT-CLIENT-123）+ 平台播放后端 `mc-platform::audio`（kira + cpal + AAC/M4A 解码，PORT-PLAT-001）；无设备/无资产静默降级 |
+| 平台-Windows | mc-platform | 🟡 | PORT-PLAT-001 | - | 5/5 | 开发主平台：winit 窗口（PORT-CLIENT-119）+ 音频后端（ADR-006） |
 | 平台-Android | mc-platform | ⬜ | - | - | - | M6 |
 | 平台-iOS | mc-platform | ⬜ | - | - | - | M6 |
 | dedicated server | mc-server | ⬜ | - | - | - | 无渲染构建 |
@@ -1260,3 +1260,19 @@
 | 关键发现 | `CoalItem::getDescriptionId(ItemInstance*)` 不带 const → 不覆写虚方法 → 经 `Item*` 调用恒 `item.coal`（aux=1 也不返回 charcoal） |
 | 关键发现 | cloth 颜色索引为 `(~aux) & 0xf`（aux=0 → white，aux=1 → orange）；slab 越界/负 aux 钳到 0 |
 | 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-124.md` |
+
+---
+
+## M4 证据（PORT-PLAT-001 · 音频后端接入）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 关闭 PORT-CLIENT-123 的差异「音频后端未接入」：真实发声链路 |
+| 实现 | `mc-platform::audio`：`volume_to_decibels` / `pitch_to_playback_rate` / `decode_sound_file` / `AudioBackend`（kira `AudioManager` + 路径缓存） |
+| 接线 | `WindowApp.audio: Option<AudioBackend>`；`render_frame` 把 `drain_sounds()` 按 `assets_root()/sound.path` 交给 `play_file`；无设备/无资产静默跳过 |
+| 依赖 | `kira 0.12.6` features `aac`+`isomp4`（默认含 `cpal`，传递 symphonia 系列）；workspace `rust-version` 1.80 → 1.85；ADR-006 已写 |
+| 测试 | `cargo test -p mc-platform` **5/5**（音量线性→dB、pitch→PlaybackRate、真实 `grass1.m4a` 解码 >0 帧） |
+| 门禁 | fmt / clippy workspace `-D warnings` / `cargo test -p mc-client` / verify.py 全绿 |
+| 关键发现 | kira 默认 feature 不解码 AAC：必须开 `aac`+`isomp4`；解码后的 `StaticSoundData` 克隆廉价、按路径缓存即可 |
+| 已知未覆盖 | 实机出声验收（需声卡）、流式/循环音效；3D 空间化源未使用 |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-PLAT-001.md`、ADR-006 |

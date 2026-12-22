@@ -16,6 +16,9 @@
 //! - `__GET_TIME_64BIT = 1` → `RakNet::Time = u64`、`TimeMS = u32`（RakNetDefines.h:13）。
 
 use crate::bitstream::BitStream;
+use crate::raknet::connection_state::{
+    ConnectMode, PeerAddress, PeerConnectionState, PeerGuid, SYSTEM_INDEX_NONE,
+};
 use crate::raknet::offline::OFFLINE_MESSAGE_DATA_ID;
 use crate::raknet_instance::message_id;
 use crate::raknet_instance::SystemAddress;
@@ -258,6 +261,74 @@ pub fn handle_open_connection_request_2(
         return bs.data().to_vec();
     }
     answer.data().to_vec()
+}
+
+/// `REQUEST_2` 服务端路由结果：源 `outcome`（0 允许；1 重复请求；2/3/4 ALREADY_CONNECTED）+ 应答字节。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request2Resolution {
+    /// 源 `outcome`（:4834-4862）。
+    pub outcome: u8,
+    /// 应答报文（`ID_OPEN_CONNECTION_REPLY_2` / `ID_ALREADY_CONNECTED` /
+    /// `ID_NO_FREE_INCOMING_CONNECTIONS` / `ID_IP_RECENTLY_CONNECTED` 之一）。
+    pub reply: Vec<u8>,
+}
+
+/// 源 `ProcessOfflineNetworkPacket` 的 `ID_OPEN_CONNECTION_REQUEST_2` 分支（RakPeer.cpp:4766-4956）的状态接线：
+///
+/// 解析报文 → 用 `PeerConnectionState` 计算
+/// `IPAddrInUse = GetRemoteSystemFromSystemAddress(systemAddress, true, true) != 0`（nwt=true, onlyActive=true）、
+/// `GUIDInUse = GetRemoteSystemFromGUID(guid, true) != 0`（onlyActive=true）→
+/// `same_unverified_entry = rssFromSA == rssFromGuid && connectMode == UNVERIFIED_SENDER` →
+/// `request_2_outcome` → `handle_open_connection_request_2` 产出应答。
+///
+/// `sender` 对应源 `systemAddress` 参数；以 `SYSTEM_INDEX_NONE` 建模（nwt 查找不依赖 systemIndex）。
+pub fn resolve_request_2(
+    data: &[u8],
+    peer: &PeerConnectionState,
+    sender: SystemAddress,
+    allow_incoming_connections: bool,
+    this_ip_connected_recently: bool,
+) -> Option<Request2Resolution> {
+    let request = parse_request_2(data)?;
+    let sender_addr = PeerAddress::new(sender.binary_address, sender.port, SYSTEM_INDEX_NONE);
+    let rss_from_sa = peer.get_remote_system_from_system_address(sender_addr, true, true);
+    let guid = PeerGuid::new(request.guid, SYSTEM_INDEX_NONE);
+    let rss_from_guid = peer.get_remote_system_from_guid(guid, true);
+    let ip_addr_in_use = rss_from_sa.is_some();
+    let guid_in_use = rss_from_guid.is_some();
+    let same_unverified_entry = match rss_from_sa {
+        Some(index) => {
+            rss_from_guid == Some(index)
+                && peer.remote_systems[index].connect_mode == ConnectMode::UnverifiedSender
+        }
+        None => false,
+    };
+    let outcome_code: u8 = if ip_addr_in_use && guid_in_use {
+        if same_unverified_entry {
+            1
+        } else {
+            2
+        }
+    } else if !ip_addr_in_use && guid_in_use {
+        3
+    } else if ip_addr_in_use && !guid_in_use {
+        4
+    } else {
+        0
+    };
+    let outcome = request_2_outcome(ip_addr_in_use, guid_in_use, same_unverified_entry);
+    let reply = handle_open_connection_request_2(
+        &request,
+        sender,
+        peer.my_guid.g,
+        allow_incoming_connections,
+        outcome,
+        this_ip_connected_recently,
+    );
+    Some(Request2Resolution {
+        outcome: outcome_code,
+        reply,
+    })
 }
 
 /// 源 `ID_OPEN_CONNECTION_REPLY_2` 的客户端解析（RakPeer.cpp:4460-4473）。
@@ -543,5 +614,99 @@ mod tests {
         bs.write_aligned_bytes(&OFFLINE_MESSAGE_DATA_ID);
         bs.write_u64(5);
         assert_eq!(error_packet_guid(bs.data()), None);
+    }
+}
+
+#[cfg(test)]
+mod request2_resolve_tests {
+    use super::*;
+    use crate::raknet::connection_state::{PeerGuid, RemoteSystem, SYSTEM_INDEX_NONE};
+    use crate::raknet_instance::message_id;
+
+    fn sender(ip: u32, port: u16) -> SystemAddress {
+        SystemAddress {
+            binary_address: ip,
+            port,
+        }
+    }
+
+    fn request2(guid: u64, mtu: u16, bind_ip: u32, bind_port: u16) -> Vec<u8> {
+        let mut bs = BitStream::new();
+        bs.write_u8(message_id::ID_OPEN_CONNECTION_REQUEST_2);
+        bs.write_aligned_bytes(&OFFLINE_MESSAGE_DATA_ID);
+        write_system_address(&mut bs, sender(bind_ip, bind_port));
+        bs.write_u16(mtu);
+        bs.write_u64(guid);
+        bs.data().to_vec()
+    }
+
+    #[test]
+    fn allow_path_replies_reply2_and_other_paths() {
+        let mut peer = PeerConnectionState::new(2);
+        peer.my_guid = PeerGuid::new(777, SYSTEM_INDEX_NONE);
+        let data = request2(2748, 1400, 9, 9);
+        let r = resolve_request_2(&data, &peer, sender(100, 5000), true, false).expect("resolve");
+        assert_eq!(r.outcome, 0);
+        assert_eq!(r.reply[0], message_id::ID_OPEN_CONNECTION_REPLY_2);
+        let parsed = parse_reply_2(&r.reply).expect("reply2");
+        assert_eq!(parsed.guid, 777);
+        assert_eq!(parsed.mtu, 1400);
+        assert!(!parsed.do_security);
+        // allow=false → NO_FREE
+        let r2 = resolve_request_2(&data, &peer, sender(100, 5000), false, false).expect("r2");
+        assert_eq!(r2.outcome, 0);
+        assert_eq!(r2.reply[0], message_id::ID_NO_FREE_INCOMING_CONNECTIONS);
+        // recent=true → IP_RECENTLY_CONNECTED
+        let r3 = resolve_request_2(&data, &peer, sender(100, 5000), true, true).expect("r3");
+        assert_eq!(r3.reply[0], message_id::ID_IP_RECENTLY_CONNECTED);
+    }
+
+    #[test]
+    fn outcomes_from_peer_state() {
+        // 仅 IP 占用（active 槽位地址匹配，guid 不匹配）→ outcome 4
+        let mut peer = PeerConnectionState::new(2);
+        peer.my_guid = PeerGuid::new(777, SYSTEM_INDEX_NONE);
+        peer.remote_systems[0] = RemoteSystem {
+            system_address: PeerAddress::new(100, 5000, SYSTEM_INDEX_NONE),
+            guid: PeerGuid::new(11, SYSTEM_INDEX_NONE),
+            is_active: true,
+            connect_mode: ConnectMode::Connected,
+        };
+        let data = request2(2748, 1400, 9, 9);
+        let r = resolve_request_2(&data, &peer, sender(100, 5000), true, false).unwrap();
+        assert_eq!(r.outcome, 4);
+        assert_eq!(r.reply[0], message_id::ID_ALREADY_CONNECTED);
+        // 仅 GUID 占用 → outcome 3
+        let r = resolve_request_2(&data, &peer, sender(200, 6000), true, false).unwrap();
+        // guid 2748 不在 peer 中；地址 200:6000 也不在 → outcome 0
+        assert_eq!(r.outcome, 0);
+        let mut peer2 = PeerConnectionState::new(2);
+        peer2.my_guid = PeerGuid::new(777, SYSTEM_INDEX_NONE);
+        peer2.remote_systems[0] = RemoteSystem {
+            system_address: PeerAddress::new(150, 7000, SYSTEM_INDEX_NONE),
+            guid: PeerGuid::new(2748, SYSTEM_INDEX_NONE),
+            is_active: true,
+            connect_mode: ConnectMode::Connected,
+        };
+        let r = resolve_request_2(&data, &peer2, sender(100, 5000), true, false).unwrap();
+        assert_eq!(r.outcome, 3);
+        assert_eq!(r.reply[0], message_id::ID_ALREADY_CONNECTED);
+        // 同槽位 + UNVERIFIED_SENDER → outcome 1（reply2），CONNECTED → outcome 2
+        let mut same = peer2.clone();
+        same.remote_systems[0].system_address = PeerAddress::new(100, 5000, SYSTEM_INDEX_NONE);
+        same.remote_systems[0].connect_mode = ConnectMode::UnverifiedSender;
+        let r = resolve_request_2(&data, &same, sender(100, 5000), true, false).unwrap();
+        assert_eq!(r.outcome, 1);
+        assert_eq!(r.reply[0], message_id::ID_OPEN_CONNECTION_REPLY_2);
+        same.remote_systems[0].connect_mode = ConnectMode::Connected;
+        let r = resolve_request_2(&data, &same, sender(100, 5000), true, false).unwrap();
+        assert_eq!(r.outcome, 2);
+        assert_eq!(r.reply[0], message_id::ID_ALREADY_CONNECTED);
+        // inactive 槽位不算 in-use → outcome 0
+        same.remote_systems[0].is_active = false;
+        let r = resolve_request_2(&data, &same, sender(100, 5000), true, false).unwrap();
+        assert_eq!(r.outcome, 0);
+        // 非法数据 → None
+        assert!(resolve_request_2(&[1, 2, 3], &peer, sender(100, 5000), true, false).is_none());
     }
 }

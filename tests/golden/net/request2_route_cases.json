@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"args": "n:2;myg:777,65535;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,1,0|2|0,0800ffff00fefefefefdfdfdfd123456780000000000000309049bffffff1388057800", "case": "request2_route", "i": 0, "op": "state"},
+    {"args": "n:2;myg:777,65535;slot:0,100,5000,65535,11,65535,1,7;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,1,0|2|4,1200ffff00fefefefefdfdfdfd123456780000000000000abc", "case": "request2_route", "i": 1, "op": "state"},
+    {"args": "n:2;myg:777,65535;slot:0,150,7000,65535,2748,65535,1,7;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,1,0|2|3,1200ffff00fefefefefdfdfdfd123456780000000000000abc", "case": "request2_route", "i": 2, "op": "state"},
+    {"args": "n:2;myg:777,65535;slot:0,100,5000,65535,2748,65535,1,6;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,1,0;slot:0,100,5000,65535,2748,65535,1,7;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,1,0|2|1,0800ffff00fefefefefdfdfdfd123456780000000000000309049bffffff1388057800|2,1200ffff00fefefefefdfdfdfd123456780000000000000abc", "case": "request2_route", "i": 3, "op": "state"},
+    {"args": "n:1;myg:777,65535;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,0,0;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,1,1|1|0,1400ffff00fefefefefdfdfdfd123456780000000000000abc|0,1a00ffff00fefefefefdfdfdfd123456780000000000000abc", "case": "request2_route", "i": 4, "op": "state"},
+    {"args": "n:1;myg:777,65535;slot:0,100,5000,65535,2748,65535,0,7;r2:0700ffff00fefefefefdfdfdfd1234567804f6ffffff000905780000000000000abc,100,5000,1,0|1|0,0800ffff00fefefefefdfdfdfd123456780000000000000309049bffffff1388057800", "case": "request2_route", "i": 5, "op": "state"},
+    {"args": "n:1;r2:010203,100,5000,1,0|1|NONE", "case": "request2_route", "i": 6, "op": "state"}
+  ]
+}

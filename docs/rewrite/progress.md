@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-026 | 23 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2o（NET-024 Send 管线，NET-025 resend 链表，NET-026 datagram 组包记账，均 L0 golden）；ACK/NAK 与连接状态机/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-027 | 24 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2p（NET-025 resend 链表，NET-026 组包记账，NET-027 ACK 处理，均 L0 golden）；SendACKs/连接状态机/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1648,3 +1648,17 @@
 | golden | 新增 `net/datagram_assembly_cases.json`（8 组操作程序）→ files=192；`golden_datagram_assembly` 1/1 |
 | 测试 | `mc-net --lib` 123/123（新增 datagram_assembly 5）；共 23 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-027：ACK/NAK 处理（SendACKs）或 `RakPeer::ProcessOfflineNetworkPacket` 主流程；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-027 · ACK 接收处理与确认状态，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2p：`RemovePacketFromResendListAndDeleteOlderReliableSequenced` / `SendAcknowledgementPacket` / `AreAcksWaiting` / `resendBuffer[512]`（ReliabilityLayer.cpp:2316-2420、:1970-1981） |
+| 新模块 | `mc-net::raknet::ack`：`AckReceiveState`（store_packet/receive_ack/output_queue/resend_list/getters）、`ResendBufferPacket`、`AckSendState`（send_acknowledgement_packet/are_acks_waiting/acknowledgements） |
+| 关键发现（golden 锁定） | `resendBuffer[msg & 511]` 索引并校验 `reliableMessageNumber == msg`（不匹配不动槽）；命中后字节/ACK 计数更新；receipt 条件 `reliability>=6 && (splitCount==0 或 splitIndex+1==splitCount)` → 5 字节 `0e`+serial LE；isReliable {2,3,4,6,7} 才扣 unack；AckSend RangeList 合并（3-4;10-10） |
+| 差异 | 内存池/插件 OnAck 回调未建模；槽冲突源 assert 后覆盖 → Rust 直接覆盖；SendACKs 报文组装未建模 |
+| golden | 新增 `net/ack_cases.json`（8 组操作程序）→ files=193；`golden_ack` 1/1 |
+| 测试 | `mc-net --lib` 128/128（新增 ack 5）；共 24 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-028：`SendACKs` 报文组装（serialize_ack 分多次发送）或 `RakPeer::ProcessOfflineNetworkPacket` 主流程；最后阶段 3 UDP 套接字与主循环 |

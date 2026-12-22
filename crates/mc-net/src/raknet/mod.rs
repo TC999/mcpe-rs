@@ -5,6 +5,7 @@
 //!   离线消息识别、`ID_UNCONNECTED_PING` → `ID_UNCONNECTED_PONG` 回应、
 //!   `ID_UNCONNECTED_PONG` 交付包构造（L0 golden）。
 
+pub mod ack;
 pub mod ban_list;
 pub mod checksum;
 pub mod congestion;

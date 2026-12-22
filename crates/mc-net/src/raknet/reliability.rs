@@ -112,14 +112,14 @@ fn read_aligned_var32(bs: &mut BitStream) -> Option<u32> {
 }
 
 /// 源 `BitStream::Write(const uint24_t&)`（BitStream.h:1151-1170）：对齐后写 3 字节小端。
-fn write_u24_le(bs: &mut BitStream, value: u32) {
+pub(crate) fn write_u24_le(bs: &mut BitStream, value: u32) {
     bs.align_write_to_byte_boundary();
     let bytes = value.to_le_bytes();
     bs.write_bits(&bytes[..3], 24, true);
 }
 
 /// 源 `BitStream::Read(uint24_t&)`（BitStream.h:1510-1535）：对齐后读 3 字节小端，高字节置 0。
-fn read_u24_le(bs: &mut BitStream) -> Option<u32> {
+pub(crate) fn read_u24_le(bs: &mut BitStream) -> Option<u32> {
     bs.align_read_to_byte_boundary();
     let mut out = [0u8; 4];
     if bs.read_bits(&mut out[..3], 24, true) {

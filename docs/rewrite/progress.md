@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-015 | 12 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2d（NET-012 CheckSum/离线识别，NET-013 握手，NET-014 连接管理，NET-015 ReliabilityLayer 消息头，L0 golden）；可靠性状态机与 UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-016 | 13 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2e（NET-012 CheckSum，NET-013 握手，NET-014 连接管理，NET-015 消息头，NET-016 DatagramHeader/RangeList/ACK-NAK，L0 golden）；可靠性状态机与 UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1494,3 +1494,17 @@
 | golden | 新增 `net/reliability_cases.json`（11 write + 11 parse + 3 fail）→ files=181；`golden_reliability` 3/3 |
 | 测试 | `mc-net --lib` 67/67；共 12 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-016：可靠性状态机（receive window / ACK / 分片重组 / 有序队列）或 `DatagramHeaderFormat` 数据报头 |
+
+---
+
+## M5 证据（PORT-NET-016 · DatagramHeaderFormat + RangeList/ACK-NAK，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2e：数据报头 + ACK/NAK 区间列表线格式 |
+| 新模块 | `mc-net::raknet::datagram`：`DatagramHeaderFormat`（serialize/deserialize，头长 9 字节/72 bit）、`RangeList`（insert/size/range_sum/serialize/deserialize）、`serialize_ack`/`serialize_nak`/`parse_ack`/`parse_nak` |
+| 关键发现（golden 锁定） | `USE_SLIDING_WINDOW_CONGESTION_CONTROL==1` → 无时间戳字段；ACK 无 BAndAS 也占 1 字节（0xC0，对齐）；NAK 3 bit（0xA0）；Data = 6 bit 标志 + 对齐 + uint24 LE（32 bit）；`RangeList::Serialize` 的 `bitsWritten` 与 maxBits 判据按 `sizeof(uint24_t)=4` 计数（线上写 3 字节）；条目 = 1 字节 minEqualsMax + min u24 LE + [max u24 LE]；count u16 大端 |
+| 差异 | 源断言未复刻；`uint24_t` 回绕语义已带掩码实现；`Deserialize` 失败前已推入的项保留（同源顺序） |
+| golden | 新增 `net/datagram_cases.json`（25 例：dhf 12 / rangelist 8 / ack 3 / nak 2）→ files=182；`golden_datagram` 4/4；共 13 个 golden 测试二进制全绿 |
+| 测试 | `mc-net --lib` 74/74（新增 datagram 7） |
+| 下一步 | PORT-NET-017：可靠性状态机（receive window / resend queue / split 重组 / ordered queue）或 `RakPeer` 连接状态机 |

@@ -7,6 +7,7 @@
 
 pub mod checksum;
 pub mod connection;
+pub mod datagram;
 pub mod offline;
 pub mod offline_handshake;
 pub mod reliability;

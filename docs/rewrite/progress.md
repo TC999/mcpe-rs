@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-027 | 24 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2p（NET-025 resend 链表，NET-026 组包记账，NET-027 ACK 处理，均 L0 golden）；SendACKs/连接状态机/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-028 | 25 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2q（NET-026 组包记账，NET-027 ACK 处理，NET-028 SendACKs 报文组装，均 L0 golden）；连接状态机/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1662,3 +1662,17 @@
 | golden | 新增 `net/ack_cases.json`（8 组操作程序）→ files=193；`golden_ack` 1/1 |
 | 测试 | `mc-net --lib` 128/128（新增 ack 5）；共 24 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-028：`SendACKs` 报文组装（serialize_ack 分多次发送）或 `RakPeer::ProcessOfflineNetworkPacket` 主流程；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-028 · SendACKs 报文组装，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2q：`SendACKs`（ReliabilityLayer.cpp:3486-3526）报文组装 + `OnSendAck` 回调 |
+| 新类型 | `mc-net::raknet::ack::SendAcksState`（new(reset_mtu)/insert_acknowledgement/acknowledgements/send_acks/congestion）；`congestion` 增加 `get_oldest_unsent_ack` 观察 |
+| 关键发现（golden 锁定） | ACK 头 `0xC0`（isValid+isACK+hasBAndAS=false+对齐，1 字节）；RangeList 计数 u16 大端；`maxDatagramPayload=(congestion_mtu-9)*8`；区间截断条件 `16+bits+65 > maxBits`（reset 100 → 11 个单点区间/帧 → 2 帧）；`OnSendAck` 清 `oldestUnsentAck`；0 与 0xFFFFFF 不合并 |
+| 差异 | SendBitStream socket 发送未建模（返回帧字节）；停滞（countWritten==0）源死循环 → Rust 中断；remoteSystemNeedsBAndAS 分支未建模 |
+| golden | 新增 `net/send_acks_cases.json`（6 组操作程序）→ files=194；`golden_send_acks` 1/1 |
+| 测试 | `mc-net --lib` 130/130（新增 send_acks 2）；共 25 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-029：`RakPeer::ProcessOfflineNetworkPacket` 主流程或 Update 的 NAK 路径；最后阶段 3 UDP 套接字与主循环 |

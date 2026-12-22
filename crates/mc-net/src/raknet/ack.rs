@@ -7,12 +7,14 @@
 //! - 统计：`statistics.messagesInResendBuffer`（u32）、`statistics.bytesInResendBuffer`（u64）、
 //!   `totalUserDataBytesAcked`（double，ReliabilityLayer.h:554）。
 
-use crate::raknet::datagram::RangeList;
+use crate::raknet::congestion::CCRakNetSlidingWindow;
+use crate::raknet::datagram::{serialize_ack, RangeList};
 use crate::raknet::reliability::{
     RELIABLE, RELIABLE_ORDERED, RELIABLE_ORDERED_WITH_ACK_RECEIPT, RELIABLE_SEQUENCED,
     RELIABLE_WITH_ACK_RECEIPT,
 };
 use crate::raknet::resend_list::{ResendList, ResendPacket};
+use crate::raknet::send_layer::UDP_HEADER_SIZE;
 
 /// 源 `RESEND_BUFFER_ARRAY_LENGTH`（RakNetDefines.h:93）。
 pub const RESEND_BUFFER_ARRAY_LENGTH: usize = 512;
@@ -202,6 +204,75 @@ impl AckReceiveState {
     }
 }
 
+/// 源 `ReliabilityLayer::SendACKs`（:3486-3526）的报文组装状态子集。
+///
+/// 组合：`acknowlegements`（`RangeList<uint24_t>`，来自 PORT-NET-016/027）、`congestionManager`（`CCRakNetSlidingWindow`，PORT-NET-017）
+/// 与 `GetMaxDatagramSizeExcludingMessageHeaderBits()`（PORT-NET-018）。
+#[derive(Debug, Clone)]
+pub struct SendAcksState {
+    acknowledgements: RangeList,
+    congestion: CCRakNetSlidingWindow,
+}
+
+impl SendAcksState {
+    /// `reset_mtu` 同 `Reset` 的 `MTUSize`：`congestionManager.Init(0, reset_mtu - UDP_HEADER_SIZE)`（:349）；
+    /// 默认 `DEFAULT_MTU_SIZE = 576`。
+    pub fn new(reset_mtu: u32) -> Self {
+        let mut congestion = CCRakNetSlidingWindow::new();
+        congestion.init(0, reset_mtu.wrapping_sub(UDP_HEADER_SIZE));
+        SendAcksState {
+            acknowledgements: RangeList::default(),
+            congestion,
+        }
+    }
+
+    pub fn congestion(&self) -> &CCRakNetSlidingWindow {
+        &self.congestion
+    }
+
+    pub fn congestion_mut(&mut self) -> &mut CCRakNetSlidingWindow {
+        &mut self.congestion
+    }
+
+    /// 源 `SendAcknowledgementPacket` 的 `acknowlegements.Insert(messageNumber)`（:2414）。
+    pub fn insert_acknowledgement(&mut self, message_number: u32) {
+        self.acknowledgements.insert(message_number);
+    }
+
+    pub fn acknowledgements(&self) -> &RangeList {
+        &self.acknowledgements
+    }
+
+    /// 源 `SendACKs`（:3486-3526）：
+    ///
+    /// `maxDatagramPayload = GetMaxDatagramSizeExcludingMessageHeaderBits()`；
+    /// 循环（`acknowlegements.Size() > 0`）：每帧 `DatagramHeaderFormat{isACK=true, isNAK=false,
+    /// isPacketPair=false, hasBAndAS=false}` + `acknowlegements.Serialize(maxDatagramPayload, clearSerialized=true)`；
+    /// 源 `SendBitStream(...)` 的 socket 发送未建模 → 记录帧字节；`congestionManager.OnSendAck(time, 帧字节数)`。
+    ///
+    /// `remoteSystemNeedsBAndAS` 分支：本构建滑窗 CC 的 `OnSendAckGetBAndAS` 恒置 `hasBAndAS=false`
+    /// （PORT-NET-017），故 ACK 头恒无 B/AS，不建模该分支。
+    ///
+    /// 源在 `maxDatagramPayload` 不足以容纳一个区间（`countWritten == 0` 且 `acknowlegements` 非空）时
+    /// 会无限循环发送空 ACK；Rust 检测「无进展」后中断（安全差异）。
+    pub fn send_acks(&mut self, time: u64) -> Vec<Vec<u8>> {
+        let max_bits = crate::raknet::split::max_datagram_size_excluding_message_header_bits(
+            self.congestion.get_mtu(),
+        );
+        let mut frames = Vec::new();
+        while self.acknowledgements.size() > 0 {
+            let before = self.acknowledgements.size();
+            let (bytes, _bits) = serialize_ack(false, 0.0, &mut self.acknowledgements, max_bits);
+            self.congestion.on_send_ack(time, bytes.len() as u32);
+            frames.push(bytes);
+            if self.acknowledgements.size() == before {
+                break; // 源死循环 → 安全中断
+            }
+        }
+        frames
+    }
+}
+
 /// 源 `ReliabilityLayer` 的 ACK 发送侧状态子集（`nextAckTimeToSend` + `acknowlegements`）。
 ///
 /// `acknowlegements` 类型为 `DataStructures::RangeList<DatagramSequenceNumberType>`
@@ -342,6 +413,40 @@ mod tests {
         assert_eq!(st.resend_list().unacknowledged_bytes(), 0);
         // 5 < RELIABLE_WITH_ACK_RECEIPT(6) → 不发 receipt（源如此）
         assert!(st.take_output().is_empty());
+    }
+
+    #[test]
+    fn send_acks_frames_and_congestion_callback() {
+        // reset 100 → congestion 72 → maxBits = (72-9)*8 = 504；单区间占用 40 bits（计数口径）
+        // 11 个区间（bits_written 440）可入首帧，第 12 个（16+440+65=521>504）被截断 → 2 帧
+        let mut st = SendAcksState::new(100);
+        assert_eq!(st.congestion().get_mtu(), 72);
+        let mut skipped = 0u32;
+        st.congestion_mut()
+            .on_got_packet(0, true, 12345, 0, &mut skipped);
+        assert_eq!(st.congestion().get_oldest_unsent_ack(), 12345);
+        for k in 0..12u32 {
+            st.insert_acknowledgement(1 + k * 2); // 1,3,5,...,23 → 12 个单点区间
+        }
+        assert_eq!(st.acknowledgements().ranges.len(), 12);
+        let frames = st.send_acks(999);
+        assert_eq!(frames.len(), 2);
+        assert!(!frames[0].is_empty());
+        assert!(!frames[1].is_empty());
+        assert_eq!(st.acknowledgements().size(), 0);
+        // OnSendAck → oldestUnsentAck = 0
+        assert_eq!(st.congestion().get_oldest_unsent_ack(), 0);
+    }
+
+    #[test]
+    fn send_acks_stall_is_broken_safely() {
+        // reset 40 → congestion 12 → maxBits = 24 < 16+64+1 → 一个区间也写不下（源死循环）
+        let mut st = SendAcksState::new(40);
+        assert_eq!(st.congestion().get_mtu(), 12);
+        st.insert_acknowledgement(1);
+        let frames = st.send_acks(1);
+        assert_eq!(frames.len(), 1, "只发一帧后中断");
+        assert_eq!(st.acknowledgements().size(), 1, "区间保留");
     }
 
     #[test]

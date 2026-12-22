@@ -269,6 +269,11 @@ impl CCRakNetSlidingWindow {
         self.oldest_unsent_ack = 0;
     }
 
+    /// 仅用于对拍/诊断观察：源字段 `oldestUnsentAck`。
+    pub fn get_oldest_unsent_ack(&self) -> CCTimeType {
+        self.oldest_unsent_ack
+    }
+
     /// 源 `OnSendNACK`（:248-253）：空操作。
     pub fn on_send_nack(&mut self, _cur_time: CCTimeType, _num_bytes: u32) {}
 

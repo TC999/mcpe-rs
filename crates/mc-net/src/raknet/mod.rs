@@ -10,6 +10,7 @@ pub mod ban_list;
 pub mod checksum;
 pub mod congestion;
 pub mod connection;
+pub mod connection_accepted;
 pub mod connection_request;
 pub mod connection_state;
 pub mod datagram;

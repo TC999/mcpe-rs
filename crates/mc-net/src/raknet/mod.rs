@@ -15,5 +15,6 @@ pub mod offline_handshake;
 pub mod ordered_receive;
 pub mod receive_window;
 pub mod reliability;
+pub mod send_layer;
 pub mod send_state;
 pub mod split;

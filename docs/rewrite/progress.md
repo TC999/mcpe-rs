@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-023 | 20 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2l（NET-021 接收窗口，NET-022 ordered/sequenced 接收投递，NET-023 RakPeer ban list，均 L0 golden）；Send 打包/状态机与 UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-024 | 21 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2m（NET-022 ordered/sequenced 接收投递，NET-023 ban list，NET-024 Send 管线，均 L0 golden）；Update 组包/连接状态机与 UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1606,3 +1606,17 @@
 | golden | 新增 `net/ban_list_cases.json`（8 组操作程序）→ files=189；`golden_ban_list` 1/1 |
 | 测试 | `mc-net --lib` 109/109（新增 ban_list 5）；共 20 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-024：ProcessOfflineNetworkPacket 主流程或 RakPeer 连接状态机；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-024 · ReliabilityLayer::Send 发送管线组合，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2m：`Send`（1442-1586）组合 + `OutgoingPacketBuffer` 的 `start_series`/`push_series`（DS_Heap） |
+| 新模块 | `mc-net::raknet::send_layer`：`SendLayerState`（new(reset_mtu)/send）、`SendOutcome`、`SendChunk`；`send_state` 增加 `start_series`/`push_series` |
+| 关键发现（golden 锁定） | 默认 MTU 576 → congestion 548 → maxData 516；分片路径 `StartSeries`+`PushSeries` 权重 3,3,8,13；`splitPacketId` 每分片 +1；升级先于写索引（UNRELIABLE_SEQUENCED 分片 → RELIABLE_SEQUENCED，按 sequenced 分配）；统计按优先级累加 |
+| 差异 | priority==4 源越界 UB → Rust 归 HIGH_PRIORITY；priority 字段不入 InternalPacket 模型；内存池/消息序号/receipt/creationTime/bpsMetrics 未建模 |
+| golden | 新增 `net/send_layer_cases.json`（10 组操作程序，堆用真实 DS_Heap）→ files=190；`golden_send_layer` 1/1 |
+| 测试 | `mc-net --lib` 113/113（新增 send_layer 4）；共 21 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-025：`ReliabilityLayer::Update` datagram 组包/发送或 `RakPeer::ProcessOfflineNetworkPacket` 主流程；最后阶段 3 UDP 套接字与主循环 |

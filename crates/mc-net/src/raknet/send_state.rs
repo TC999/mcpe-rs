@@ -123,6 +123,8 @@ pub struct OutgoingPacketBuffer {
     /// (weight, priority) 的二叉最小堆；堆内仅需 weight 与 packet 的 priority（`GetNextWeight` 读 `Peek()->priority`）。
     heap: Vec<(u64, u8)>,
     next_weights: [u64; NUMBER_OF_PRIORITIES],
+    /// 源 `Heap::optimizeNextSeriesPush`（DS_Heap.h:58）。
+    optimize_next_series_push: bool,
 }
 
 impl Default for OutgoingPacketBuffer {
@@ -137,6 +139,7 @@ impl OutgoingPacketBuffer {
         OutgoingPacketBuffer {
             heap: Vec::new(),
             next_weights: Self::base_weights(),
+            optimize_next_series_push: false,
         }
     }
 
@@ -193,6 +196,34 @@ impl OutgoingPacketBuffer {
             } else {
                 break;
             }
+        }
+    }
+
+    /// 源 `Heap::StartSeries`（DS_Heap.h:42）：`optimizeNextSeriesPush=false`。
+    pub fn start_series(&mut self) {
+        self.optimize_next_series_push = false;
+    }
+
+    /// 源 `Heap::PushSeries`（DS_Heap.h:74-119，`isMaxHeap == false`）：
+    /// 未优化时从 `Parent(Size())` 到 `Size()-1` 逐个检查 `weight < heap[i].weight`，任一成立则退回 `Push`；
+    /// 否则直接追加到末尾并置 `optimizeNextSeriesPush=true`。优化状态下直接追加。
+    pub fn push_series(&mut self, weight: u64, priority: u8) {
+        if !self.optimize_next_series_push {
+            let current_index = self.heap.len();
+            if current_index > 0 {
+                let mut parent_index = (current_index - 1) / 2;
+                while parent_index < current_index {
+                    if weight < self.heap[parent_index].0 {
+                        self.push(weight, priority);
+                        return;
+                    }
+                    parent_index += 1;
+                }
+            }
+            self.heap.push((weight, priority));
+            self.optimize_next_series_push = true;
+        } else {
+            self.heap.push((weight, priority));
         }
     }
 

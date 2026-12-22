@@ -6,9 +6,12 @@
 //! - `resendBuffer[RESEND_BUFFER_ARRAY_LENGTH]`（512 槽，`RESEND_BUFFER_ARRAY_MASK = 511`，RakNetDefines.h:92-94）；
 //! - 统计：`statistics.messagesInResendBuffer`（u32）、`statistics.bytesInResendBuffer`（u64）、
 //!   `totalUserDataBytesAcked`（double，ReliabilityLayer.h:554）。
+//!
+//! 追加（PORT-NET-028/029）：`SendACKs` 报文组装（:3486-3526）、NAK 发送（:1704-1714）、
+//! datagram 到达跳号生成（:842-870）。
 
 use crate::raknet::congestion::CCRakNetSlidingWindow;
-use crate::raknet::datagram::{serialize_ack, RangeList};
+use crate::raknet::datagram::{serialize_ack, serialize_nak, RangeList};
 use crate::raknet::reliability::{
     RELIABLE, RELIABLE_ORDERED, RELIABLE_ORDERED_WITH_ACK_RECEIPT, RELIABLE_SEQUENCED,
     RELIABLE_WITH_ACK_RECEIPT,
@@ -204,14 +207,19 @@ impl AckReceiveState {
     }
 }
 
-/// 源 `ReliabilityLayer::SendACKs`（:3486-3526）的报文组装状态子集。
+/// 源 `ReliabilityLayer` 的 ACK/NAK 侧状态（`acknowlegements` + `NAKs` + `nextAckTimeToSend` +
+/// `remoteSystemNeedsBAndAS` + `congestionManager`）：
 ///
-/// 组合：`acknowlegements`（`RangeList<uint24_t>`，来自 PORT-NET-016/027）、`congestionManager`（`CCRakNetSlidingWindow`，PORT-NET-017）
-/// 与 `GetMaxDatagramSizeExcludingMessageHeaderBits()`（PORT-NET-018）。
+/// - `SendACKs` 报文组装（:3486-3526，PORT-NET-028）；
+/// - Update 的 NAK 发送分支（:1704-1714，PORT-NET-029）；
+/// - datagram 到达的跳号/ACK/NAK 生成（:842-870，PORT-NET-029）。
 #[derive(Debug, Clone)]
 pub struct SendAcksState {
     acknowledgements: RangeList,
+    naks: RangeList,
     congestion: CCRakNetSlidingWindow,
+    next_ack_time_to_send: u64,
+    remote_system_needs_b_and_as: bool,
 }
 
 impl SendAcksState {
@@ -222,7 +230,10 @@ impl SendAcksState {
         congestion.init(0, reset_mtu.wrapping_sub(UDP_HEADER_SIZE));
         SendAcksState {
             acknowledgements: RangeList::default(),
+            naks: RangeList::default(),
             congestion,
+            next_ack_time_to_send: 0,
+            remote_system_needs_b_and_as: false,
         }
     }
 
@@ -239,8 +250,52 @@ impl SendAcksState {
         self.acknowledgements.insert(message_number);
     }
 
+    /// 源 `SendAcknowledgementPacket(messageNumber, time)`（:2407-2420）：
+    /// `nextAckTimeToSend = time`；`acknowlegements.Insert(messageNumber)`。
+    pub fn send_acknowledgement_packet(&mut self, message_number: u32, time: u64) {
+        self.next_ack_time_to_send = time;
+        self.acknowledgements.insert(message_number);
+    }
+
     pub fn acknowledgements(&self) -> &RangeList {
         &self.acknowledgements
+    }
+
+    pub fn next_ack_time_to_send(&self) -> u64 {
+        self.next_ack_time_to_send
+    }
+
+    pub fn remote_system_needs_b_and_as(&self) -> bool {
+        self.remote_system_needs_b_and_as
+    }
+
+    /// 源 `NAKs.Insert(messageNumber)`（如 :860）。
+    pub fn insert_nak(&mut self, message_number: u32) {
+        self.naks.insert(message_number);
+    }
+
+    pub fn naks(&self) -> &RangeList {
+        &self.naks
+    }
+
+    fn max_datagram_payload_bits(&self) -> usize {
+        crate::raknet::split::max_datagram_size_excluding_message_header_bits(
+            self.congestion.get_mtu(),
+        )
+    }
+
+    /// 源 Update 的 NAK 发送分支（:1704-1714）：
+    /// `if (NAKs.Size()>0) { dhfNAK{isNAK=true,isACK=false,isPacketPair=false}; dhfNAK.Serialize;
+    /// NAKs.Serialize(GetMaxDatagramSizeExcludingMessageHeaderBits(), true); SendBitStream(...); }`。
+    ///
+    /// 注意源只发**一帧**（不循环），装不下的区间保留到下次；`SendBitStream` socket 未建模 → 返回帧字节。
+    pub fn send_naks(&mut self) -> Option<Vec<u8>> {
+        if self.naks.size() == 0 {
+            return None;
+        }
+        let max_bits = self.max_datagram_payload_bits();
+        let (bytes, _bits) = serialize_nak(&mut self.naks, max_bits);
+        Some(bytes)
     }
 
     /// 源 `SendACKs`（:3486-3526）：
@@ -256,9 +311,7 @@ impl SendAcksState {
     /// 源在 `maxDatagramPayload` 不足以容纳一个区间（`countWritten == 0` 且 `acknowlegements` 非空）时
     /// 会无限循环发送空 ACK；Rust 检测「无进展」后中断（安全差异）。
     pub fn send_acks(&mut self, time: u64) -> Vec<Vec<u8>> {
-        let max_bits = crate::raknet::split::max_datagram_size_excluding_message_header_bits(
-            self.congestion.get_mtu(),
-        );
+        let max_bits = self.max_datagram_payload_bits();
         let mut frames = Vec::new();
         while self.acknowledgements.size() > 0 {
             let before = self.acknowledgements.size();
@@ -270,6 +323,47 @@ impl SendAcksState {
             }
         }
         frames
+    }
+
+    /// 源 `HandleSocketReceiveFromConnectedPlayer` 的 datagram 到达片段（:842-870）：
+    ///
+    /// `congestionManager.OnGotPacket(dn, isContinuousSend, timeRead, length, &skipped)` 失败 → None；
+    /// 否则 `if (isPacketPair) OnGotPacketPair(dn, length, timeRead)`；
+    /// `for (off=skipped; off>0; off--) NAKs.Insert(dn - off)`（`uint24_t` 回绕）；
+    /// `remoteSystemNeedsBAndAS = dhf.needsBAndAs`；`SendAcknowledgementPacket(dn, 0)`
+    /// （`INCLUDE_TIMESTAMP_WITH_DATAGRAMS==0` → time=0）。返回 `Some(skipped)`。
+    pub fn on_got_datagram(
+        &mut self,
+        datagram_number: u32,
+        is_continuous_send: bool,
+        is_packet_pair: bool,
+        needs_b_and_as: bool,
+        time_read: u64,
+        length: u32,
+    ) -> Option<u32> {
+        let mut skipped = 0u32;
+        if !self.congestion.on_got_packet(
+            wrap24(datagram_number),
+            is_continuous_send,
+            time_read,
+            length,
+            &mut skipped,
+        ) {
+            return None;
+        }
+        if is_packet_pair {
+            self.congestion
+                .on_got_packet_pair(wrap24(datagram_number), length, time_read);
+        }
+        let dn = wrap24(datagram_number);
+        let mut offset = skipped;
+        while offset > 0 {
+            self.naks.insert(wrap24(dn.wrapping_sub(offset)));
+            offset -= 1;
+        }
+        self.remote_system_needs_b_and_as = needs_b_and_as;
+        self.send_acknowledgement_packet(dn, 0);
+        Some(skipped)
     }
 }
 
@@ -447,6 +541,65 @@ mod tests {
         let frames = st.send_acks(1);
         assert_eq!(frames.len(), 1, "只发一帧后中断");
         assert_eq!(st.acknowledgements().size(), 1, "区间保留");
+    }
+
+    #[test]
+    fn on_got_datagram_generates_acks_and_naks() {
+        let mut st = SendAcksState::new(576); // congestion 548
+        assert_eq!(st.on_got_datagram(0, true, false, false, 100, 50), Some(0));
+        assert_eq!(st.acknowledgements().ranges, vec![(0, 0)]);
+        assert_eq!(st.next_ack_time_to_send(), 0);
+        assert_eq!(st.congestion().get_oldest_unsent_ack(), 100);
+        assert!(st.naks().ranges.is_empty());
+        // 跳号 4 → NAK 1-4，expected→6
+        assert_eq!(st.on_got_datagram(5, true, false, true, 200, 50), Some(4));
+        assert_eq!(st.naks().ranges, vec![(1, 4)]);
+        assert!(st.remote_system_needs_b_and_as());
+        assert_eq!(st.acknowledgements().ranges, vec![(0, 0), (5, 5)]);
+    }
+
+    #[test]
+    fn on_got_datagram_skipped_clamped_and_error() {
+        let mut st = SendAcksState::new(576);
+        st.on_got_datagram(0, true, false, false, 0, 50);
+        // skipped=1999 > 1000 → 截 1000；NAK 插入 dn-1000..dn-1 = 1000..1999
+        assert_eq!(
+            st.on_got_datagram(2000, true, false, false, 10, 50),
+            Some(1000)
+        );
+        assert_eq!(st.naks().ranges, vec![(1000, 1999)]);
+        // 大跳号 > 50000 → OnGotPacket false → None，NAK/ack 不变（oldestUnsentAck 已置）
+        let mut st2 = SendAcksState::new(576);
+        assert_eq!(st2.on_got_datagram(0, true, false, false, 0, 50), Some(0));
+        assert_eq!(st2.on_got_datagram(60000, true, false, false, 10, 50), None);
+        assert!(st2.naks().ranges.is_empty());
+        assert_eq!(st2.acknowledgements().ranges, vec![(0, 0)]);
+        assert_eq!(st2.congestion().get_oldest_unsent_ack(), 10);
+    }
+
+    #[test]
+    fn send_naks_single_frame_retains_rest() {
+        // reset 68 → congestion 40 → maxBits 248；单点区间 40 bits/个 → 5 个/帧
+        let mut st = SendAcksState::new(68);
+        assert_eq!(st.send_naks(), None);
+        for dn in (0..=12u32).step_by(2) {
+            let skipped = st
+                .on_got_datagram(dn, true, false, false, 0, 50)
+                .expect("ok");
+            if dn == 0 {
+                assert_eq!(skipped, 0);
+            } else {
+                assert_eq!(skipped, 1);
+            }
+        }
+        assert_eq!(st.naks().ranges.len(), 6);
+        let frame = st.send_naks().expect("frame");
+        assert!(!frame.is_empty());
+        assert_eq!(st.naks().ranges.len(), 1, "装不下的区间保留（源只发一帧）");
+        let frame2 = st.send_naks().expect("frame2");
+        assert!(!frame2.is_empty());
+        assert_eq!(st.naks().ranges.len(), 0);
+        assert_eq!(st.send_naks(), None);
     }
 
     #[test]

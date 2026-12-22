@@ -280,3 +280,21 @@ pub const NON_SOLID_IDS: [u8; 27] = [
 pub fn is_solid(id: u8) -> bool {
     !NON_SOLID_IDS.contains(&id)
 }
+
+/// 源 `Tile::transformToValidBlockId(int blockId)`（Tile.cpp:311-313）：以 (0,0,0) 调四参版。
+pub fn transform_to_valid_block_id_origin(block_id: i32) -> i32 {
+    transform_to_valid_block_id(block_id, 0, 0, 0)
+}
+
+/// 源 `Tile::transformToValidBlockId(int blockId, int x, int y, int z)`（Tile.cpp:315-319）：
+/// `blockId != 0 && Tile::tiles[blockId] == NULL` 时按 `(x+y+z)&1` 替换为
+/// `info_updateGame1`(248) / `info_updateGame2`(249)。越界 id（源为 OOB/UB）按无效处理。
+pub fn transform_to_valid_block_id(block_id: i32, x: i32, y: i32, z: i32) -> i32 {
+    if block_id != 0 {
+        let valid = (0..=255).contains(&block_id) && tile(block_id as u8).is_some();
+        if !valid {
+            return if ((x + y + z) & 1) == 1 { 248 } else { 249 };
+        }
+    }
+    block_id
+}

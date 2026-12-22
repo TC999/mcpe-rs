@@ -1,0 +1,544 @@
+//! 源 `network/ClientSideNetworkHandler.{h,cpp}`（PORT-NET-009）—— 区块请求状态机与
+//! `ChunkDataPacket` / `UpdateBlockPacket` 应用（部分移植）。
+//!
+//! 本卡只移植不依赖 `Minecraft` / `MultiPlayerLevel` / 实体工厂的部分：
+//! - `clearChunksLoaded` / `isChunkLoaded` / `areAllChunksLoaded` / `requestNextChunk` /
+//!   `arrangeRequestChunkOrder`（含 `_ChunkSorter`）；
+//! - `onConnect`（记录 serverGuid、清表、发 LoginPacket）；
+//! - `levelGenerated`（发 ReadyPacket(READY_CLIENTGENERATION)、排顺序、请求首个区块）；
+//! - `handle(UpdateBlockPacket*)`（已加载区块直接 setTileAndData，否则缓冲）；
+//! - `handle(ChunkDataPacket*)`（解码 updateMap 位图、写方块/元数据、chunksLoaded 更新、
+//!   全部加载后发 ReadyPacket(READY_REQUESTEDCHUNKS) 并回放缓冲的方块更新，否则请求下一块）。
+//!
+//! 其余包处理（实体/容器/聊天/脚本等）依赖尚待移植的客户端 `Minecraft` 状态，留到后续卡。
+
+use crate::packet::*;
+use mc_core::consts::NETWORK_PROTOCOL_VERSION;
+use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
+use mc_world::level::Level;
+use mc_world::tile_table::transform_to_valid_block_id;
+
+/// 源 `CHUNK_CACHE_WIDTH`（LevelConstants.h:6）= 16。
+pub const CHUNK_CACHE_WIDTH: i32 = 16;
+/// 源 `NumRequestChunks = CHUNK_CACHE_WIDTH * CHUNK_CACHE_WIDTH`（ClientSideNetworkHandler.h:100）。
+pub const NUM_REQUEST_CHUNKS: i32 = CHUNK_CACHE_WIDTH * CHUNK_CACHE_WIDTH;
+
+/// 源 `IRakNetInstance::send(Packet&)` 的最小等价（本卡只需发包）。
+pub trait PacketSink {
+    fn send(&mut self, packet: Packet);
+}
+
+/// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IntPair {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// 源 `SBufferedBlockUpdate`（ClientSideNetworkHandler.h:15-22）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BufferedBlockUpdate {
+    pub x: i32,
+    pub z: i32,
+    pub y: u8,
+    pub block_id: u8,
+    pub block_data: u8,
+    pub set_data: bool,
+}
+
+/// 源 `ClientSideNetworkHandler`（ClientSideNetworkHandler.h:32-108）的区块请求侧子集。
+#[derive(Debug, Clone)]
+pub struct ClientSideNetworkHandler {
+    /// 源 `RakNet::RakNetGUID serverGuid`。
+    pub server_guid: u64,
+    /// 源 `bufferedBlockUpdates`。
+    pub buffered_block_updates: Vec<BufferedBlockUpdate>,
+    /// 源 `requestNextChunkPosition`。
+    pub request_next_chunk_position: i32,
+    /// 源 `requestNextChunkIndex`。
+    pub request_next_chunk_index: i32,
+    /// 源 `requestNextChunkIndexList[NumRequestChunks]`。
+    request_next_chunk_index_list: Vec<IntPair>,
+    /// 源 `chunksLoaded[NumRequestChunks]`。
+    chunks_loaded: Vec<bool>,
+}
+
+impl Default for ClientSideNetworkHandler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClientSideNetworkHandler {
+    /// 创建处理器。源构造未初始化两张表（直到 `clearChunksLoaded` 才填）；
+    /// Rust 直接按 `clearChunksLoaded` 初始化（差异登记：安全确定）。
+    pub fn new() -> Self {
+        let mut h = ClientSideNetworkHandler {
+            server_guid: 0,
+            buffered_block_updates: Vec::new(),
+            request_next_chunk_position: 0,
+            request_next_chunk_index: 0,
+            request_next_chunk_index_list: Vec::new(),
+            chunks_loaded: Vec::new(),
+        };
+        h.clear_chunks_loaded();
+        h
+    }
+
+    /// 源 `clearChunksLoaded()`（ClientSideNetworkHandler.cpp:917-924）：
+    /// `indexList[i] = {i/CHUNK_WIDTH, i%CHUNK_WIDTH}`、`chunksLoaded[i] = false`。
+    pub fn clear_chunks_loaded(&mut self) {
+        self.request_next_chunk_index_list.clear();
+        self.chunks_loaded.clear();
+        for i in 0..NUM_REQUEST_CHUNKS {
+            self.request_next_chunk_index_list.push(IntPair {
+                x: i / CHUNK_WIDTH,
+                y: i % CHUNK_WIDTH,
+            });
+            self.chunks_loaded.push(false);
+        }
+    }
+
+    /// 源 `isChunkLoaded(int x, int z)`（:72-80）：越界 LOGE 并**返回 true**。
+    pub fn is_chunk_loaded(&self, x: i32, z: i32) -> bool {
+        if !(0..CHUNK_CACHE_WIDTH).contains(&x) || !(0..CHUNK_CACHE_WIDTH).contains(&z) {
+            return true;
+        }
+        self.chunks_loaded[(x * CHUNK_CACHE_WIDTH + z) as usize]
+    }
+
+    /// 源 `areAllChunksLoaded()`（:67-70）：`requestNextChunkPosition >= 256`。
+    pub fn are_all_chunks_loaded(&self) -> bool {
+        self.request_next_chunk_position >= CHUNK_CACHE_WIDTH * CHUNK_CACHE_WIDTH
+    }
+
+    /// 源 `requestNextChunk()`（:51-65）：发 `RequestChunkPacket(chunk.x, chunk.y)`；
+    /// 位置/下标各 +1。
+    pub fn request_next_chunk(&mut self, sink: &mut dyn PacketSink) {
+        if self.request_next_chunk_index < NUM_REQUEST_CHUNKS {
+            let chunk = self.request_next_chunk_index_list[self.request_next_chunk_index as usize];
+            sink.send(Packet::RequestChunk(RequestChunkPacket {
+                x: chunk.x,
+                z: chunk.y,
+            }));
+            self.request_next_chunk_index += 1;
+            self.request_next_chunk_position += 1;
+        }
+    }
+
+    /// 源 `arrangeRequestChunkOrder()`（:625-641）：`clearChunksLoaded` 后，
+    /// 以玩家所在区块（无玩家时世界中心 `CHUNK_CACHE_WIDTH/2`）为原点按距离平方排序。
+    ///
+    /// `player_pos` 对应源 `minecraft? minecraft->player : NULL`（`Some((x, z))` 为玩家位置）。
+    pub fn arrange_request_chunk_order(&mut self, player_pos: Option<(f32, f32)>) {
+        self.clear_chunks_loaded();
+        let mut cx = CHUNK_CACHE_WIDTH / 2;
+        let mut cz = CHUNK_CACHE_WIDTH / 2;
+        if let Some((px, pz)) = player_pos {
+            cx = (px / CHUNK_WIDTH as f32).floor() as i32;
+            cz = (pz / CHUNK_WIDTH as f32).floor() as i32;
+        }
+        // 源 std::sort 不稳定；Rust 稳定排序（同距离平局的顺序可能与 MSVC std::sort 不同，
+        // 差异登记）。
+        self.request_next_chunk_index_list.sort_by_key(|p| {
+            let dx = p.x - cx;
+            let dy = p.y - cz;
+            dx * dx + dy * dy
+        });
+    }
+
+    /// 源 `onConnect(hostGuid)`（:82-92）：记录 `serverGuid`、`clearChunksLoaded()`、
+    /// 发送 `LoginPacket(user->name, SharedConstants::NetworkProtocolVersion)`。
+    pub fn on_connect(&mut self, host_guid: u64, user_name: &str, sink: &mut dyn PacketSink) {
+        self.server_guid = host_guid;
+        self.clear_chunks_loaded();
+        sink.send(Packet::Login(LoginPacket {
+            client_name: user_name.to_string(),
+            client_network_version: NETWORK_PROTOCOL_VERSION,
+            client_network_lowest_supported_version: NETWORK_PROTOCOL_VERSION,
+        }));
+    }
+
+    /// 源 `levelGenerated(Level*)`（:643-651）：发送 `ReadyPacket(READY_CLIENTGENERATION)`、
+    /// `arrangeRequestChunkOrder()`、`requestNextChunk()`。
+    pub fn level_generated(&mut self, player_pos: Option<(f32, f32)>, sink: &mut dyn PacketSink) {
+        sink.send(Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }));
+        self.arrange_request_chunk_order(player_pos);
+        self.request_next_chunk(sink);
+    }
+
+    /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载区块直接
+    /// `setTileAndData(transformToValidBlockId(blockId, x, y, z), blockData)`；
+    /// 否则压入 `bufferedBlockUpdates`（`setData = true`）。
+    pub fn handle_update_block(&mut self, packet: &UpdateBlockPacket, level: &mut Level) {
+        let x = packet.x;
+        let z = packet.z;
+        if self.is_chunk_loaded(x >> 4, z >> 4) {
+            let y = packet.y as i32;
+            let tile_id = transform_to_valid_block_id(packet.block_id as i32, x, y, z);
+            level.set_tile_and_data(x, y, z, tile_id, packet.block_data as i32);
+        } else {
+            self.buffered_block_updates.push(BufferedBlockUpdate {
+                x,
+                z,
+                y: packet.y,
+                block_id: packet.block_id,
+                block_data: packet.block_data,
+                set_data: true,
+            });
+        }
+    }
+
+    /// 源 `handle(ChunkDataPacket*)`（:459-603）。
+    ///
+    /// 逐列读 `updateBits`；置位段读 16 字节方块 + 8 字节 4-bit 元数据。方块经
+    /// `Tile::transformToValidBlockId` 后写入（`setTileNoUpdate`，同时清该位元数据）；
+    /// 全部列处理完后按源顺序写回元数据缓冲并把 `chunk.unsaved = false`。
+    /// 标记 `chunksLoaded[x*16+z] = true`；若全部加载则发 `ReadyPacket(READY_REQUESTEDCHUNKS)`
+    /// 并回放缓冲的方块更新，否则请求下一块。
+    ///
+    /// 差异登记：
+    /// - 源 `chunk->isEmpty()` 恒 false（LevelChunk.cpp:706），Rust 无对应早退；
+    /// - 源 `level->setTilesDirty(...)` 只通知监听者（headless Level 无监听者），省略；
+    /// - 源对 `chunksLoaded` 越界下标是 UB，Rust 越界时不标记；
+    /// - 源 `chunkData.Read` 失败时读入未初始化字节（UB），Rust 用 0 填充。
+    pub fn handle_chunk_data(
+        &mut self,
+        packet: &ChunkDataPacket,
+        level: &mut Level,
+        sink: &mut dyn PacketSink,
+    ) {
+        let mut cd = packet.chunk_data.clone();
+        const SET_SHIFT: usize = 4;
+        let set_size = (LEVEL_HEIGHT / 8) as usize;
+        let rx = packet.x << 4;
+        let rz = packet.z << 4;
+        let mut block_writes: Vec<(i32, i32, i32, i32)> = Vec::new();
+        let mut data_writes: Vec<(usize, Vec<u8>)> = Vec::new();
+
+        for i in 0..CHUNK_COLUMNS {
+            let update_bits = cd.read_u8().unwrap_or(0);
+            if update_bits > 0 {
+                let col_x = i % CHUNK_WIDTH;
+                let col_z = i / CHUNK_WIDTH;
+                let col_data_position = (col_x << 11) | (col_z << 7);
+                for set in 0..8usize {
+                    if (update_bits & (1 << set)) != 0 {
+                        let block_buf = cd
+                            .read_aligned_bytes(set_size)
+                            .unwrap_or_else(|| vec![0u8; set_size]);
+                        let data_buf = cd
+                            .read_aligned_bytes(set_size / 2)
+                            .unwrap_or_else(|| vec![0u8; set_size / 2]);
+                        for (part, &block) in block_buf.iter().enumerate() {
+                            let x = rx + col_x;
+                            let y = ((set << SET_SHIFT) + part) as i32;
+                            let z = rz + col_z;
+                            let tile_id = transform_to_valid_block_id(block as i32, x, y, z);
+                            block_writes.push((x, y, z, tile_id));
+                        }
+                        let pos = ((col_data_position + ((set << SET_SHIFT) as i32)) >> 1) as usize;
+                        data_writes.push((pos, data_buf));
+                    }
+                }
+            }
+        }
+
+        // 源先 `getChunkSource()->create(x, z)` 取得可写 chunk（LevelChunk::isEmpty 恒 false），
+        // 再执行 setTileNoUpdate；Rust 这里先 ensure_chunk 建出该区块。
+        level.ensure_chunk(packet.x, packet.z);
+        // 源在每个 set 内先 setTileNoUpdate（清元数据）再 memcpy 元数据；各 set 的 y 区间
+        // 互不重叠，因此「全部方块写入 → 全部元数据 memcpy」等价。
+        for (x, y, z, tile_id) in block_writes {
+            level.set_tile_no_update(x, y, z, tile_id);
+        }
+        {
+            let chunk = level.ensure_chunk(packet.x, packet.z);
+            for (pos, buf) in &data_writes {
+                let end = pos + buf.len();
+                if end <= chunk.data.data.data.len() {
+                    chunk.data.data.data[*pos..end].copy_from_slice(buf);
+                }
+            }
+            chunk.unsaved = false;
+        }
+
+        if (0..CHUNK_CACHE_WIDTH).contains(&packet.x) && (0..CHUNK_CACHE_WIDTH).contains(&packet.z)
+        {
+            self.chunks_loaded[(packet.x * CHUNK_CACHE_WIDTH + packet.z) as usize] = true;
+        }
+
+        if self.are_all_chunks_loaded() {
+            sink.send(Packet::Ready(ReadyPacket {
+                type_: ready::REQUESTEDCHUNKS,
+            }));
+            let buffered = std::mem::take(&mut self.buffered_block_updates);
+            for update in buffered {
+                let tile_id = transform_to_valid_block_id(
+                    update.block_id as i32,
+                    update.x,
+                    update.y as i32,
+                    update.z,
+                );
+                if update.set_data {
+                    level.set_tile_and_data(
+                        update.x,
+                        update.y as i32,
+                        update.z,
+                        tile_id,
+                        update.block_data as i32,
+                    );
+                } else {
+                    level.set_tile(update.x, update.y as i32, update.z, tile_id);
+                }
+            }
+        } else {
+            self.request_next_chunk(sink);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitstream::BitStream;
+    use crate::packet::encode_chunk_data;
+
+    struct RecordSink {
+        sent: Vec<Packet>,
+    }
+    impl PacketSink for RecordSink {
+        fn send(&mut self, packet: Packet) {
+            self.sent.push(packet);
+        }
+    }
+
+    #[test]
+    fn arrange_orders_by_distance_from_center_or_player() {
+        let mut h = ClientSideNetworkHandler::new();
+        h.arrange_request_chunk_order(None);
+        let list = &h.request_next_chunk_index_list;
+        assert_eq!(list.len(), 256);
+        assert_eq!(list[0], IntPair { x: 8, y: 8 });
+        let dist = |p: &IntPair| (p.x - 8) * (p.x - 8) + (p.y - 8) * (p.y - 8);
+        for w in list.windows(2) {
+            assert!(dist(&w[0]) <= dist(&w[1]));
+        }
+        let mut seen = vec![false; 256];
+        for p in list {
+            seen[(p.x * 16 + p.y) as usize] = true;
+        }
+        assert!(seen.iter().all(|&b| b));
+
+        // 以玩家所在区块 (2,2) 为原点：33/16=2.06 → floor 2；47/16=2.9 → 2
+        h.arrange_request_chunk_order(Some((33.0, 47.0)));
+        assert_eq!(h.request_next_chunk_index_list[0], IntPair { x: 2, y: 2 });
+        // 负坐标 floor 语义；平局按稳定排序保持原始 i 顺序：(0,0) 最近，
+        // 距离 5 的 (0,1)（i=1）排在 (1,0)（i=16）之前
+        h.arrange_request_chunk_order(Some((-1.0, -1.0)));
+        assert_eq!(h.request_next_chunk_index_list[0], IntPair { x: 0, y: 0 });
+        assert_eq!(h.request_next_chunk_index_list[1], IntPair { x: 0, y: 1 });
+    }
+
+    #[test]
+    fn request_next_chunk_sends_in_order_and_stops() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        h.request_next_chunk(&mut sink);
+        assert_eq!(h.request_next_chunk_index, 1);
+        assert_eq!(h.request_next_chunk_position, 1);
+        assert_eq!(
+            sink.sent,
+            vec![Packet::RequestChunk(RequestChunkPacket { x: 0, z: 0 })]
+        );
+        // 请求完 256 个后不再发送
+        for _ in 0..300 {
+            h.request_next_chunk(&mut sink);
+        }
+        assert_eq!(sink.sent.len(), 256);
+        assert_eq!(h.request_next_chunk_index, 256);
+        assert!(h.are_all_chunks_loaded());
+    }
+
+    #[test]
+    fn is_chunk_loaded_bounds_and_state() {
+        let mut h = ClientSideNetworkHandler::new();
+        assert!(!h.is_chunk_loaded(0, 0));
+        assert!(h.is_chunk_loaded(-1, 0), "越界返回 true");
+        assert!(h.is_chunk_loaded(16, 0));
+        assert!(h.is_chunk_loaded(0, 16));
+        h.chunks_loaded[(3 * 16 + 4) as usize] = true;
+        assert!(h.is_chunk_loaded(3, 4));
+        assert!(!h.is_chunk_loaded(4, 3));
+    }
+
+    #[test]
+    fn on_connect_sends_login_and_clears() {
+        let mut h = ClientSideNetworkHandler::new();
+        h.chunks_loaded[0] = true;
+        let mut sink = RecordSink { sent: Vec::new() };
+        h.on_connect(0x1234, "Steve", &mut sink);
+        assert_eq!(h.server_guid, 0x1234);
+        assert!(!h.is_chunk_loaded(0, 0), "onConnect 会 clearChunksLoaded");
+        assert_eq!(sink.sent.len(), 1);
+        match &sink.sent[0] {
+            Packet::Login(p) => {
+                assert_eq!(p.client_name, "Steve");
+                assert_eq!(p.client_network_version, 9);
+                assert_eq!(p.client_network_lowest_supported_version, 9);
+            }
+            other => panic!("expected Login, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn level_generated_sends_ready_and_first_request() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        h.level_generated(Some((8.0, 8.0)), &mut sink);
+        assert_eq!(sink.sent.len(), 2);
+        match &sink.sent[0] {
+            Packet::Ready(p) => assert_eq!(p.type_, ready::CLIENTGENERATION),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        match &sink.sent[1] {
+            Packet::RequestChunk(p) => assert_eq!((p.x, p.z), (0, 0)),
+            other => panic!("expected RequestChunk, got {other:?}"),
+        }
+        assert_eq!(h.request_next_chunk_index, 1);
+    }
+
+    #[test]
+    fn update_block_loaded_vs_buffered() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let pkt = UpdateBlockPacket {
+            x: 1,
+            z: 2,
+            y: 3,
+            block_id: 4,
+            block_data: 1,
+        };
+        h.handle_update_block(&pkt, &mut level);
+        assert_eq!(h.buffered_block_updates.len(), 1);
+        assert_eq!(
+            h.buffered_block_updates[0],
+            BufferedBlockUpdate {
+                x: 1,
+                z: 2,
+                y: 3,
+                block_id: 4,
+                block_data: 1,
+                set_data: true
+            }
+        );
+        assert_eq!(level.get_tile(1, 3, 2), 0, "缓冲期不写 level");
+
+        // 标记 (0,0) 已加载 → 直接写（block 4 是合法 tile → 原样）
+        h.chunks_loaded[0] = true;
+        h.handle_update_block(&pkt, &mut level);
+        assert_eq!(level.get_tile(1, 3, 2), 4);
+        assert_eq!(level.get_data(1, 3, 2), 1);
+        assert_eq!(h.buffered_block_updates.len(), 1, "未新增缓冲");
+
+        // 非法 id → transformToValidBlockId 按奇偶换成 248/249
+        let pkt_bad = UpdateBlockPacket {
+            x: 1,
+            z: 2,
+            y: 3,
+            block_id: 200,
+            block_data: 0,
+        };
+        h.handle_update_block(&pkt_bad, &mut level);
+        // (1+3+2)&1 == 0 → info_updateGame2 = 249
+        assert_eq!(level.get_tile(1, 3, 2), 249);
+    }
+
+    #[test]
+    fn chunk_data_applies_blocks_data_and_advances_request() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        // 单列更新：列 (x=1, z=2) set 0（y 0..15）；block 200（非法 id）放在 (1,5,2)
+        let mut sample = mc_world::chunk::ChunkData::new();
+        for b in sample.blocks.iter_mut() {
+            *b = 1;
+        }
+        let pos = ((1 << 11) | (2 << 7) | 5) as usize;
+        sample.blocks[pos] = 200;
+        for (i, b) in sample.data.data.iter_mut().enumerate() {
+            *b = (i * 3 + 1) as u8;
+        }
+        let mut update = [0u8; 256];
+        update[(1 | (2 << 4)) as usize] = 1; // set 0 only
+        let chunk_data = encode_chunk_data(&sample, &update);
+        let packet = ChunkDataPacket {
+            x: 0,
+            z: 0,
+            chunk_data,
+        };
+        h.handle_chunk_data(&packet, &mut level, &mut sink);
+        // (1,5,2) 经 transform： (1+5+2)&1 == 0 → 249
+        assert_eq!(level.get_tile(1, 5, 2), 249);
+        // 只写 updateMap 置位的列；未置位列保持 0，置位列的普通方块为 stone(1)
+        assert_eq!(level.get_tile(0, 0, 0), 0);
+        assert_eq!(level.get_tile(1, 0, 2), 1);
+        // 元数据 memcpy：data 起始位置 ((1<<11)|(2<<7))>>1 = 1152
+        let dpos = (((1 << 11) | (2 << 7)) >> 1) as usize;
+        for i in 0..8 {
+            assert_eq!(
+                level.chunks.get(&(0, 0)).unwrap().data.data.data[dpos + i],
+                sample.data.data[dpos + i]
+            );
+        }
+        assert!(!level.chunks.get(&(0, 0)).unwrap().unsaved);
+        assert!(h.is_chunk_loaded(0, 0));
+        // 未全部加载 → 请求下一块（new() 后 index=0 → list[0]=(0,0)）
+        assert_eq!(sink.sent.len(), 1);
+        assert_eq!(
+            sink.sent[0],
+            Packet::RequestChunk(RequestChunkPacket { x: 0, z: 0 })
+        );
+    }
+
+    #[test]
+    fn all_chunks_loaded_sends_ready_and_flushes_buffered_updates() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let pkt = UpdateBlockPacket {
+            x: 2,
+            z: 3,
+            y: 4,
+            block_id: 7,
+            block_data: 1,
+        };
+        h.handle_update_block(&pkt, &mut level);
+        assert_eq!(h.buffered_block_updates.len(), 1);
+        for i in 0..256 {
+            h.chunks_loaded[i] = true;
+        }
+        h.request_next_chunk_position = 256;
+        let mut empty_data = BitStream::new();
+        for _ in 0..256 {
+            empty_data.write_u8(0);
+        }
+        let packet = ChunkDataPacket {
+            x: 0,
+            z: 0,
+            chunk_data: empty_data,
+        };
+        h.handle_chunk_data(&packet, &mut level, &mut sink);
+        assert_eq!(sink.sent.len(), 1);
+        match &sink.sent[0] {
+            Packet::Ready(p) => assert_eq!(p.type_, ready::REQUESTEDCHUNKS),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        assert!(h.buffered_block_updates.is_empty(), "缓冲已清空");
+        assert_eq!(level.get_tile(2, 4, 3), 7);
+        assert_eq!(level.get_data(2, 4, 3), 1);
+    }
+}

@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-032 | 29 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2u（NET-030 离线交付分流，NET-031 连接状态查询/取消，NET-032 连接尝试重试，均 L0 golden）；握手路由/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-033 | 30 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2v（NET-031 连接状态查询，NET-032 连接尝试重试，NET-033 guid/address 查找，均 L0 golden）；握手路由/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1732,3 +1732,17 @@
 | golden | 新增 `net/requested_connection_cases.json`（6 组操作程序，报文用真实 BitStream）→ files=198；`golden_requested_connection` 1/1 |
 | 测试 | `mc-net --lib` 141/141（新增 requested_connection 3）；共 29 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-033：OPEN_CONNECTION_REQUEST/REPLY 路由；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-033 · RakPeer guid/address 查询与远程系统查找，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2v：`GetGuidFromSystemAddress`（:2110-2128）、`GetSystemIndexFromGuid`（:2132-2153）、`GetSystemAddressFromGuid`（:2157-2178）、`GetRemoteSystemFromSystemAddress`（:3037-3077）、`GetRemoteSystemFromGuid`（:3079-3093） |
+| 新方法 | `PeerConnectionState` 增加字段 `my_guid`/`internal_id` 与上述 5 个查找方法 |
+| 关键发现（golden 锁定） | 三个 guid/addr 互查函数快路径不检查 active；`GetGuidFromSystemAddress(UNASSIGNED)=my_guid`、`GetSystemAddressFromGuid(my_guid)=internal_id`、`GetSystemIndexFromGuid(my_guid)=NotFound`；`rsa` nwt=true 只认首个地址匹配且 onlyActive 时要求 active（失败直接 None）；用户线程路径 active 立即返回、否则记录首个 dead 且仅 `!onlyActive` 返回 |
+| 差异 | 哈希查找简化为顺序首个匹配；ipList[0] 用字段建模；`GetRemoteSystem` 包装未单独建模 |
+| golden | 新增 `net/peer_lookup_cases.json`（5 组操作程序）→ files=199；`golden_peer_lookup` 1/1 |
+| 测试 | `mc-net --lib` 141/141；共 30 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-034：OPEN_CONNECTION_REQUEST/REPLY 路由或 ProcessNetworkPacket 入口；最后阶段 3 UDP 套接字与主循环 |

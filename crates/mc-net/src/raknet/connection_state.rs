@@ -169,6 +169,10 @@ pub struct PeerConnectionState {
     pub remote_systems: Vec<RemoteSystem>,
     /// 源 `requestedConnectionQueue`（本卡仅用 `systemAddress` 参与判定）。
     pub requested_connection_queue: Vec<PeerAddress>,
+    /// 源 `myGuid`（`GetGuidFromSystemAddress(UNASSIGNED)` 返回值）。
+    pub my_guid: PeerGuid,
+    /// 源 `GetInternalID(UNASSIGNED_SYSTEM_ADDRESS)` 返回的 `ipList[0]`（本卡以字段表示）。
+    pub internal_id: PeerAddress,
 }
 
 impl Default for PeerConnectionState {
@@ -183,6 +187,8 @@ impl PeerConnectionState {
         PeerConnectionState {
             remote_systems: vec![RemoteSystem::default(); maximum_number_of_peers],
             requested_connection_queue: Vec::new(),
+            my_guid: PeerGuid::unassigned(),
+            internal_id: PeerAddress::unassigned(),
         }
     }
 
@@ -316,6 +322,119 @@ impl PeerConnectionState {
             }
             i += 1;
         }
+    }
+
+    /// 源 `GetGuidFromSystemAddress(input)`（:2110-2128）：
+    /// `UNASSIGNED → myGuid`；快路径（`systemIndex` 合法且该槽地址相等，不检查 active）；
+    /// 否则全表扫描首个地址相等条目；都无 → `UNASSIGNED_RAKNET_GUID`。
+    pub fn get_guid_from_system_address(&self, input: PeerAddress) -> PeerGuid {
+        if input == PeerAddress::unassigned() {
+            return self.my_guid;
+        }
+        let idx = input.system_index as usize;
+        if input.system_index != SYSTEM_INDEX_NONE
+            && idx < self.remote_systems.len()
+            && self.remote_systems[idx].system_address == input
+        {
+            return self.remote_systems[idx].guid;
+        }
+        for rs in &self.remote_systems {
+            if rs.system_address == input {
+                return rs.guid;
+            }
+        }
+        PeerGuid::unassigned()
+    }
+
+    /// 源 `GetSystemIndexFromGuid(input)`（:2132-2153）：
+    /// `UNASSIGNED` 或 `input == myGuid` → None；快路径（不检查 active）；否则全表扫描。
+    pub fn get_system_index_from_guid(&self, input: PeerGuid) -> Option<usize> {
+        if input == PeerGuid::unassigned() || input == self.my_guid {
+            return None;
+        }
+        let idx = input.system_index as usize;
+        if input.system_index != SYSTEM_INDEX_NONE
+            && idx < self.remote_systems.len()
+            && self.remote_systems[idx].guid == input
+        {
+            return Some(idx);
+        }
+        self.remote_systems.iter().position(|rs| rs.guid == input)
+    }
+
+    /// 源 `GetSystemAddressFromGuid(input)`（:2157-2178）：
+    /// `UNASSIGNED → UNASSIGNED_SYSTEM_ADDRESS`；`input == myGuid → GetInternalID(UNASSIGNED)`（字段 `internal_id`）；
+    /// 快路径（不检查 active）；否则全表扫描；无 → `UNASSIGNED_SYSTEM_ADDRESS`。
+    pub fn get_system_address_from_guid(&self, input: PeerGuid) -> PeerAddress {
+        if input == PeerGuid::unassigned() {
+            return PeerAddress::unassigned();
+        }
+        if input == self.my_guid {
+            return self.internal_id;
+        }
+        let idx = input.system_index as usize;
+        if input.system_index != SYSTEM_INDEX_NONE
+            && idx < self.remote_systems.len()
+            && self.remote_systems[idx].guid == input
+        {
+            return self.remote_systems[idx].system_address;
+        }
+        for rs in &self.remote_systems {
+            if rs.guid == input {
+                return rs.system_address;
+            }
+        }
+        PeerAddress::unassigned()
+    }
+
+    /// 源 `GetRemoteSystemFromSystemAddress(systemAddress, calledFromNetworkThread, onlyActive)`
+    /// （:3037-3077）：`UNASSIGNED → None`；nwt=true → `GetRemoteSystemIndex`（首个地址相等条目）
+    /// 且 `!onlyActive || isActive`；nwt=false → 全表扫描：地址匹配且 active 立即返回，否则记录首个地址匹配
+    /// （deadConnectionIndex），循环后 `!onlyActive` 才返回该死连接。
+    pub fn get_remote_system_from_system_address(
+        &self,
+        system_address: PeerAddress,
+        called_from_network_thread: bool,
+        only_active: bool,
+    ) -> Option<usize> {
+        if system_address == PeerAddress::unassigned() {
+            return None;
+        }
+        if called_from_network_thread {
+            let index = self
+                .remote_systems
+                .iter()
+                .position(|rs| rs.system_address == system_address)?;
+            if !only_active || self.remote_systems[index].is_active {
+                return Some(index);
+            }
+            return None;
+        }
+        let mut dead_connection_index: Option<usize> = None;
+        for (i, rs) in self.remote_systems.iter().enumerate() {
+            if rs.system_address == system_address {
+                if rs.is_active {
+                    return Some(i);
+                } else if dead_connection_index.is_none() {
+                    dead_connection_index = Some(i);
+                }
+            }
+        }
+        if !only_active {
+            return dead_connection_index;
+        }
+        None
+    }
+
+    /// 源 `GetRemoteSystemFromGUID(guid, onlyActive)`（:3079-3093）：
+    /// `UNASSIGNED → None`；全表扫描首个 `guid==guid && (!onlyActive || isActive)`。
+    pub fn get_remote_system_from_guid(&self, guid: PeerGuid, only_active: bool) -> Option<usize> {
+        if guid == PeerGuid::unassigned() {
+            return None;
+        }
+        self.remote_systems
+            .iter()
+            .position(|rs| rs.guid == guid && (!only_active || rs.is_active))
     }
 }
 

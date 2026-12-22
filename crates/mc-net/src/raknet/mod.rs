@@ -7,3 +7,4 @@
 
 pub mod checksum;
 pub mod offline;
+pub mod offline_handshake;

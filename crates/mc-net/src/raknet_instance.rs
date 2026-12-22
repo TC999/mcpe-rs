@@ -41,6 +41,7 @@ pub mod message_id {
     pub const ID_DISCONNECTION_NOTIFICATION: u8 = 21;
     pub const ID_CONNECTION_LOST: u8 = 22;
     pub const ID_CONNECTION_BANNED: u8 = 23;
+    pub const ID_INVALID_PASSWORD: u8 = 24;
     pub const ID_INCOMPATIBLE_PROTOCOL_VERSION: u8 = 25;
     pub const ID_IP_RECENTLY_CONNECTED: u8 = 26;
     pub const ID_TIMESTAMP: u8 = 27;

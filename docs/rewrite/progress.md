@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-012 | 9 组 golden 全绿 | - | NetEventCallback（NET-008）+ ClientSideNetworkHandler 区块请求/ChunkData 部分（NET-009）+ ServerSideNetworkHandler 广播/监听器子集（NET-010）+ RakNet 协议子集 2a（NET-012：CheckSum / 离线识别与握手，L0 golden）；其余 handler 与传输层待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-013 | 10 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a/2b（NET-012 CheckSum/离线识别与 ping-pong，NET-013 OPEN_CONNECTION 握手线格式，L0 golden）；连接管理与可靠性层、UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1450,3 +1450,18 @@
 | golden | 新增 `net/checksum_cases.json`（10 例，链接真实 CheckSum.cpp）、`net/offline_cases.json`（13 detect + 3 ping_pong + 2 pong_deliver）→ files=178 |
 | 测试 | `mc-net --lib` 52/52；`golden_checksum` 1/1、`golden_offline` 3/3；共 9 个 golden 测试全绿 |
 | 下一步 | PORT-NET-013 阶段 2b：offline 握手请求/应答（OPEN_CONNECTION_*）编解码 + 连接管理事件 + `RakPeer` 雏形 |
+
+---
+
+## M5 证据（PORT-NET-013 · offline 握手 OPEN_CONNECTION 线格式，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2b：`ProcessOfflineNetworkPacket` 的 OPEN_CONNECTION 握手子集（`LIBCAT_SECURITY==0`、`RAKNET_SUPPORT_IPV6==0`） |
+| 新模块 | `mc-net::raknet::offline_handshake`：`write_system_address`/`read_system_address`（04 + ~sin_addr LE + sin_port BE）、`handle_open_connection_request_1`（REPLY_1 / INCOMPATIBLE / None）、`parse_reply_1`、`build_request_2`、`parse_request_2`、`request_2_outcome`、`handle_open_connection_request_2`（REPLY_2 / duplicate / ALREADY_CONNECTED / NO_FREE / IP_RECENTLY_CONNECTED）、`parse_reply_2`、`error_packet_guid` |
+| 常量 | `RAKNET_PROTOCOL_VERSION=5`、`UDP_HEADER_SIZE=28`；`message_id` 补 `ID_INVALID_PASSWORD=24` |
+| 关键字节（golden 锁定） | SystemAddress: 127.0.0.1:19132 = `04 80 ff ff fe 4a bc`（~ip 原始内存序 + port 网络序）；REPLY_1 的 MTU = `(uint16)(length+28)`；REQUEST_2 = id+offline+[cookie+0x00]+addr+mtu+guid；REPLY_2 末尾 `requiresSecurityOfThisClient` 为 **1 bit**（35 字节 / 273 bit）；INCOMPATIBLE 回复写本地版本 5，且失败类包读 guid 需多跳 1 字节 |
+| 差异 | 源解析无 id/长度校验（assert）→ Rust Option；安全层/IPv6 路径未建模（构建为 0）；remote system list/CookieJar/插件状态不在本卡 |
+| golden | 新增 `net/handshake_cases.json`（20 例）→ files=179；`golden_handshake` 6/6 |
+| 测试 | `mc-net --lib` 57/57；共 10 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-014：连接管理事件（ID_CONNECTION_REQUEST/ACCEPTED/NEW_INCOMING_CONNECTION 等）+ `RakPeer` 状态机雏形 |

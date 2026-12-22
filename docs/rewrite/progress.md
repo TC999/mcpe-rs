@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001 BitStream、NET-002..005 包 codec（39 包 + SynchedEntityData/DataIO/Pos）完成并对拍（L0）；下一步 NET-006 剩余包 → createPacket 注册表 |
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001..006：BitStream + 全部 50 包头/51 包类 codec（含 SynchedEntityData/DataIO/Pos、ChunkData/updateMap）完成并对拍（L0）；下一步 NET-007 createPacket 注册表 + 网络处理器 |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -32,7 +32,7 @@
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
-| 包 codec | mc-net | 🟡 | PORT-NET-005 | - | 6 组 golden 全绿 | BitStream 子集（NET-001）+ 包 id 表/PacketUtil + NET-002..004 36 包 + SynchedEntityData/AddMob/AddPlayer/SetEntityData（NET-005）；剩余 12 包待开 |
+| 包 codec | mc-net | 🟡 | PORT-NET-006 | - | 7 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）；createPacket 注册表与处理器待开 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
@@ -1351,3 +1351,18 @@
 | 差异 | `set` 缺失 id / unpack 未知 type / 默认构造写 _entityData(NULL) / 读越界 / 负串长 均按安全语义处理（登记） |
 | 测试 | `mc-core --lib` 45/45；`mc-world --lib` 82/82；`mc-net` golden 5 个 + lib 10 全绿 |
 | 下一步 | PORT-NET-006 剩余 12 包（容器 6 包、ChunkData、StartGame、PlaceBlock、UseItem、SendInventory、TeleportEntity 对照）→ createPacket 注册表 |
+
+---
+
+## M5 证据（PORT-NET-006 · 包 codec 第四批）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | M5 第六张卡：剩余 12 包 → 源 packet 目录 50 头 / 51 类全部移植 |
+| 包 | 容器 6 包（Open/Close/SetData/SetSlot/SetContent/Ack）、ChunkData、StartGame、PlaceBlock、UseItem、SendInventory、TeleportEntity |
+| BitStream | 追加 `reset` / `write_bitstream`（复制另一流未读位并推进源读游标）/ `read_bitstream` |
+| mc-world | `LoadedChunk.update_map[256]` + `clear_update_map`/`mark_update`；`set_tile_no_update`/`set_tile_and_data` 成功后按源置位 |
+| golden | 新增 `net/packet_e_cases.json`（12 写 + 12 读），ChunkData 样本 2888 bit，ContainerAck 33 bit（bool=1 bit） |
+| 关键发现 | `ContainerAck.accepted` 是 1 bit；`ContainerSetSlot.setType`/`UseItem.item` 不上线；`StartGame.levelSeed` 源 `long` 在 MSVC 4 字节；`TeleportEntity` 读侧 yRot 同样走 `Rot_degreesToChar(ry)`（源 bug）；`ChunkData` 每列 1 字节位图 + 置位段 16B blocks + 8B data，外层用 `Write(BitStream&)` 复制 `NumberOfBitsUsed-ReadOffset` 位 |
+| 测试 | `mc-net` lib 12/12 + 6 个 golden 测试全绿；`mc-world` 全量 50 个测试二进制全绿 |
+| 下一步 | PORT-NET-007 `MinecraftPackets::createPacket` 注册表（含注释项处理）+ 网络处理器 |

@@ -1834,6 +1834,619 @@ impl SetEntityDataPacket {
     }
 }
 
+/// 源 `ContainerOpenPacket`（ContainerOpenPacket.h:8-47）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerOpenPacket {
+    pub container_id: u8,
+    pub type_: u8,
+    pub size: u8,
+    pub title: String,
+}
+
+impl ContainerOpenPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::CONTAINEROPEN);
+        bs.write_u8(self.container_id);
+        bs.write_u8(self.type_);
+        bs.write_u8(self.size);
+        bs.write_rak_string(&self.title);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u8() {
+            p.container_id = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.type_ = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.size = v;
+        }
+        if let Some(v) = bs.read_rak_string() {
+            p.title = v;
+        }
+        p
+    }
+}
+
+/// 源 `ContainerClosePacket`（ContainerClosePacket.h）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerClosePacket {
+    pub container_id: u8,
+}
+
+impl ContainerClosePacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::CONTAINERCLOSE);
+        bs.write_u8(self.container_id);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u8() {
+            p.container_id = v;
+        }
+        p
+    }
+}
+
+/// 源 `ContainerSetDataPacket`（ContainerSetDataPacket.h）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerSetDataPacket {
+    pub container_id: u8,
+    pub id: i16,
+    pub value: i16,
+}
+
+impl ContainerSetDataPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::CONTAINERSETDATA);
+        bs.write_u8(self.container_id);
+        bs.write_i16(self.id);
+        bs.write_i16(self.value);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u8() {
+            p.container_id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.value = v;
+        }
+        p
+    }
+}
+
+/// 源 `ContainerSetSlotPacket`（ContainerSetSlotPacket.h:10-60）。
+///
+/// `set_type` 不参与序列化（源字段只在构造器设置；读侧保持默认 0）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerSetSlotPacket {
+    pub set_type: u8,
+    pub container_id: u8,
+    pub slot: i16,
+    pub item: ItemInstance,
+}
+
+impl Default for ContainerSetSlotPacket {
+    fn default() -> Self {
+        ContainerSetSlotPacket {
+            set_type: container_set_type::SET,
+            container_id: 0,
+            slot: 0,
+            item: ItemInstance::null(),
+        }
+    }
+}
+
+/// 源 `ContainerSetSlotPacket::SETTYPE_*` 常量。
+pub mod container_set_type {
+    pub const SET: u8 = 0;
+    pub const ADD: u8 = 1;
+    pub const TAKE: u8 = 5;
+}
+
+impl ContainerSetSlotPacket {
+    /// 源 `write`（:41-47）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::CONTAINERSETSLOT);
+        bs.write_u8(self.container_id);
+        bs.write_i16(self.slot);
+        packet_util::write_item_instance(&self.item, bs);
+    }
+
+    /// 源 `read`（:49-55）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u8() {
+            p.container_id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.slot = v;
+        }
+        if let Some(item) = packet_util::read_item_instance(bs) {
+            p.item = item;
+        }
+        p
+    }
+}
+
+/// 源 `ContainerSetContentPacket`（ContainerSetContentPacket.h:7-48）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerSetContentPacket {
+    pub container_id: u8,
+    pub items: Vec<ItemInstance>,
+}
+
+impl ContainerSetContentPacket {
+    /// 源 `write`（:23-30）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::CONTAINERSETCONTENT);
+        bs.write_u8(self.container_id);
+        bs.write_i16(self.items.len() as i16);
+        for item in &self.items {
+            packet_util::write_item_instance(item, bs);
+        }
+    }
+
+    /// 源 `read`（:32-40）：`numItems` 个 item；源不校验数量（超大即读越界/内存增长）；
+    /// Rust 逐项读到失败，失败项以空实例填充（差异登记）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u8() {
+            p.container_id = v;
+        }
+        if let Some(num_items) = bs.read_i16() {
+            for _ in 0..num_items {
+                p.items
+                    .push(packet_util::read_item_instance(bs).unwrap_or(ItemInstance::null()));
+            }
+        }
+        p
+    }
+}
+
+/// 源 `ContainerAckPacket`（ContainerAckPacket.h）。
+///
+/// 注意 `accepted` 是 `bool`：线上是 **1 bit**（源 `Write(bool)` 特化）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerAckPacket {
+    pub container_id: u8,
+    pub uid: i16,
+    pub accepted: bool,
+}
+
+impl ContainerAckPacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::CONTAINERACK);
+        bs.write_u8(self.container_id);
+        bs.write_i16(self.uid);
+        bs.write_bool(self.accepted);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u8() {
+            p.container_id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.uid = v;
+        }
+        if let Some(v) = bs.read_bool() {
+            p.accepted = v;
+        }
+        p
+    }
+}
+
+/// 源 `ChunkDataPacket::write` 的 `chunkData` 构造部分（ChunkDataPacket.h:45-73）。
+///
+/// 对每列（`updateMap` 256 项）：写 1 字节位图；位图上第 `set` 位为 1 的每个 y 段
+/// 写 16 字节方块 ID（`colDataPosition + (set << 4)` 起）+ 8 字节元数据
+/// （`(col + (set << 4)) >> 1` 起）。
+pub fn encode_chunk_data(chunk: &mc_world::chunk::ChunkData, update_map: &[u8; 256]) -> BitStream {
+    use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
+    const SET_SHIFT: usize = 4;
+    let set_size = (LEVEL_HEIGHT / 8) as usize;
+    let mut out = BitStream::new();
+    for (i, &update_bits) in update_map.iter().take(CHUNK_COLUMNS as usize).enumerate() {
+        out.write_u8(update_bits);
+        if update_bits > 0 {
+            let col = ((i as i32 % CHUNK_WIDTH) << 11) | ((i as i32 / CHUNK_WIDTH) << 7);
+            for set in 0..8usize {
+                if (update_bits & (1 << set)) != 0 {
+                    let start = (col + ((set << SET_SHIFT) as i32)) as usize;
+                    out.write_aligned_bytes(&chunk.blocks[start..start + set_size]);
+                    let dstart = start >> 1;
+                    out.write_aligned_bytes(&chunk.data.data[dstart..dstart + (set_size >> 1)]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 源 `ChunkDataPacket`（ChunkDataPacket.h:12-90）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChunkDataPacket {
+    pub x: i32,
+    pub z: i32,
+    /// 源 `RakNet::BitStream chunkData`。
+    pub chunk_data: BitStream,
+}
+
+impl ChunkDataPacket {
+    /// 源 `ChunkDataPacket(x, z, chunk)` + 其 `write` 内的 `chunkData` 构造。
+    pub fn from_chunk(
+        x: i32,
+        z: i32,
+        chunk: &mc_world::chunk::ChunkData,
+        update_map: &[u8; 256],
+    ) -> Self {
+        ChunkDataPacket {
+            x,
+            z,
+            chunk_data: encode_chunk_data(chunk, update_map),
+        }
+    }
+
+    /// 源 `write`（ChunkDataPacket.h:37-78）：id + x + z + `Write(chunkData)`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::CHUNKDATA);
+        bs.write_i32(self.x);
+        bs.write_i32(self.z);
+        let mut cd = self.chunk_data.clone();
+        bs.write_bitstream(&mut cd);
+    }
+
+    /// 源 `read`（ChunkDataPacket.h:80-85）：x, z，然后把剩余未读位读入 `chunkData`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.z = v;
+        }
+        p.chunk_data = bs.read_bitstream();
+        p
+    }
+}
+
+/// 源 `StartGamePacket`（StartGamePacket.h:6-60）。
+///
+/// 源 `long levelSeed`：在 Windows/Android（MSVC/ARM32）上是 4 字节；
+/// 本实现按主平台取 `i32`（差异登记：iOS 64 位 long 为 8 字节）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StartGamePacket {
+    pub level_seed: i32,
+    pub level_generator_version: i32,
+    pub game_type: i32,
+    pub entity_id: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl StartGamePacket {
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::STARTGAME);
+        bs.write_i32(self.level_seed);
+        bs.write_i32(self.level_generator_version);
+        bs.write_i32(self.game_type);
+        bs.write_i32(self.entity_id);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+    }
+
+    /// 源 `read`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.level_seed = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.level_generator_version = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.game_type = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        p
+    }
+}
+
+/// 源 `PlaceBlockPacket`（PlaceBlockPacket.h:6-55）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaceBlockPacket {
+    pub entity_id: i32,
+    pub x: i32,
+    pub z: i32,
+    pub y: u8,
+    pub facing: u8,
+    pub block_id: u8,
+    pub block_data: u8,
+}
+
+impl PlaceBlockPacket {
+    /// 源 `write`（:25-36）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::PLACEBLOCK);
+        bs.write_i32(self.entity_id);
+        bs.write_i32(self.x);
+        bs.write_i32(self.z);
+        bs.write_u8(self.y);
+        bs.write_u8(self.facing);
+        bs.write_u8(self.block_id);
+        bs.write_u8(self.block_data);
+    }
+
+    /// 源 `read`（:38-48）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.facing = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.block_id = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.block_data = v;
+        }
+        p
+    }
+}
+
+/// 源 `UseItemPacket`（UseItemPacket.h:6-75）。
+///
+/// `item` 不参与序列化（源 write 只写 itemId/itemData）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct UseItemPacket {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub face: i32,
+    pub click_x: f32,
+    pub click_y: f32,
+    pub click_z: f32,
+    pub entity_id: i32,
+    pub item_id: i16,
+    pub item_data: u8,
+    pub item: ItemInstance,
+}
+
+impl Default for UseItemPacket {
+    fn default() -> Self {
+        UseItemPacket {
+            x: 0,
+            y: 0,
+            z: 0,
+            face: 0,
+            click_x: 0.0,
+            click_y: 0.0,
+            click_z: 0.0,
+            entity_id: 0,
+            item_id: 0,
+            item_data: 0,
+            item: ItemInstance::null(),
+        }
+    }
+}
+
+impl UseItemPacket {
+    /// 源 `write`（:36-49）：x,y,z,face,itemId,itemData,entityId,clickX,clickY,clickZ。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::USEITEM);
+        bs.write_i32(self.x);
+        bs.write_i32(self.y);
+        bs.write_i32(self.z);
+        bs.write_i32(self.face);
+        bs.write_i16(self.item_id);
+        bs.write_u8(self.item_data);
+        bs.write_i32(self.entity_id);
+        bs.write_f32(self.click_x);
+        bs.write_f32(self.click_y);
+        bs.write_f32(self.click_z);
+    }
+
+    /// 源 `read`（:51-62）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.z = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.face = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.item_id = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.item_data = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.click_x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.click_y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.click_z = v;
+        }
+        p
+    }
+}
+
+/// 源 `SendInventoryPacket`（SendInventoryPacket.h:6-64）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SendInventoryPacket {
+    pub entity_id: i32,
+    pub extra: u8,
+    pub num_items: i16,
+    pub items: Vec<ItemInstance>,
+}
+
+impl SendInventoryPacket {
+    /// 源 `ExtraDrop`（:59）。
+    pub const EXTRA_DROP: u8 = 1;
+    /// 源 `NumArmorItems`（:60）。
+    pub const NUM_ARMOR_ITEMS: i32 = 4;
+
+    /// 源 `write`（:33-44）：inventory（前 `num_items` 个）+ armor（后 4 个）。
+    /// 源对 `items` 越界是 UB；Rust 缺失项写空实例（差异登记）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::SENDINVENTORY);
+        bs.write_i32(self.entity_id);
+        bs.write_u8(self.extra);
+        bs.write_i16(self.num_items);
+        let get = |idx: i32| {
+            if idx < 0 {
+                ItemInstance::null()
+            } else {
+                self.items
+                    .get(idx as usize)
+                    .copied()
+                    .unwrap_or_else(ItemInstance::null)
+            }
+        };
+        for i in 0..self.num_items.max(0) {
+            packet_util::write_item_instance(&get(i as i32), bs);
+        }
+        for i in 0..Self::NUM_ARMOR_ITEMS {
+            packet_util::write_item_instance(&get(i + self.num_items as i32), bs);
+        }
+    }
+
+    /// 源 `read`（:46-56）：共 `numItems + NumArmorItems` 项。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_u8() {
+            p.extra = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.num_items = v;
+        }
+        let total = p.num_items as i32 + Self::NUM_ARMOR_ITEMS;
+        for _ in 0..total {
+            p.items
+                .push(packet_util::read_item_instance(bs).unwrap_or(ItemInstance::null()));
+        }
+        p
+    }
+}
+
+/// 源 `TeleportEntityPacket`（TeleportEntityPacket.h）。
+///
+/// 注：源 `MinecraftPackets::createPacket` 里该项被注释掉（Packet.cpp:62-64），
+/// 但类本身有完整 codec；此处照实移植。读侧 `yRot` 同样用 `Rot_degreesToChar(ry)`（源原文）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TeleportEntityPacket {
+    pub id: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub x_rot: f32,
+    pub y_rot: f32,
+    /// 源 `char cause`。
+    pub cause: i8,
+}
+
+impl TeleportEntityPacket {
+    /// 源 `WANT_RESPAWN`。
+    pub const WANT_RESPAWN: i32 = 1;
+
+    /// 源 `write`。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::TELEPORTENTITY);
+        bs.write_i32(self.id);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_i8(packet_util::rot_degrees_to_char(self.y_rot));
+        bs.write_i8(packet_util::rot_degrees_to_char(self.x_rot));
+        bs.write_i8(self.cause);
+    }
+
+    /// 源 `read`：先 ry 后 rx，然后 cause；`yRot = Rot_degreesToChar(ry)`（源 bug 原文）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.id = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        let ry = bs.read_i8();
+        let rx = bs.read_i8();
+        if let Some(v) = bs.read_i8() {
+            p.cause = v;
+        }
+        if let Some(ry) = ry {
+            p.y_rot = packet_util::rot_degrees_to_char(ry as f32) as f32;
+        }
+        if let Some(rx) = rx {
+            p.x_rot = packet_util::rot_char_to_degrees(rx);
+        }
+        p
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

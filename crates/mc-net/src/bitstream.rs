@@ -395,6 +395,47 @@ impl BitStream {
     }
 }
 
+impl BitStream {
+    /// 源 `Reset()`（BitStream.cpp:137-158）：写游标与读游标归零。
+    /// 源不擦除底层字节；这里清空缓冲（可观测字节数等价）。
+    pub fn reset(&mut self) {
+        self.data.clear();
+        self.number_of_bits_used = 0;
+        self.read_offset = 0;
+    }
+
+    /// 源 `Write(BitStream &bitStream, BitSize_t numberOfBits)`（BitStream.cpp:183-235）：
+    /// 从 `other` 的当前读游标复制指定位数到本流末尾（按位顺序），并推进 `other` 的读游标；
+    /// `other` 剩余位数不足时源循环条件使其提前结束（复制 min(numberOfBits, unread) 位）。
+    pub fn write_bitstream_bits(&mut self, other: &mut BitStream, number_of_bits: usize) {
+        let available = other.number_of_unread_bits();
+        let mut remaining = number_of_bits.min(available);
+        let mut buf = [0u8; 64];
+        while remaining > 0 {
+            let n = remaining.min(buf.len() * 8);
+            if !other.read_bits(&mut buf, n, true) {
+                break;
+            }
+            self.write_bits(&buf, n, true);
+            remaining -= n;
+        }
+    }
+
+    /// 源 `Write(BitStream &bitStream)`（BitStream.cpp:179-182）：复制另一个位流的全部未读位。
+    pub fn write_bitstream(&mut self, other: &mut BitStream) {
+        let bits = other.number_of_unread_bits();
+        self.write_bitstream_bits(other, bits);
+    }
+
+    /// 源 `Read(BitStream &bitStream)`（BitStream.cpp:255-259）：
+    /// `bitStream.Write(this)` —— 把本流剩余未读位全部写入一个新位流，并推进本流读游标。
+    pub fn read_bitstream(&mut self) -> BitStream {
+        let mut dest = BitStream::new();
+        dest.write_bitstream(self);
+        dest
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,5 +518,50 @@ mod tests {
         let mut rd = BitStream::from_data(bs.data());
         assert_eq!(rd.read_bool(), Some(true));
         assert_eq!(rd.read_rak_string(), Some(String::new()));
+    }
+
+    #[test]
+    fn bitstream_copy_and_reset() {
+        let mut src = BitStream::new();
+        src.write_u8(0xab);
+        src.write_u16(0x1234);
+        src.read_u8(); // read_offset = 8
+        let mut dst = BitStream::new();
+        dst.write_bitstream(&mut src);
+        assert_eq!(src.number_of_unread_bits(), 0);
+        assert_eq!(dst.number_of_bits_used(), 16);
+        assert_eq!(dst.data(), &[0x12, 0x34]);
+
+        let mut rd = BitStream::from_data(&[0xde, 0xad, 0xbe, 0xef]);
+        rd.read_u8();
+        let rest = rd.read_bitstream();
+        assert_eq!(rest.data(), &[0xad, 0xbe, 0xef]);
+        assert_eq!(rd.number_of_unread_bits(), 0);
+
+        let mut r = BitStream::new();
+        r.write_u8(1);
+        r.read_u8();
+        r.reset();
+        assert_eq!(r.number_of_bits_used(), 0);
+        assert_eq!(r.read_offset(), 0);
+        assert!(r.data().is_empty());
+    }
+
+    #[test]
+    fn bitstream_copy_partial_bits() {
+        let mut src = BitStream::new();
+        src.write_bool(true);
+        src.write_u8(0x80);
+        let mut dst = BitStream::new();
+        // rightAligned=true ⇒ 取输入字节的低 3 位（0x05 = 101）
+        dst.write_bits(&[0x05], 3, true);
+        dst.write_bitstream(&mut src);
+        assert_eq!(dst.number_of_bits_used(), 12);
+        // 读回验证位序列：101 + (1 + 10000000) = 1011 1000 0000
+        let mut rd = BitStream::from_data(dst.data());
+        let mut out = [0u8; 2];
+        assert!(rd.read_bits(&mut out, 12, true));
+        assert_eq!(out[0], 0b1011_1000);
+        assert_eq!(out[1] >> 4, 0);
     }
 }

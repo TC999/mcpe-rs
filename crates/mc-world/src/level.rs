@@ -39,6 +39,9 @@ pub struct LoadedChunk {
     pub unsaved: bool,
     /// 源 LevelChunk::heightmap（列最高遮挡光方块 + 1 语义，见 recalc_heightmap）。
     pub heightmap: [u8; 256],
+    /// 源 `LevelChunk::updateMap[CHUNK_COLUMNS]`（LevelChunk.h:122）：
+    /// 每列一个字节，第 `set` 位表示该 y 段（`y >> 4`，每段 16 层）被修改。
+    pub update_map: [u8; 256],
 }
 
 impl LoadedChunk {
@@ -48,7 +51,20 @@ impl LoadedChunk {
             entities: ChunkEntities::new(cx, cz),
             unsaved: false,
             heightmap: [0u8; 256],
+            update_map: [0u8; 256],
         }
+    }
+
+    /// 源 `LevelChunk::clearUpdateMap()`（LevelChunk.cpp:329-331）：清零更新标记。
+    pub fn clear_update_map(&mut self) {
+        self.update_map = [0u8; 256];
+    }
+
+    /// 源 `LevelChunk::setTile/setTileAndData` 的标记（LevelChunk.cpp:100/140）：
+    /// `updateMap[x | (z << 4)] |= (1 << (y >> 4))`。
+    pub fn mark_update(&mut self, lx: i32, y: i32, lz: i32) {
+        let col = (lx | (lz << 4)) as usize;
+        self.update_map[col] |= 1u8 << (y >> 4);
     }
 }
 
@@ -180,6 +196,7 @@ impl Level {
         c.data.blocks[slot] = new;
         c.data.data.set_at(lx, y, lz, 0);
         c.unsaved = true;
+        c.mark_update(lx, y, lz);
         true
     }
 
@@ -283,6 +300,7 @@ impl Level {
         c.data.blocks[slot] = new;
         c.data.data.set_at(lx, y, lz, data);
         c.unsaved = true;
+        c.mark_update(lx, y, lz);
         self.on_block_changed(x, y, z);
         true
     }

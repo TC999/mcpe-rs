@@ -12,3 +12,4 @@ pub mod datagram;
 pub mod offline;
 pub mod offline_handshake;
 pub mod reliability;
+pub mod split;

@@ -10,6 +10,7 @@
 //! 54 `PACKET_END_ID`。
 
 use super::*;
+use crate::net_event_callback::NetEventCallback;
 
 /// 源 `Packet*` 的统一 Rust 载体（所有 `network/packet/*.h` 类的枚举包装）。
 #[derive(Debug, Clone, PartialEq)]
@@ -249,6 +250,75 @@ impl Packet {
             }
         };
         *self = next;
+    }
+
+    /// 源 `packet->handle(source, callback)`：按变体调用 `NetEventCallback` 对应方法。
+    ///
+    /// `MoveEntityPacket_PosRot` 继承基类 `handle`（MoveEntityPacket.h:20-23），
+    /// 按基类 `MoveEntityPacket` 传给回调。
+    pub fn handle(&self, source: u64, callback: &mut dyn NetEventCallback) {
+        match self {
+            Packet::Login(p) => callback.handle_login(source, p),
+            Packet::LoginStatus(p) => callback.handle_login_status(source, p),
+            Packet::Ready(p) => callback.handle_ready(source, p),
+            Packet::Message(p) => callback.handle_message(source, p),
+            Packet::SetTime(p) => callback.handle_set_time(source, p),
+            Packet::StartGame(p) => callback.handle_start_game(source, p),
+            Packet::AddMob(p) => callback.handle_add_mob(source, p),
+            Packet::AddPlayer(p) => callback.handle_add_player(source, p),
+            Packet::RemovePlayer(p) => callback.handle_remove_player(source, p),
+            Packet::AddEntity(p) => callback.handle_add_entity(source, p),
+            Packet::RemoveEntity(p) => callback.handle_remove_entity(source, p),
+            Packet::AddItemEntity(p) => callback.handle_add_item_entity(source, p),
+            Packet::TakeItemEntity(p) => callback.handle_take_item_entity(source, p),
+            Packet::MoveEntity(p) => callback.handle_move_entity(source, p),
+            Packet::MoveEntityPosRot(p) => {
+                let base = MoveEntityPacket {
+                    entity_id: p.entity_id,
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                    x_rot: p.x_rot,
+                    y_rot: p.y_rot,
+                    has_rot: p.has_rot,
+                };
+                callback.handle_move_entity(source, &base);
+            }
+            Packet::MovePlayer(p) => callback.handle_move_player(source, p),
+            Packet::PlaceBlock(p) => callback.handle_place_block(source, p),
+            Packet::RemoveBlock(p) => callback.handle_remove_block(source, p),
+            Packet::UpdateBlock(p) => callback.handle_update_block(source, p),
+            Packet::AddPainting(p) => callback.handle_add_painting(source, p),
+            Packet::Explode(p) => callback.handle_explode(source, p),
+            Packet::LevelEvent(p) => callback.handle_level_event(source, p),
+            Packet::TileEvent(p) => callback.handle_tile_event(source, p),
+            Packet::EntityEvent(p) => callback.handle_entity_event(source, p),
+            Packet::RequestChunk(p) => callback.handle_request_chunk(source, p),
+            Packet::ChunkData(p) => callback.handle_chunk_data(source, p),
+            Packet::PlayerEquipment(p) => callback.handle_player_equipment(source, p),
+            Packet::PlayerArmorEquipment(p) => callback.handle_player_armor_equipment(source, p),
+            Packet::Interact(p) => callback.handle_interact(source, p),
+            Packet::UseItem(p) => callback.handle_use_item(source, p),
+            Packet::PlayerAction(p) => callback.handle_player_action(source, p),
+            Packet::HurtArmor(p) => callback.handle_hurt_armor(source, p),
+            Packet::SetEntityData(p) => callback.handle_set_entity_data(source, p),
+            Packet::SetEntityMotion(p) => callback.handle_set_entity_motion(source, p),
+            Packet::SetHealth(p) => callback.handle_set_health(source, p),
+            Packet::SetSpawnPosition(p) => callback.handle_set_spawn_position(source, p),
+            Packet::Animate(p) => callback.handle_animate(source, p),
+            Packet::Respawn(p) => callback.handle_respawn(source, p),
+            Packet::SendInventory(p) => callback.handle_send_inventory(source, p),
+            Packet::DropItem(p) => callback.handle_drop_item(source, p),
+            Packet::ContainerOpen(p) => callback.handle_container_open(source, p),
+            Packet::ContainerClose(p) => callback.handle_container_close(source, p),
+            Packet::ContainerSetSlot(p) => callback.handle_container_set_slot(source, p),
+            Packet::ContainerSetData(p) => callback.handle_container_set_data(source, p),
+            Packet::ContainerSetContent(p) => callback.handle_container_set_content(source, p),
+            Packet::ContainerAck(p) => callback.handle_container_ack(source, p),
+            Packet::Chat(p) => callback.handle_chat(source, p),
+            Packet::SignUpdate(p) => callback.handle_sign_update(source, p),
+            Packet::AdventureSettings(p) => callback.handle_adventure_settings(source, p),
+        }
     }
 }
 

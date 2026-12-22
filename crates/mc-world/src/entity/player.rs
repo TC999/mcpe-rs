@@ -96,6 +96,9 @@ pub struct Player {
     pub has_respawn_position: bool,
     pub bed_position: (i32, i32, i32),
     pub player_is_sleeping: bool,
+    /// 源 `RakNet::RakNetGUID owner`（Player.h:179）：多人唯一的客户端标识；
+    /// 线上/比较只用 `g`（`u64`）。单机默认 0。
+    pub owner: u64,
 }
 
 impl Player {
@@ -129,6 +132,7 @@ impl Player {
             has_respawn_position: false,
             bed_position: (0, 0, 0),
             player_is_sleeping: false,
+            owner: 0,
         };
         // 源 :42 canRemove = false
         p.mob.entity.can_remove = false;
@@ -162,6 +166,27 @@ impl Player {
     pub fn reset(&mut self) {
         self.mob.reset();
         self.init();
+    }
+
+    /// 源 `isSleeping()`（Player.cpp:72-74）：`return playerIsSleeping;`。
+    pub fn is_sleeping(&self) -> bool {
+        self.player_is_sleeping
+    }
+
+    /// 源 `Player::resetPos(bool clearMore)`（Player.cpp:388-404）。
+    /// 未睡眠时复位高度/尺寸并走 `Entity::resetPos`；`clearMore` 补满血、清死亡计时与睡眠。
+    pub fn reset_pos<L: crate::collision::CollisionLevel>(&mut self, level: &L, clear_more: bool) {
+        if !self.is_sleeping() {
+            self.mob.entity.height_offset = 1.62;
+            self.mob.entity.set_size(0.6, 1.8);
+            self.mob.entity.reset_pos(level, clear_more);
+        }
+        self.mob.entity.invisible = false;
+        if clear_more {
+            self.mob.health = self.max_health();
+            self.mob.death_time = 0;
+            self.player_is_sleeping = false;
+        }
     }
 
     /// 源 getMaxHealth()（:257-259）。

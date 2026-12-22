@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001..007：BitStream + 全部 50 包头/51 包类 codec + createPacket 注册表/统一 Packet 分发完成并对拍（L0）；下一步 NET-008 NetEventCallback + 网络处理器 |
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001..008：BitStream + 全部包 codec + createPacket 注册表/统一 Packet 分发 + NetEventCallback 接口与公共处理器（findPlayer/重生/Entity·Player resetPos）完成；下一步 NET-009 ClientSideNetworkHandler |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | ⬜ | - | - | - | |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-008 | - | - | NetEventCallback 接口 + findPlayer/公共重生完成；Client/ServerSideNetworkHandler 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1379,3 +1379,17 @@
 | 关键发现 | createPacket 共 **49** 个 case；未注册：KEEPALIVE(0)、TELEPORTENTITY(10，源注释)、MOVEENTITY_POS(16)、MOVEENTITY_ROT(17)、UPDATEARMOR(35)、END_ID(54)；129..=182 被 49 注册 + 5 未注册恰好覆盖 | 
 | 测试 | `mc-net --lib` 15/15（含 registry 3）；`golden_registry` 1/1；6 个既有 golden 全绿 |
 | 下一步 | PORT-NET-008 `NetEventCallback` + `ClientSideNetworkHandler` / `ServerSideNetworkHandler` |
+
+---
+
+## M5 证据（PORT-NET-008 · NetEventCallback 接口与公共处理器）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | M5 第八张卡：`NetEventCallback` 接口 + `findPlayer` 三形态 + 公共重生 + `Packet::handle` 分发 |
+| 新模块 | `mc-net::net_event_callback`：`trait NetEventCallback`（5 生命周期 + 48 个 `handle_<packet>` 默认空实现）、`find_player_by_entity_id`/`find_player_by_source`/`find_player`、`handle_respawn_common` |
+| 分发 | `Packet::handle(source, &mut dyn NetEventCallback)` 49 变体；`MoveEntityPosRot` 按基类 `MoveEntityPacket`（`has_rot=true`）交 `handle_move_entity` |
+| mc-world | `Entity::reset_pos`（向上避障、清速度/xRot）、`Player::reset_pos`（未睡眠时复位高度/尺寸 + clearMore 补血/清 deathTime/清睡眠）、`Player.owner: u64`（默认 0）、`Player::is_sleeping` |
+| 关键发现 | `NetEventCallback` 的 `handle` 活跃重载 48 个（TeleportEntity 注释）；`RespawnPacket` 有两个重载（2 参空实现用于包分发，3 参公共实现才 moveTo+reset+resetPos(true)）；`MoveEntityPacket_PosRot` 继承基类 `handle` |
+| 测试 | `mc-net --lib` 19/19（+4）；`mc-world --lib 82/82` 与全部测试绿；workspace check 通过 |
+| 下一步 | PORT-NET-009 `ClientSideNetworkHandler`（依赖 `Minecraft`/`IRakNetInstance` 仍需先移植接口） |

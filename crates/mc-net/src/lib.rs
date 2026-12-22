@@ -2,4 +2,5 @@
 //! 对应源 `cpp/handheld/src/network`、`cpp/handheld/src/raknet`。
 
 pub mod bitstream;
+pub mod net_event_callback;
 pub mod packet;

@@ -361,6 +361,27 @@ impl Entity {
         self.bb_height = h;
     }
 
+    /// 源 `Entity::resetPos(bool clearMore)`（Entity.cpp:93-106）：
+    /// 当前 y 上逐格上移直到无碰撞方块，随后清零速度并复位 xRot。
+    /// `clear_more` 在本函数未使用（源仅在 `Player::resetPos` 使用）。
+    pub fn reset_pos<L: crate::collision::CollisionLevel>(&mut self, level: &L, clear_more: bool) {
+        let _ = clear_more;
+        let mut cubes = Vec::new();
+        while self.y > 0.0 {
+            self.set_pos(self.x, self.y, self.z);
+            cubes.clear();
+            crate::collision::get_cubes(level, &self.bb, &mut cubes);
+            if cubes.is_empty() {
+                break;
+            }
+            self.y += 1.0;
+        }
+        self.xd = 0.0;
+        self.yd = 0.0;
+        self.zd = 0.0;
+        self.x_rot = 0.0;
+    }
+
     /// 源 lerpTo(...)（:764-768）。
     pub fn lerp_to(&mut self, x: f32, y: f32, z: f32, y_rot: f32, x_rot: f32) {
         self.set_pos(x, y, z);

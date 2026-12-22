@@ -93,13 +93,110 @@ fn two_peers_complete_handshake_and_ping_over_loopback() {
     assert!(got_ping, "server did not receive ping event");
     assert!(got_pong, "client did not receive pong event");
 
-    // 用户数据发送尚未接入可靠性层 → false
+    // 用户数据：ReliableOrdered 两条（顺序）+ Reliable 一条 → server 收到事件；
+    // server 回发给 client；另验广播与未知目标的返回值。
+    let p1 = [129u8, 1, 2, 3];
+    let p2 = [129u8, 4, 5, 6];
+    let p3 = [129u8, 7];
+    assert!(client.send(
+        &p1,
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(1001),
+        false
+    ));
+    assert!(client.send(
+        &p2,
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(1001),
+        false
+    ));
+    assert!(client.send(
+        &p3,
+        PacketPriority::High,
+        PacketReliability::Reliable,
+        0,
+        SendTarget::Guid(1001),
+        false
+    ));
+    // 未知 guid → false；Unassigned 非广播 → false
     assert!(!client.send(
-        b"hello",
+        &p1,
+        PacketPriority::High,
+        PacketReliability::Reliable,
+        0,
+        SendTarget::Guid(9999),
+        false
+    ));
+    assert!(!client.send(
+        &p1,
         PacketPriority::High,
         PacketReliability::Reliable,
         0,
         SendTarget::Unassigned,
         false
     ));
+    let mut server_payloads: Vec<Vec<u8>> = Vec::new();
+    for tick in 400..700u32 {
+        let now = 1000 + tick * 10;
+        client.update(now);
+        server.update(now);
+        while let Some(ev) = server.receive() {
+            if ev.data.first() == Some(&129) {
+                server_payloads.push(ev.data);
+            }
+        }
+        if server_payloads.len() == 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        server_payloads,
+        vec![p1.to_vec(), p2.to_vec(), p3.to_vec()],
+        "server payloads in order"
+    );
+    // server → client 回发 + 广播
+    assert!(server.send(
+        &[129u8, 9],
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(2002),
+        false
+    ));
+    assert!(server.send(
+        &[129u8, 10],
+        PacketPriority::High,
+        PacketReliability::Unreliable,
+        0,
+        SendTarget::Unassigned,
+        true
+    ));
+    let mut client_payloads: Vec<Vec<u8>> = Vec::new();
+    for tick in 700..1000u32 {
+        let now = 1000 + tick * 10;
+        server.update(now);
+        client.update(now);
+        while let Some(ev) = client.receive() {
+            if ev.data.first() == Some(&129) {
+                client_payloads.push(ev.data);
+            }
+        }
+        if client_payloads.len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        client_payloads.contains(&vec![129u8, 9]),
+        "client got reply"
+    );
+    assert!(
+        client_payloads.contains(&vec![129u8, 10]),
+        "client got broadcast"
+    );
 }

@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-040 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（离线握手 + 可靠性层单包数据报封装 → loopback 完整握手到双方 CONNECTED；ping/pong、ban）；可靠性状态机（消息号/ACK/重发/排序）与用户数据收发待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-041 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（离线握手 + 数据报 + 可靠性最小状态机：消息号/ACK/去重窗口/有序接收/超时重发 + 用户数据 send/receive，loopback 集成测试）；优先级队列/分片/主循环待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1840,3 +1840,15 @@
 | 集成测试 | `tests/udp_peer.rs` 1/1：loopback 完整握手（REQUEST_1→…→ACCEPTED→NEW_INCOMING）双端 CONNECTED + 事件 + guid 映射；lib 153/153；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 无可靠性状态机（消息号恒 0、不校验顺序/消息号、无重发/ACK/NAK/分片/排序队列）；一条消息一个数据报；ACK/NAK 数据报忽略；用户 `send` 仍 false |
 | 后续 | PORT-NET-041：可靠性状态机接线（消息号/ACK-NAK/重发/排序/分片）+ 用户数据 send/receive；RunUpdateCycle 主循环 |
+
+---
+
+## M5 证据（PORT-NET-041 · UdpRakPeer 可靠性最小状态机 + 用户数据 send/receive，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`UdpRakPeer` 接入可靠性状态机（`SendAcksState`/`ReceivedPacketWindow`/`OrderedReceiveState`/`OrderingWriteState`）+ 用户数据 `send()`/接收投递 |
+| 行为 | 消息号 24 位递增；ACK 回执与 ACK 处理（`RangeList` 移除 pending）；去重窗口；有序交付；500ms 超时重发；`send()` 单播/广播 |
+| 集成测试 | `tests/udp_peer.rs` 1/1：握手 → ping/pong → client→server 两条 ReliableOrdered + 一条 Reliable 按序 → server→client 单播 + 广播；未知 guid/非广播 Unassigned 返回 false；lib 153/153；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | 未接完整 ReliabilityLayer（分片/MTU 打包/优先级队列/`ResendList` 统计/拥塞窗口）；NAK 不即时重发（等超时）；重发新 datagram 号；单连接（窗口/有序状态为 peer 级）；一条消息一个数据报；ack receipt 未实现 |
+| 后续 | PORT-NET-042：`SendLayerState`/`OutgoingPacketBuffer` 优先级队列与分片重组，或 `RunUpdateCycle` 主循环 + `RakNetInstance` 接线 |

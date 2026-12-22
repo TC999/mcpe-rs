@@ -32,6 +32,7 @@ pub mod message_id {
     pub const ID_OPEN_CONNECTION_REPLY_1: u8 = 6;
     pub const ID_OPEN_CONNECTION_REQUEST_2: u8 = 7;
     pub const ID_OPEN_CONNECTION_REPLY_2: u8 = 8;
+    pub const ID_CONNECTION_REQUEST: u8 = 9;
     pub const ID_OUT_OF_BAND_INTERNAL: u8 = 13;
     pub const ID_CONNECTION_REQUEST_ACCEPTED: u8 = 16;
     pub const ID_CONNECTION_ATTEMPT_FAILED: u8 = 17;

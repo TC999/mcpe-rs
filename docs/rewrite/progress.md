@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-013 | 10 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a/2b（NET-012 CheckSum/离线识别与 ping-pong，NET-013 OPEN_CONNECTION 握手线格式，L0 golden）；连接管理与可靠性层、UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-014 | 11 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a/2b/2c（NET-012 CheckSum/离线识别，NET-013 OPEN_CONNECTION 握手，NET-014 连接管理消息，L0 golden）；可靠性层与 UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1465,3 +1465,18 @@
 | golden | 新增 `net/handshake_cases.json`（20 例）→ files=179；`golden_handshake` 6/6 |
 | 测试 | `mc-net --lib` 57/57；共 10 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-014：连接管理事件（ID_CONNECTION_REQUEST/ACCEPTED/NEW_INCOMING_CONNECTION 等）+ `RakPeer` 状态机雏形 |
+
+---
+
+## M5 证据（PORT-NET-014 · 连接管理消息线格式，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2c：`RakPeer.cpp` 连接管理消息（`LIBCAT_SECURITY==0`） |
+| 新模块 | `mc-net::raknet::connection`：`build/parse_connection_request` + 密码校验、`build/parse_connection_request_accepted`、`build/parse_new_incoming_connection`、`build_disconnection_notification`、`build/parse_connected_ping/pong`、`build/parse_invalid_password`、`MAXIMUM_NUMBER_OF_INTERNAL_IDS=10` |
+| 常量 | `message_id` 补 `ID_CONNECTION_REQUEST=9` |
+| 关键字节（golden 锁定） | CONNECTION_REQUEST = `09 + guid(u64 BE) + Time(u64 BE) + 00 + password`；REQUEST_ACCEPTED = `10 + addr(7) + sysIndex(u16 BE) + 10×addr(7) + incomingTs + now`（96B/768bit）；NEW_INCOMING = `13 + addr + 10×addr + pongTime + now`（94B/752bit）；DISCONNECTION_NOTIFICATION 单字节 `15`；CONNECTED_PING `00+u64`(9B)；CONNECTED_PONG `03+u64+u64`(17B)；INVALID_PASSWORD 连接态 `18+guid`（无 OFFLINE_ID） |
+| 差异 | security 分支（proof/identity/public key）未建模；源字节数前置检查由 Rust `Option` 表达；可靠性层封装不在本卡 |
+| golden | 新增 `net/connection_cases.json`（11 例）→ files=180；`golden_connection` 5/5 |
+| 测试 | `mc-net --lib` 61/61；共 11 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-015：可靠性层（Reliable/ReliableOrdered、ACK/NACK、分片、序号）或 `RakPeer` 状态机 |

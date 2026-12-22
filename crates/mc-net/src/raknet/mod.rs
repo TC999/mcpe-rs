@@ -6,5 +6,6 @@
 //!   `ID_UNCONNECTED_PONG` 交付包构造（L0 golden）。
 
 pub mod checksum;
+pub mod connection;
 pub mod offline;
 pub mod offline_handshake;

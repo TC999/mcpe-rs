@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-038 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层完成；阶段 2 协议子集完成（34 组 golden）；阶段 3 开始：`UdpTransport`（UDP socket 最小封装 + loopback 集成测试），`RakPeer` 实现待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1802,3 +1802,16 @@
 | golden | 新增 `net/connection_accepted_cases.json`（7 组程序）→ files=203；`golden_connection_accepted` 1/1 |
 | 测试 | `mc-net --lib` 151/151（新增 connection_accepted 3）；共 34 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-038：阶段 3 开始 —— RakPeer 主循环/RunUpdateCycle 或 UDP socket 接线 |
+
+---
+
+## M5 证据（PORT-NET-038 · 阶段 3 起点：UDP 传输层最小封装，L1）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`udp_transport`（`SocketLayer` 的 IPv4 socket 最小封装） |
+| 新模块 | `mc-net::udp_transport`：`UdpTransport`（bind/local_port/send_to/recv_from）、`socket_addr_to_system_address`、`system_address_to_socket_addr` |
+| 关键发现 | 地址约定 `binary_address = u32::from_le_bytes(octets)`（127.0.0.1 → `0x0100_007F`）；recv 非阻塞 `WouldBlock → None`；IPv6 未启用 → 0.0.0.0:0 |
+| 测试 | `udp_transport` 2/2（loopback 收发 + 换算）；lib 153/153；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | 仅最小 IPv4 单 socket 面（不含多 socket/线程/广播/DoNotFragment/平台分支） |
+| 后续 | PORT-NET-039：基于 `UdpTransport` + 已移植协议模块的最小 `RakPeer`（离线握手 + ping/pong + 离线消息分发） |

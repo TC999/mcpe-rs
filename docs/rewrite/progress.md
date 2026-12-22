@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-031 | 28 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2t（NET-029 NAK/到达跳号，NET-030 离线交付分流，NET-031 连接状态查询/取消，均 L0 golden）；连接流程/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-032 | 29 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2u（NET-030 离线交付分流，NET-031 连接状态查询/取消，NET-032 连接尝试重试，均 L0 golden）；握手路由/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1718,3 +1718,17 @@
 | golden | 新增 `net/connection_state_cases.json`（7 组操作程序）→ files=197；`golden_connection_state` 1/1 |
 | 测试 | `mc-net --lib` 138/138（新增 connection_state 3）；共 28 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-032：OPEN_CONNECTION_REQUEST/REPLY 路由 或 `RunUpdateCycle` 连接请求重发；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-032 · requestedConnectionQueue 重试状态机，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2u：`RunUpdateCycle` :5166-5315 的 requestedConnectionQueue 循环 |
+| 新模块 | `mc-net::raknet::requested_connection`：`RequestedConnectionQueue`（push/run_update_cycle）、`RequestedConnectionAttempt`、`RetryAction`；常量 `MTU_SIZES/NUM_MTU_SIZES/UDP_HEADER_SIZE/REQUESTED_CONNECTION_CONNECT` |
+| 关键发现（golden 锁定） | `per=sendCount/3`；`requestsMade` 用旧值算 MTU 索引后递增；`nextRequestTime=timeMS+timeBetween`（u32 回绕）；耗尽条件 `== sendCount+1`；移除分支不递增 index（连续移除）；UNASSIGNED 移除不投递失败包；报文 = id5+offline16+proto5+零填充到 mtu-28（首报文 1464B） |
+| 差异 | socket 发送/错误回退分支/互斥锁/插件/密码字段未建模；count<3 源除零 UB → Rust 跳过 |
+| golden | 新增 `net/requested_connection_cases.json`（6 组操作程序，报文用真实 BitStream）→ files=198；`golden_requested_connection` 1/1 |
+| 测试 | `mc-net --lib` 141/141（新增 requested_connection 3）；共 29 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-033：OPEN_CONNECTION_REQUEST/REPLY 路由；最后阶段 3 UDP 套接字与主循环 |

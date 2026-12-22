@@ -178,6 +178,7 @@
     {"fnv1a64": "7e6e843419390531", "path": "net/offline_cases.json"},
     {"fnv1a64": "b578f00fa0705997", "path": "net/handshake_cases.json"},
     {"fnv1a64": "0136136ebbf17040", "path": "net/connection_cases.json"},
+    {"fnv1a64": "e243170aed460b83", "path": "net/reliability_cases.json"},
     {"fnv1a64": "bba5f0c97dd63773", "path": "item/cases.json"},
     {"fnv1a64": "447ceb5166267763", "path": "item/instance_cases.json"}
   ],

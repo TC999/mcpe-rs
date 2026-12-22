@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-014 | 11 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a/2b/2c（NET-012 CheckSum/离线识别，NET-013 OPEN_CONNECTION 握手，NET-014 连接管理消息，L0 golden）；可靠性层与 UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-015 | 12 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2d（NET-012 CheckSum/离线识别，NET-013 握手，NET-014 连接管理，NET-015 ReliabilityLayer 消息头，L0 golden）；可靠性状态机与 UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1480,3 +1480,17 @@
 | golden | 新增 `net/connection_cases.json`（11 例）→ files=180；`golden_connection` 5/5 |
 | 测试 | `mc-net --lib` 61/61；共 11 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-015：可靠性层（Reliable/ReliableOrdered、ACK/NACK、分片、序号）或 `RakPeer` 状态机 |
+
+---
+
+## M5 证据（PORT-NET-015 · ReliabilityLayer 消息头线格式，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2d：`WriteToBitStreamFromInternalPacket` / `CreateInternalPacketFromBitStream` / `GetMessageHeaderLengthBits` |
+| 新模块 | `mc-net::raknet::reliability`：`InternalPacket`、`UNRELIABLE..RELIABLE_ORDERED_WITH_ACK_RECEIPT`、`NO_MESSAGE_NUMBER=0xFFFFFF`、`get_message_header_length_bits`、`get_max_message_header_length_bits`（184）、`write_to_bit_stream`、`create_internal_packet_from_bit_stream` |
+| 关键发现（golden 锁定） | 未定义 `__BITSTREAM_NATIVE_END` + x86 `DoEndianSwap` → `WriteAlignedVar16/32` 为**大端**，而 `uint24_t`（msgNum/sequencing/ordering）为**小端 3 字节**；首字节 = `(映射 reliability<<5)|(hasSplit<<4)` + 4 pad 位；ACK_RECEIPT 变体线上折叠 5→0/6→2/7→3；messageNumber 仅 2/3/4/6/7 携带；sequencing 仅 1/4；ordering+channel 仅 1/3/4/7；数据字节数 = `dataBitLength>>3` |
+| 差异 | 源解析失败读未初始化（UB）→ Rust None；`dataBitLength<8` 源写 data[-1]（UB）→ Rust 空数据；对齐断言未复刻 |
+| golden | 新增 `net/reliability_cases.json`（11 write + 11 parse + 3 fail）→ files=181；`golden_reliability` 3/3 |
+| 测试 | `mc-net --lib` 67/67；共 12 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-016：可靠性状态机（receive window / ACK / 分片重组 / 有序队列）或 `DatagramHeaderFormat` 数据报头 |

@@ -32,12 +32,21 @@ pub mod message_id {
     pub const ID_OPEN_CONNECTION_REPLY_1: u8 = 6;
     pub const ID_OPEN_CONNECTION_REQUEST_2: u8 = 7;
     pub const ID_OPEN_CONNECTION_REPLY_2: u8 = 8;
+    pub const ID_OUT_OF_BAND_INTERNAL: u8 = 13;
     pub const ID_CONNECTION_REQUEST_ACCEPTED: u8 = 16;
     pub const ID_CONNECTION_ATTEMPT_FAILED: u8 = 17;
+    pub const ID_ALREADY_CONNECTED: u8 = 18;
     pub const ID_NEW_INCOMING_CONNECTION: u8 = 19;
+    pub const ID_NO_FREE_INCOMING_CONNECTIONS: u8 = 20;
     pub const ID_DISCONNECTION_NOTIFICATION: u8 = 21;
     pub const ID_CONNECTION_LOST: u8 = 22;
+    pub const ID_CONNECTION_BANNED: u8 = 23;
+    pub const ID_INCOMPATIBLE_PROTOCOL_VERSION: u8 = 25;
+    pub const ID_IP_RECENTLY_CONNECTED: u8 = 26;
+    pub const ID_TIMESTAMP: u8 = 27;
     pub const ID_UNCONNECTED_PONG: u8 = 28;
+    pub const ID_ADVERTISE_SYSTEM: u8 = 29;
+    /// 源 `ID_USER_PACKET_ENUM`（MessageIdentifiers.h:396）。
     /// 源 `ID_USER_PACKET_ENUM`（MessageIdentifiers.h:396）。
     pub const ID_USER_PACKET_ENUM: u8 = 129;
 }

@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"args": "b:01|000000d8", "case": "checksum", "i": 0, "op": "state"},
+    {"args": "b:01;b:ff;b:00|0000020f", "case": "checksum", "i": 1, "op": "state"},
+    {"args": "e;b:5a|00000083", "case": "checksum", "i": 2, "op": "state"},
+    {"args": "b:01;w:3412;d:78563412|0000028f", "case": "checksum", "i": 3, "op": "state"},
+    {"args": "s:00112233445566778899aabbccddeeff|00000642", "case": "checksum", "i": 4, "op": "state"},
+    {"args": "e;s:deadbeef;e;b:01|000000d8", "case": "checksum", "i": 5, "op": "state"},
+    {"args": "s:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f|00000f2a", "case": "checksum", "i": 6, "op": "state"},
+    {"args": "w:ffff;d:ffffffff|0000032b", "case": "checksum", "i": 7, "op": "state"},
+    {"args": "b:00;b:00;b:00|0000021e", "case": "checksum", "i": 8, "op": "state"},
+    {"args": "s:7f|000000a6", "case": "checksum", "i": 9, "op": "state"}
+  ]
+}

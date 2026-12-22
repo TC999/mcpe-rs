@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-010 | - | - | NetEventCallback（NET-008）+ ClientSideNetworkHandler 区块请求/ChunkData 部分（NET-009）+ ServerSideNetworkHandler 广播/监听器子集（NET-010）；其余 handler 与传输层待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-012 | 9 组 golden 全绿 | - | NetEventCallback（NET-008）+ ClientSideNetworkHandler 区块请求/ChunkData 部分（NET-009）+ ServerSideNetworkHandler 广播/监听器子集（NET-010）+ RakNet 协议子集 2a（NET-012：CheckSum / 离线识别与握手，L0 golden）；其余 handler 与传输层待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1435,3 +1435,18 @@
 | 差异 | `MINECON` 宏分支未建模；空事件/长度 0 的 UB 按跳过处理；`getPacketName`/_DEBUG 与 `SetTimeoutTime/SetOccasionalPing` 归阶段 2/3 |
 | 测试 | `mc-net --lib` 45/45（raknet_instance 9 项）；7 个既有 golden 全绿 |
 | 下一步 | PORT-NET-012 阶段 2：RakNet 协议子集（`CheckSum`、offline 握手、连接管理、可靠性层）+ golden |
+
+---
+
+## M5 证据（PORT-NET-012 · CheckSum + 离线消息识别/握手，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2a：`raknet/CheckSum` + `ProcessOfflineNetworkPacket` 离线子集 |
+| 新模块 | `mc-net::raknet`：`checksum::CheckSum`；`offline`（`OFFLINE_MESSAGE_DATA_ID`、`MAX_OFFLINE_DATA_LENGTH`、`SIZE_OF_TIME=8/TimeMS=4/GUID=8`、`is_offline_message`、`unconnected_ping_response`、`unconnected_pong_delivery`） |
+| 常量 | `message_id` 补 ID_OUT_OF_BAND_INTERNAL(13)/ALREADY_CONNECTED(18)/NO_FREE_INCOMING_CONNECTIONS(20)/CONNECTION_BANNED(23)/INCOMPATIBLE_PROTOCOL_VERSION(25)/IP_RECENTLY_CONNECTED(26)/TIMESTAMP(27)/ADVERTISE_SYSTEM(29) |
+| 关键发现（真机 golden 验证） | `__GET_TIME_64BIT=1` → `RakNet::Time=u64`（ping 请求长度 25、pong 负载 33+）；BitStream 整数为大端；`announceServer` 的 offline response = `BitStream(RakString)`（长度 u16 BE + 字节）；pong 交付把 Time 截成 TimeMS(4 字节)；OPEN_CONNECTIONS 受 AllowIncomingConnections 门控 |
+| 差异 | 源在 PONG 长度 29..32 区间读越界/下溢（UB）→ Rust 返回 false/None；插件/封禁/AddPacketToProducer 的 systemIndex 语义留给阶段 2b |
+| golden | 新增 `net/checksum_cases.json`（10 例，链接真实 CheckSum.cpp）、`net/offline_cases.json`（13 detect + 3 ping_pong + 2 pong_deliver）→ files=178 |
+| 测试 | `mc-net --lib` 52/52；`golden_checksum` 1/1、`golden_offline` 3/3；共 9 个 golden 测试全绿 |
+| 下一步 | PORT-NET-013 阶段 2b：offline 握手请求/应答（OPEN_CONNECTION_*）编解码 + 连接管理事件 + `RakPeer` 雏形 |

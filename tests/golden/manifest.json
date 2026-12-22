@@ -174,6 +174,8 @@
     {"fnv1a64": "d04fc83409a5746c", "path": "net/packet_d_cases.json"},
     {"fnv1a64": "bfb15f355048b839", "path": "net/packet_e_cases.json"},
     {"fnv1a64": "89f2bdf7d8298556", "path": "net/registry_cases.json"},
+    {"fnv1a64": "0d645f1f1b23feb8", "path": "net/checksum_cases.json"},
+    {"fnv1a64": "7e6e843419390531", "path": "net/offline_cases.json"},
     {"fnv1a64": "bba5f0c97dd63773", "path": "item/cases.json"},
     {"fnv1a64": "447ceb5166267763", "path": "item/instance_cases.json"}
   ],

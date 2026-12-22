@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-016 | 13 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2e（NET-012 CheckSum，NET-013 握手，NET-014 连接管理，NET-015 消息头，NET-016 DatagramHeader/RangeList/ACK-NAK，L0 golden）；可靠性状态机与 UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-017 | 14 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2f（NET-012..016 前述，NET-017 CCRakNetSlidingWindow 拥塞控制，L0 golden）；可靠性状态机与 UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1508,3 +1508,17 @@
 | golden | 新增 `net/datagram_cases.json`（25 例：dhf 12 / rangelist 8 / ack 3 / nak 2）→ files=182；`golden_datagram` 4/4；共 13 个 golden 测试二进制全绿 |
 | 测试 | `mc-net --lib` 74/74（新增 datagram 7） |
 | 下一步 | PORT-NET-017：可靠性状态机（receive window / resend queue / split 重组 / ordered queue）或 `RakPeer` 连接状态机 |
+
+---
+
+## M5 证据（PORT-NET-017 · CCRakNetSlidingWindow 拥塞控制，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2f：本构建启用的滑动窗口拥塞控制（`USE_SLIDING_WINDOW_CONGESTION_CONTROL==1`，`CC_TIME_TYPE_BYTES==8`） |
+| 新模块 | `mc-net::raknet::congestion::CCRakNetSlidingWindow`（init/带宽/序号/should_send_acks/on_got_packet/on_resend/on_ack/on_nak/on_duplicate_ack/on_send_ack/on_send_ack_get_b_and_as/RTO/RTT/MTU/slow_start/GreaterThan/LessThan 等全套访问器） |
+| 关键发现（golden 锁定） | cwnd/ssThresh 为 double（逐位一致）；RTT 未设置时 `should_send_acks` 恒 true；`on_got_packet` 的 skipped >1000 截 1000、>50000 返回 false 并保留原始差值；`on_resend` 仅在 `isContinuousSend && !backoff && cwnd>MTU*2` 时退避且每周期一次；`GreaterThan`/`LessThan` 为 24 位回绕比较（halfSpan=0x7FFFFF）；`(CCTimeType)UNSET_TIME_US` 实现定义 → Rust 用 `u64::MAX`（仅等值比较） |
+| 差异 | 默认构造零值（源不初始化字段，须先 init）；`UNSET_TIME_US` 常量表示；断言未复刻 |
+| golden | 新增 `net/congestion_cases.json`（6 组操作程序，真实 `CCRakNetSlidingWindow.cpp` 执行）→ files=183；`golden_congestion` 1/1 |
+| 测试 | `mc-net --lib` 81/81（新增 congestion 7）；共 14 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-018：可靠性状态机（receive window / resend queue / split 重组 / ordered queue）或 `RakPeer` 连接状态机 |

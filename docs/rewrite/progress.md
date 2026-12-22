@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-029 | 26 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2r（NET-027 ACK 处理，NET-028 SendACKs 组装，NET-029 NAK/到达跳号，均 L0 golden）；连接状态机/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-030 | 27 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2s（NET-028 SendACKs 组装，NET-029 NAK/到达跳号，NET-030 离线交付分流，均 L0 golden）；连接状态机/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1690,3 +1690,17 @@
 | golden | 新增 `net/nak_cases.json`（9 组操作程序）→ files=195；`golden_nak` 1/1 |
 | 测试 | `mc-net --lib` 133/133（新增 ack 3）；共 26 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-030：`RakPeer::ProcessOfflineNetworkPacket` 主流程；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-030 · ProcessOfflineNetworkPacket 交付分流，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2s：`ID_OUT_OF_BAND_INTERNAL` 交付（RakPeer.cpp:4297-4326）+ 连接失败类分支（:4659-4710） |
+| 新函数 | `mc-net::raknet::offline`：`out_of_band_delivery`、`connection_attempt_failure`、`OutOfBandDelivery`、`ConnectionFailureDelivery`、`RequestedConnection`、`REQUESTED_CONNECTION_CONNECT` |
+| 关键发现（golden 锁定） | `BitStream::Read<uint64_t>` 大端读 guid；OOB advertise 输出 `[29]+data[26..]`（dataLength 字节），非 advertise `[13]+data[25..]`（dataLength+1 字节）；上限 `length < 425`；连接失败类 guid 偏移 25/26 字节；命中首个 `action==1 && addr` 条目移除，否则不变 |
+| 差异 | length<25 / dataLength==0 源 UB → None；AddPacketToProducer/systemIndex/插件回调未建模；队列仅建模 action/systemAddress |
+| golden | 新增 `net/offline_delivery_cases.json`（7 组操作程序）→ files=196；`golden_offline_delivery` 1/1 |
+| 测试 | `mc-net --lib` 135/135（新增 offline 2）；共 27 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-031：OPEN_CONNECTION_REQUEST/REPLY 分支路由或 `ProcessNetworkPacket`/`RunUpdateCycle`；最后阶段 3 UDP 套接字与主循环 |

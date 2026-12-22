@@ -15,6 +15,7 @@
 
 use crate::bitstream::BitStream;
 use crate::raknet_instance::message_id;
+use crate::raknet_instance::SystemAddress;
 
 /// 源 `OFFLINE_MESSAGE_DATA_ID`（RakPeer.cpp:127）。
 pub const OFFLINE_MESSAGE_DATA_ID: [u8; 16] = [
@@ -177,6 +178,124 @@ pub fn unconnected_pong_delivery(data: &[u8]) -> Option<PongDelivery> {
     })
 }
 
+/// 源 `ProcessOfflineNetworkPacket` 的 `ID_OUT_OF_BAND_INTERNAL` 交付分支（RakPeer.cpp:4297-4326）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutOfBandDelivery {
+    /// 源 `bs2.Read(packet->guid)`（data[1..9]）。
+    pub guid: u64,
+    /// 是否命中 `data[25] == ID_ADVERTISE_SYSTEM` 的重写分支。
+    pub is_advertise: bool,
+    /// 交付给 producer 的包数据。
+    pub data: Vec<u8>,
+}
+
+/// 源 `ProcessOfflineNetworkPacket` :4297-4326 的 `ID_OUT_OF_BAND_INTERNAL` 交付包构造。
+///
+/// 条件：`data[0] == ID_OUT_OF_BAND_INTERNAL` 且 `length < 400 + 16 + 1 + 8 (= 425)`。
+/// `dataLength = length - 16 - 8 - 1`；`guid = data[1..9]`；
+/// 若 `data[25] == ID_ADVERTISE_SYSTEM` → `[ID_ADVERTISE_SYSTEM] + data[26..26+dataLength-1]`（共 dataLength 字节），
+/// 否则 `[ID_OUT_OF_BAND_INTERNAL] + data[25..25+dataLength]`（共 dataLength+1 字节）。
+///
+/// 源对 `length < 25`（dataLength 无符号下溢）与 `dataLength == 0`（读 `data[25]` 越界）为 UB；
+/// Rust 返回 `None`（安全差异）。
+pub fn out_of_band_delivery(data: &[u8]) -> Option<OutOfBandDelivery> {
+    if data.first() != Some(&message_id::ID_OUT_OF_BAND_INTERNAL) {
+        return None;
+    }
+    let length = data.len();
+    let payload_offset = OFFLINE_MESSAGE_DATA_ID.len() + RAKNET_GUID_SIZE + 1; // 25
+    if length >= MAX_OFFLINE_DATA_LENGTH + OFFLINE_MESSAGE_DATA_ID.len() + 1 + RAKNET_GUID_SIZE {
+        return None;
+    }
+    let data_length = length.checked_sub(payload_offset)?;
+    if data_length == 0 {
+        return None;
+    }
+    let mut bs = BitStream::from_data(&data[1..]);
+    let guid = bs.read_u64()?;
+    let flag = data[payload_offset];
+    let mut out = Vec::new();
+    if flag == message_id::ID_ADVERTISE_SYSTEM {
+        let tail = data.get(payload_offset + 1..payload_offset + data_length)?;
+        out.push(message_id::ID_ADVERTISE_SYSTEM);
+        out.extend_from_slice(tail);
+        Some(OutOfBandDelivery {
+            guid,
+            is_advertise: true,
+            data: out,
+        })
+    } else {
+        let tail = data.get(payload_offset..payload_offset + data_length)?;
+        out.push(message_id::ID_OUT_OF_BAND_INTERNAL);
+        out.extend_from_slice(tail);
+        Some(OutOfBandDelivery {
+            guid,
+            is_advertise: false,
+            data: out,
+        })
+    }
+}
+
+/// 源 `RequestedConnectionStruct::actionToTake`（RakPeer.h:798）`CONNECT = 1`。
+pub const REQUESTED_CONNECTION_CONNECT: u8 = 1;
+
+/// 源 `RakPeer::RequestedConnectionStruct` 的最小模型（本卡仅用 `actionToTake` 与 `systemAddress`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestedConnection {
+    pub action_to_take: u8,
+    pub system_address: SystemAddress,
+}
+
+/// 源 `ProcessOfflineNetworkPacket` :4659-4710 的连接失败类消息分支结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionFailureDelivery {
+    /// 投递单字节包 `packet->data[0] = data[0]`。
+    pub id: u8,
+    /// `bs.Read(guid)`。
+    pub guid: u64,
+}
+
+/// 源 `ProcessOfflineNetworkPacket` :4659-4710：
+///
+/// 命中 `ID_CONNECTION_ATTEMPT_FAILED / ID_NO_FREE_INCOMING_CONNECTIONS / ID_CONNECTION_BANNED /
+/// ID_ALREADY_CONNECTED / ID_INVALID_PASSWORD / ID_IP_RECENTLY_CONNECTED /
+/// ID_INCOMPATIBLE_PROTOCOL_VERSION` 时：`bs.IgnoreBytes(1)`（ID）、`IgnoreBytes(16)`（offline id）、
+/// （`ID_INCOMPATIBLE_PROTOCOL_VERSION` 时 `IgnoreBytes(1)`）、`Read(guid)`；
+/// 在 `requested_connections` 中查找 `action_to_take == CONNECT && system_address == system_address`
+/// 的首项并移除；找到 → 返回投递（id/guid），否则 `None`（队列不变）。
+pub fn connection_attempt_failure(
+    data: &[u8],
+    system_address: SystemAddress,
+    requested_connections: &mut Vec<RequestedConnection>,
+) -> Option<ConnectionFailureDelivery> {
+    let id = *data.first()?;
+    let matched = matches!(
+        id,
+        message_id::ID_CONNECTION_ATTEMPT_FAILED
+            | message_id::ID_NO_FREE_INCOMING_CONNECTIONS
+            | message_id::ID_CONNECTION_BANNED
+            | message_id::ID_ALREADY_CONNECTED
+            | message_id::ID_INVALID_PASSWORD
+            | message_id::ID_IP_RECENTLY_CONNECTED
+            | message_id::ID_INCOMPATIBLE_PROTOCOL_VERSION
+    );
+    if !matched {
+        return None;
+    }
+    let mut bs = BitStream::from_data(data);
+    bs.read_u8()?; // IgnoreBytes(sizeof(MessageID))
+    bs.read_aligned_bytes(OFFLINE_MESSAGE_DATA_ID.len())?; // IgnoreBytes(16)
+    if id == message_id::ID_INCOMPATIBLE_PROTOCOL_VERSION {
+        bs.read_u8()?; // IgnoreBytes(1)
+    }
+    let guid = bs.read_u64()?;
+    let pos = requested_connections.iter().position(|r| {
+        r.action_to_take == REQUESTED_CONNECTION_CONNECT && r.system_address == system_address
+    })?;
+    requested_connections.remove(pos);
+    Some(ConnectionFailureDelivery { id, guid })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +419,108 @@ mod tests {
         let mut bad = i.data().to_vec();
         bad[3] = 0; // offline id 的第二个字节 0xFF → 0
         assert!(!is_offline_message(&bad));
+    }
+    #[test]
+    fn out_of_band_delivery_branches() {
+        // 包：ID(13) + guid(8) + offline id(16) + payload
+        let mut data = Vec::new();
+        data.push(message_id::ID_OUT_OF_BAND_INTERNAL);
+        data.extend_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+        data.extend_from_slice(&OFFLINE_MESSAGE_DATA_ID);
+        data.extend_from_slice(&[0xAA, 0xBB]); // payload，data[25]=0xAA 非 advertise
+        let r = out_of_band_delivery(&data).expect("oob");
+        assert_eq!(r.guid, 0x0102_0304_0506_0708);
+        assert!(!r.is_advertise);
+        assert_eq!(
+            r.data,
+            vec![message_id::ID_OUT_OF_BAND_INTERNAL, 0xAA, 0xBB]
+        );
+
+        let mut adv = Vec::new();
+        adv.push(message_id::ID_OUT_OF_BAND_INTERNAL);
+        adv.extend_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
+        adv.extend_from_slice(&OFFLINE_MESSAGE_DATA_ID);
+        adv.extend_from_slice(&[message_id::ID_ADVERTISE_SYSTEM, 0xCC, 0xDD]);
+        let r = out_of_band_delivery(&adv).expect("adv");
+        assert!(r.is_advertise);
+        assert_eq!(r.data, vec![message_id::ID_ADVERTISE_SYSTEM, 0xCC, 0xDD]);
+
+        // 长度 425（>= 400+16+1+8）→ None；长度 < 25 或 dataLength==0 → None（源 UB）
+        let mut too_long = vec![message_id::ID_OUT_OF_BAND_INTERNAL];
+        too_long.resize(425, 0);
+        assert!(out_of_band_delivery(&too_long).is_none());
+        let mut short = vec![message_id::ID_OUT_OF_BAND_INTERNAL];
+        short.resize(20, 0);
+        assert!(out_of_band_delivery(&short).is_none());
+        let mut exactly25 = vec![message_id::ID_OUT_OF_BAND_INTERNAL];
+        exactly25.resize(25, 0);
+        assert!(out_of_band_delivery(&exactly25).is_none());
+        // 非 OOB id
+        assert!(out_of_band_delivery(&[message_id::ID_UNCONNECTED_PING]).is_none());
+    }
+
+    #[test]
+    fn connection_attempt_failure_removes_matching_entry() {
+        let addr = |v: u32| SystemAddress {
+            binary_address: v,
+            port: 0,
+        };
+        let mut queue = vec![
+            RequestedConnection {
+                action_to_take: 1,
+                system_address: addr(100),
+            },
+            RequestedConnection {
+                action_to_take: 1,
+                system_address: addr(200),
+            },
+            RequestedConnection {
+                action_to_take: 2,
+                system_address: addr(100),
+            },
+            RequestedConnection {
+                action_to_take: 1,
+                system_address: addr(100),
+            },
+        ];
+        let mut data = Vec::new();
+        data.push(message_id::ID_CONNECTION_ATTEMPT_FAILED);
+        data.extend_from_slice(&OFFLINE_MESSAGE_DATA_ID);
+        data.extend_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
+        let r = connection_attempt_failure(&data, addr(100), &mut queue).expect("cf");
+        assert_eq!(r.id, message_id::ID_CONNECTION_ATTEMPT_FAILED);
+        assert_eq!(r.guid, 0x1122_3344_5566_7788);
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue[0].system_address, addr(200));
+        // 再次命中 addr=100 的第二个 CONNECT
+        let r2 = connection_attempt_failure(&data, addr(100), &mut queue).expect("cf2");
+        assert_eq!(r2.id, message_id::ID_CONNECTION_ATTEMPT_FAILED);
+        assert_eq!(queue.len(), 2);
+        // 剩余 action=2 的 addr 100 不匹配 CONNECT
+        assert!(connection_attempt_failure(&data, addr(100), &mut queue).is_none());
+        assert_eq!(queue.len(), 2);
+        // 非列表 id
+        assert!(connection_attempt_failure(
+            &[message_id::ID_UNCONNECTED_PING],
+            addr(100),
+            &mut queue
+        )
+        .is_none());
+        // 数据不足
+        assert!(connection_attempt_failure(
+            &[message_id::ID_CONNECTION_ATTEMPT_FAILED],
+            addr(200),
+            &mut queue
+        )
+        .is_none());
+        // INCOMPATIBLE_PROTOCOL_VERSION：多 1 字节
+        let mut inc = Vec::new();
+        inc.push(message_id::ID_INCOMPATIBLE_PROTOCOL_VERSION);
+        inc.extend_from_slice(&OFFLINE_MESSAGE_DATA_ID);
+        inc.push(5);
+        inc.extend_from_slice(&0xABu64.to_be_bytes());
+        let r3 = connection_attempt_failure(&inc, addr(200), &mut queue).expect("inc");
+        assert_eq!(r3.id, message_id::ID_INCOMPATIBLE_PROTOCOL_VERSION);
+        assert_eq!(r3.guid, 0xAB);
     }
 }

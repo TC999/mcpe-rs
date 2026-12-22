@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-030 | 27 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2s（NET-028 SendACKs 组装，NET-029 NAK/到达跳号，NET-030 离线交付分流，均 L0 golden）；连接状态机/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-031 | 28 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2t（NET-029 NAK/到达跳号，NET-030 离线交付分流，NET-031 连接状态查询/取消，均 L0 golden）；连接流程/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1704,3 +1704,17 @@
 | golden | 新增 `net/offline_delivery_cases.json`（7 组操作程序）→ files=196；`golden_offline_delivery` 1/1 |
 | 测试 | `mc-net --lib` 135/135（新增 offline 2）；共 27 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-031：OPEN_CONNECTION_REQUEST/REPLY 分支路由或 `ProcessNetworkPacket`/`RunUpdateCycle`；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-031 · RakPeer 连接状态查询/取消，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2t：`GetConnectionState`（:1499-1553）、`GetIndexFromSystemAddress`（:2789-2817）、`GetIndexFromGuid`（:2819-2840）、`GetSystemAddressFromIndex`/`GetGUIDFromIndex`（:1581-1606）、`CancelConnectionAttempt`（:1471-1495） |
+| 新模块 | `mc-net::raknet::connection_state`：`PeerConnectionState`、`RemoteSystem`、`PeerAddress`、`PeerGuid`、`AddressOrGuid`、`ConnectionState`、`ConnectMode`、`SYSTEM_INDEX_NONE` |
+| 关键发现（golden 锁定） | IS_PENDING 优先查 requestedConnectionQueue；`!isActive → Disconnected`；UNVERIFIED_SENDER/HANDLING_CONNECTION_REQUEST → Connecting；NO_ACTION → NotConnected；网络线程查找不查 active；sa/gi 仅 active+CONNECTED 才返回值；RakNetGUID 相等只比 g；SystemAddress 相等只比地址+端口 |
+| 差异 | 既有简化 SystemAddress/RakNetGUID 类型不改造，新模块用含 systemIndex 的 PeerAddress/PeerGuid；哈希查找简化为顺序首个匹配 |
+| golden | 新增 `net/connection_state_cases.json`（7 组操作程序）→ files=197；`golden_connection_state` 1/1 |
+| 测试 | `mc-net --lib` 138/138（新增 connection_state 3）；共 28 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-032：OPEN_CONNECTION_REQUEST/REPLY 路由 或 `RunUpdateCycle` 连接请求重发；最后阶段 3 UDP 套接字与主循环 |

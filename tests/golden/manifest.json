@@ -194,6 +194,7 @@
     {"fnv1a64": "d38018946180ad74", "path": "net/send_acks_cases.json"},
     {"fnv1a64": "ec923837498790bc", "path": "net/nak_cases.json"},
     {"fnv1a64": "55b0777e5c699b7b", "path": "net/offline_delivery_cases.json"},
+    {"fnv1a64": "09340ab7652bb400", "path": "net/connection_state_cases.json"},
     {"fnv1a64": "bba5f0c97dd63773", "path": "item/cases.json"},
     {"fnv1a64": "447ceb5166267763", "path": "item/instance_cases.json"}
   ],

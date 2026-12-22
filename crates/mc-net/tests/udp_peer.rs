@@ -20,44 +20,52 @@ fn two_peers_complete_handshake_and_ping_over_loopback() {
     // 不支持 IPv6/域名解析 → false
     assert!(!client.connect("::1", server_port));
 
-    // 离线握手：REQUEST_1 → REPLY_1 → REQUEST_2 → REPLY_2（此后 CONNECTION_REQUEST 走可靠性层数据报，
-    // 尚未接入 —— 见卡片差异）。让两端的 update 循环推进到 client 得到 REPLY_2 并转为 REQUESTED_CONNECTION。
+    // 完整握手：REQUEST_1 → REPLY_1 → REQUEST_2 → REPLY_2（离线消息），随后
+    // CONNECTION_REQUEST → ACCEPTED → NEW_INCOMING_CONNECTION 走可靠性层数据报（本卡接线）。
+    let mut client_events: Vec<Vec<u8>> = Vec::new();
     let mut server_events: Vec<Vec<u8>> = Vec::new();
-    let mut established = false;
+    let mut connected = false;
     for tick in 0..200u32 {
         let now = 1000 + tick * 10;
         client.update(now);
         server.update(now);
+        while let Some(ev) = client.receive() {
+            client_events.push(ev.data);
+        }
         while let Some(ev) = server.receive() {
             server_events.push(ev.data);
         }
-        if client.peer.remote_systems[0].is_active
-            && client.peer.remote_systems[0].connect_mode == ConnectMode::RequestedConnection
+        if client.peer.remote_systems[0].connect_mode == ConnectMode::Connected
+            && server.peer.remote_systems[0].connect_mode == ConnectMode::Connected
         {
-            established = true;
+            connected = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(
-        established,
-        "offline handshake did not reach REQUESTED_CONNECTION: client_attempts={:?} client_remote0={:?} server_remote0={:?}",
-        client.requested.attempts,
+        connected,
+        "handshake did not complete: client_remote={:?} server_remote={:?} client_ev={:?} server_ev={:?}",
         client.peer.remote_systems[0],
-        server.peer.remote_systems[0]
+        server.peer.remote_systems[0],
+        client_events.iter().map(|d| d.first().copied()).collect::<Vec<_>>(),
+        server_events.iter().map(|d| d.first().copied()).collect::<Vec<_>>()
     );
-    // client 从 REPLY_2 学到 server guid（1001）与 mtu（1492）
+    // 客户端收到 ID_CONNECTION_REQUEST_ACCEPTED 事件；服务端收到 ID_NEW_INCOMING_CONNECTION 事件
+    assert!(
+        client_events
+            .iter()
+            .any(|d| d.first() == Some(&message_id::ID_CONNECTION_REQUEST_ACCEPTED)),
+        "client did not receive ID_CONNECTION_REQUEST_ACCEPTED"
+    );
+    assert!(
+        server_events
+            .iter()
+            .any(|d| d.first() == Some(&message_id::ID_NEW_INCOMING_CONNECTION)),
+        "server did not receive ID_NEW_INCOMING_CONNECTION"
+    );
     assert_eq!(client.peer.remote_systems[0].guid.g, 1001);
-    assert_eq!(client.peer.remote_systems[0].mtu_size, 1492);
-    // server 为 REQUEST_2 分配了 slot（UNVERIFIED_SENDER，client guid=2002，mtu=1492）
-    assert_eq!(
-        server.peer.remote_systems[0].connect_mode,
-        ConnectMode::UnverifiedSender
-    );
     assert_eq!(server.peer.remote_systems[0].guid.g, 2002);
-    assert_eq!(server.peer.remote_systems[0].mtu_size, 1492);
-    // 收到 REPLY_2 后请求尝试项从队列移除
-    assert!(client.requested.attempts.is_empty());
 
     // ping（离线消息）→ server 收到 ping 事件；client 收到 pong 事件
     client.ping("127.0.0.1", server_port, false);

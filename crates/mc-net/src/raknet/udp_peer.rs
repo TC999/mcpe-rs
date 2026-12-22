@@ -24,6 +24,7 @@ use crate::raknet::connection_request::parse_connection_request_packet;
 use crate::raknet::connection_state::{
     ConnectMode, PeerAddress, PeerConnectionState, PeerGuid, SYSTEM_INDEX_NONE,
 };
+use crate::raknet::datagram::DatagramHeaderFormat;
 use crate::raknet::offline::{
     is_offline_message, out_of_band_delivery, unconnected_ping_response, unconnected_pong_delivery,
     OFFLINE_MESSAGE_DATA_ID,
@@ -31,6 +32,10 @@ use crate::raknet::offline::{
 use crate::raknet::offline_handshake::{
     build_request_2, handle_open_connection_request_1, parse_reply_1, parse_reply_2,
     parse_request_2, resolve_request_2,
+};
+use crate::raknet::reliability::{
+    create_internal_packet_from_bit_stream, write_to_bit_stream, InternalPacket, RELIABLE,
+    RELIABLE_ORDERED, UNRELIABLE,
 };
 use crate::raknet::requested_connection::{
     RequestedConnectionAttempt, RequestedConnectionQueue, RetryAction,
@@ -60,6 +65,8 @@ pub struct UdpRakPeer {
     producer: VecDeque<PeerEvent>,
     local_ip_list: [SystemAddress; MAXIMUM_NUMBER_OF_INTERNAL_IDS],
     now_ms: u32,
+    /// 源 `congestionManager.GetAndIncrementNextDatagramSequenceNumber`（本卡独立计数）。
+    next_datagram_number: u32,
 }
 
 impl UdpRakPeer {
@@ -82,6 +89,7 @@ impl UdpRakPeer {
                 port: 0,
             }; MAXIMUM_NUMBER_OF_INTERNAL_IDS],
             now_ms: 0,
+            next_datagram_number: 0,
         }
     }
 
@@ -137,6 +145,39 @@ impl UdpRakPeer {
         }
     }
 
+    fn next_datagram(&mut self) -> u32 {
+        let v = self.next_datagram_number & 0x00FF_FFFF;
+        self.next_datagram_number = (v + 1) & 0x00FF_FFFF;
+        v
+    }
+
+    /// 把一条内部消息封装为单包 datagram（源 `ReliabilityLayer::Update` 的 datagram 组装 + `SendBitStream`）：
+    /// `DatagramHeaderFormat`（非 ACK/NAK）序列化 + `WriteToBitStreamFromInternalPacket` +
+    /// `UdpTransport::send_to`。`reliability` 为源枚举值（`RELIABLE=2`/`RELIABLE_ORDERED=3`/`UNRELIABLE=0`）。
+    fn send_internal(
+        &mut self,
+        payload: &[u8],
+        reliability: u8,
+        ordering_channel: u8,
+        target: SystemAddress,
+    ) {
+        let packet = InternalPacket {
+            reliability,
+            data_bit_length: (payload.len() * 8) as u32,
+            data: payload.to_vec(),
+            ordering_channel,
+            ..Default::default()
+        };
+        let mut bs = BitStream::new();
+        DatagramHeaderFormat {
+            datagram_number: self.next_datagram(),
+            ..Default::default()
+        }
+        .serialize(&mut bs);
+        write_to_bit_stream(&packet, &mut bs);
+        self.send_raw(bs.data(), target);
+    }
+
     /// 源 `AllowIncomingConnections`（:3723-3725）：`GetNumberOfRemoteInitiatedConnections() < GetMaximumIncomingConnections()`。
     fn allow_incoming_connections(&self) -> bool {
         let connected = self
@@ -163,7 +204,7 @@ impl UdpRakPeer {
             return;
         }
         if !is_offline_message(data) {
-            // 已连接数据报（可靠性层）尚未接入（后续卡）
+            self.handle_connected_datagram(data, sender, now_ms);
             return;
         }
         if first == message_id::ID_UNCONNECTED_PING
@@ -236,6 +277,56 @@ impl UdpRakPeer {
         }
     }
 
+    /// 源 `ProcessNetworkPacket` → `ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer` →
+    /// `ReliabilityLayer::Receive` → 回调 `ProcessNetworkPacket` 的内部消息循环（本卡子集）：
+    /// 解析 `DatagramHeaderFormat`（仅非 ACK/NAK）、循环 `CreateInternalPacketFromBitStream`，
+    /// 按 remote `connectMode` 分派。
+    fn handle_connected_datagram(&mut self, data: &[u8], sender: SystemAddress, now_ms: u32) {
+        let mut bs = BitStream::from_data(data);
+        let Some(dhf) = DatagramHeaderFormat::deserialize(&mut bs) else {
+            return;
+        };
+        if !dhf.is_valid || dhf.is_ack || dhf.is_nak {
+            return;
+        }
+        while let Some(packet) = create_internal_packet_from_bit_stream(&mut bs) {
+            self.dispatch_internal_packet(packet, sender, now_ms);
+        }
+    }
+
+    fn dispatch_internal_packet(
+        &mut self,
+        packet: InternalPacket,
+        sender: SystemAddress,
+        now_ms: u32,
+    ) {
+        let Some(&first) = packet.data.first() else {
+            return;
+        };
+        let addr = PeerAddress::new(sender.binary_address, sender.port, SYSTEM_INDEX_NONE);
+        let mode = self
+            .peer
+            .get_remote_system_from_system_address(addr, true, true)
+            .map(|i| self.peer.remote_systems[i].connect_mode)
+            .unwrap_or(ConnectMode::NoAction);
+        match first {
+            message_id::ID_CONNECTION_REQUEST if mode == ConnectMode::UnverifiedSender => {
+                self.handle_connection_request(&packet.data, sender, now_ms);
+            }
+            message_id::ID_CONNECTION_REQUEST_ACCEPTED
+                if mode == ConnectMode::RequestedConnection =>
+            {
+                self.handle_connection_accepted(&packet.data, sender, now_ms);
+            }
+            message_id::ID_NEW_INCOMING_CONNECTION
+                if mode == ConnectMode::HandlingConnectionRequest =>
+            {
+                self.handle_new_incoming_connection(&packet.data, sender);
+            }
+            _ => {}
+        }
+    }
+
     fn handle_request_2(&mut self, data: &[u8], sender: SystemAddress, now_ms: u32) {
         let allow_incoming = self.allow_incoming_connections();
         let Some(resolution) = resolve_request_2(data, &self.peer, sender, allow_incoming, false)
@@ -300,7 +391,9 @@ impl UdpRakPeer {
         bs.write_u64(self.guid);
         bs.write_u64(now_ms as u64);
         bs.write_u8(0);
-        self.send_raw(bs.data(), sender);
+        let payload = bs.data().to_vec();
+        // 源 Reply2 分支：SendImmediate(IMMEDIATE_PRIORITY, RELIABLE, 0)（:4617）
+        self.send_internal(&payload, RELIABLE, 0, sender);
     }
 
     fn handle_connection_request(&mut self, data: &[u8], sender: SystemAddress, now_ms: u32) {
@@ -327,7 +420,9 @@ impl UdpRakPeer {
         if let Some(i) = index {
             self.peer.remote_systems[i].connect_mode = result.new_connect_mode;
         }
-        self.send_raw(&result.reply, sender);
+        // 源 OnConnectionRequest：SendImmediate(IMMEDIATE_PRIORITY, RELIABLE_ORDERED, 0)（:3201）
+        let reply = result.reply.clone();
+        self.send_internal(&reply, RELIABLE_ORDERED, 0, sender);
     }
 
     fn handle_connection_accepted(&mut self, data: &[u8], sender: SystemAddress, now_ms: u32) {
@@ -364,9 +459,13 @@ impl UdpRakPeer {
             guid,
             system_address: sender,
         });
-        self.send_raw(&result.new_incoming_connection, sender);
+        // 源 CONNECTION_REQUEST_ACCEPTED 分支：NEW_INCOMING_CONNECTION 为 RELIABLE_ORDERED（:5680），
+        // PingInternal 为 UNRELIABLE（:3728-3741）
+        let resp = result.new_incoming_connection.clone();
+        self.send_internal(&resp, RELIABLE_ORDERED, 0, sender);
         if let Some(ping) = &result.ping_packet {
-            self.send_raw(ping, sender);
+            let ping = ping.clone();
+            self.send_internal(&ping, UNRELIABLE, 0, sender);
         }
     }
 

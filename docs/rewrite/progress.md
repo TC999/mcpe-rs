@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-038 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层完成；阶段 2 协议子集完成（34 组 golden）；阶段 3 开始：`UdpTransport`（UDP socket 最小封装 + loopback 集成测试），`RakPeer` 实现待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-039 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（离线握手到 REPLY_2、ping/pong、ban；loopback 集成测试）；可靠性层 datagram/用户数据待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1815,3 +1815,16 @@
 | 测试 | `udp_transport` 2/2（loopback 收发 + 换算）；lib 153/153；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 仅最小 IPv4 单 socket 面（不含多 socket/线程/广播/DoNotFragment/平台分支） |
 | 后续 | PORT-NET-039：基于 `UdpTransport` + 已移植协议模块的最小 `RakPeer`（离线握手 + ping/pong + 离线消息分发） |
+
+---
+
+## M5 证据（PORT-NET-039 · 阶段 3 接线：最小真实 RakPeer UdpRakPeer，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`UdpTransport` + 已 L0 锁定模块组合为最小 `RakPeer`（`udp_peer.rs`） |
+| 新模块 | `mc-net::raknet::udp_peer::UdpRakPeer`（impl `RakPeer`：startup/shutdown/connect/ping/receive/send/my_guid/... + `update(now)`、`local_port()`） |
+| 行为 | 离线握手 REQUEST_1→REPLY_1→REQUEST_2→REPLY_2（客户端 `REQUESTED_CONNECTION`、server guid 1001/mtu 1492；服务端槽位 `UNVERIFIED_SENDER`、client guid 2002/mtu 1492）；ping/pong 事件；ban 回应；请求队列重试驱动 |
+| 集成测试 | `tests/udp_peer.rs` **1/1**（loopback 两实例，200ms 轮询）；lib 153/153；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | `CONNECTION_REQUEST`/`ACCEPTED`/`NEW_INCOMING_CONNECTION` 走可靠性层数据报（尚未接线，握手验证到 REPLY_2）；`send` 返回 false；IPv4 字面量 only；空密码；无安全层/多 socket/线程 |
+| 后续 | PORT-NET-040：可靠性层 datagram 编解码接线（DatagramHeaderFormat + write_to_bit_stream/create_internal_packet_from_bit_stream）打通 CONNECTION_REQUEST→ACCEPTED→NEW_INCOMING 与用户数据收发 |

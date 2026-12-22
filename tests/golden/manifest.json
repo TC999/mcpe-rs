@@ -182,6 +182,7 @@
     {"fnv1a64": "d79f8abe31f9bde0", "path": "net/datagram_cases.json"},
     {"fnv1a64": "c6dba9be711e8d01", "path": "net/congestion_cases.json"},
     {"fnv1a64": "83547dde7387e19f", "path": "net/split_cases.json"},
+    {"fnv1a64": "8ac5a74cc9943f97", "path": "net/reassembly_cases.json"},
     {"fnv1a64": "bba5f0c97dd63773", "path": "item/cases.json"},
     {"fnv1a64": "447ceb5166267763", "path": "item/instance_cases.json"}
   ],

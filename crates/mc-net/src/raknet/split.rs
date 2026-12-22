@@ -266,3 +266,255 @@ mod tests {
         );
     }
 }
+// ---------------------------------------------------------------------------
+// 分片重组（源 ReliabilityLayer.cpp:2915-3124，PREALLOCATE_LARGE_MESSAGES==0）
+// ---------------------------------------------------------------------------
+
+/// 源 `SplitPacketChannel`（ReliabilityLayer.h:65-83，非预分配分支）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SplitPacketChannel {
+    pub last_update_time: u64,
+    pub split_packet_list: Vec<InternalPacket>,
+    /// 源 `firstPacket`：splitPacketIndex==0 的包。
+    pub first_packet: Option<InternalPacket>,
+}
+
+/// 源 `ReliabilityLayer::splitPacketChannelList`（按 splitPacketId 有序）的重组子集。
+#[derive(Debug, Clone, Default)]
+pub struct SplitPacketReassembler {
+    /// 按 split_packet_id 升序。
+    channels: Vec<(u16, SplitPacketChannel)>,
+}
+
+impl SplitPacketReassembler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 通道数（测试/诊断）。
+    pub fn channel_count(&self) -> usize {
+        self.channels.len()
+    }
+
+    /// 通道 id 列表（升序）。
+    pub fn channel_ids(&self) -> Vec<u16> {
+        self.channels.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// 源 `InsertIntoSplitPacketList(internalPacket, time)`（:2915-3050，非预分配分支）。
+    ///
+    /// 进度通知（`splitMessageProgressInterval`）在本工程恒为 0（RakPeer.cpp:228 初始化且无调用者），未建模。
+    pub fn insert_packet(&mut self, packet: InternalPacket, time: u64) {
+        let id = packet.split_packet_id;
+        let idx = match self.channels.binary_search_by(|(k, _)| k.cmp(&id)) {
+            Ok(i) => i,
+            Err(i) => {
+                self.channels.insert(i, (id, SplitPacketChannel::default()));
+                i
+            }
+        };
+        let ch = &mut self.channels[idx].1;
+        ch.last_update_time = time;
+        if packet.split_packet_index == 0 {
+            ch.first_packet = Some(packet.clone());
+        }
+        ch.split_packet_list.push(packet);
+    }
+
+    /// 源 `BuildPacketFromSplitPacketList(splitPacketId, time, ...)`（:3096-3124）：
+    /// 若 `splitPacketList.Size() == splitPacketList[0]->splitPacketCount` → 重组并移除通道返回 Some，
+    /// 否则 None（通道保留）。通道不存在 → None（源越界，安全差异）。
+    pub fn build_packet(&mut self, split_packet_id: u16, time: u64) -> Option<InternalPacket> {
+        let idx = self
+            .channels
+            .binary_search_by(|(k, _)| k.cmp(&split_packet_id))
+            .ok()?;
+        let ready = {
+            let ch = &self.channels[idx].1;
+            !ch.split_packet_list.is_empty()
+                && ch.split_packet_list.len() as u32 == ch.split_packet_list[0].split_packet_count
+        };
+        if !ready {
+            return None;
+        }
+        let (_, channel) = self.channels.remove(idx);
+        Self::build_from_channel(&channel, time)
+    }
+
+    /// 源 `BuildPacketFromSplitPacketList(SplitPacketChannel*, time)`（:3057-3094，非预分配分支）。
+    ///
+    /// `internalPacket = CreateInternalPacketCopy(list[0], 0, 0, time)`（复制 reliability/序号/通道等；
+    /// 池分配默认 splitPacketCount=0）→ `dataBitLength = Σ 分片 dataBitLength` →
+    /// `splitPacketPartLength = BITS_TO_BYTES(firstPacket->dataBitLength)` →
+    /// 每片 memcpy 到 `data + index * splitPacketPartLength`（长度 `BITS_TO_BYTES(片 dataBitLength)`）。
+    ///
+    /// 缺 `firstPacket` 或分片索引导致写出界（源空指针/越界 UB）→ 返回 None（差异登记）。
+    fn build_from_channel(channel: &SplitPacketChannel, _time: u64) -> Option<InternalPacket> {
+        let first = channel.first_packet.as_ref()?;
+        let first_part = channel.split_packet_list.first()?;
+        let part_len = bits_to_bytes(first.data_bit_length as usize);
+        let mut total_bits: u32 = 0;
+        for p in &channel.split_packet_list {
+            total_bits = total_bits.wrapping_add(p.data_bit_length);
+        }
+        let total_bytes = bits_to_bytes(total_bits as usize);
+        let mut data = vec![0u8; total_bytes];
+        for p in &channel.split_packet_list {
+            let off = p.split_packet_index as usize * part_len;
+            let len = bits_to_bytes(p.data_bit_length as usize);
+            let end = off.checked_add(len)?;
+            if end > data.len() {
+                return None;
+            }
+            let src_len = len.min(p.data.len());
+            data[off..off + src_len].copy_from_slice(&p.data[..src_len]);
+        }
+        Some(InternalPacket {
+            reliability: first_part.reliability,
+            data_bit_length: total_bits,
+            reliable_message_number: first_part.reliable_message_number,
+            sequencing_index: first_part.sequencing_index,
+            ordering_index: first_part.ordering_index,
+            ordering_channel: first_part.ordering_channel,
+            split_packet_count: 0,
+            split_packet_id: 0,
+            split_packet_index: 0,
+            data,
+        })
+    }
+}
+
+#[cfg(test)]
+mod reassembly_tests {
+    use super::*;
+
+    fn fragment(
+        id: u16,
+        index: u32,
+        count: u32,
+        bits: u32,
+        data: &[u8],
+        rel: u8,
+    ) -> InternalPacket {
+        InternalPacket {
+            reliability: rel,
+            data_bit_length: bits,
+            reliable_message_number: 0x112233,
+            sequencing_index: 7,
+            ordering_index: 9,
+            ordering_channel: 3,
+            split_packet_count: count,
+            split_packet_id: id,
+            split_packet_index: index,
+            data: data.to_vec(),
+        }
+    }
+
+    #[test]
+    fn reassemble_scrambled_fragments() {
+        // 原始数据 30 字节 → mtu 40 拆 4 块（8,8,8,6）
+        let original: Vec<u8> = (0..30u8).collect();
+        let src = InternalPacket {
+            reliability: RELIABLE,
+            data_bit_length: 30 * 8,
+            data: original.clone(),
+            ..Default::default()
+        };
+        let split = split_packet(&src, 40, 0x1234).expect("split");
+        let mut reasm = SplitPacketReassembler::new();
+        // 乱序插入：3,1,0,2
+        for &i in &[3usize, 1, 0, 2] {
+            let c = &split.chunks[i];
+            let p = fragment(
+                0x1234,
+                c.split_packet_index,
+                c.split_packet_count,
+                c.data_bit_length,
+                &c.data,
+                RELIABLE,
+            );
+            reasm.insert_packet(p, 100);
+            assert_eq!(reasm.channel_count(), 1);
+        }
+        let out = reasm.build_packet(0x1234, 200).expect("reassembled");
+        assert_eq!(out.data_bit_length, 30 * 8);
+        assert_eq!(out.data, original);
+        assert_eq!(out.reliability, RELIABLE);
+        assert_eq!(out.reliable_message_number, 0x112233);
+        assert_eq!(out.split_packet_count, 0);
+        assert_eq!(reasm.channel_count(), 0, "build 后通道移除");
+        assert!(reasm.build_packet(0x1234, 300).is_none(), "通道已不存在");
+    }
+
+    #[test]
+    fn build_returns_none_until_complete() {
+        let src = InternalPacket {
+            reliability: RELIABLE,
+            data_bit_length: 30 * 8,
+            data: (0..30u8).collect(),
+            ..Default::default()
+        };
+        let split = split_packet(&src, 40, 7).expect("split");
+        let mut reasm = SplitPacketReassembler::new();
+        for (k, c) in split.chunks.iter().take(2).enumerate() {
+            let p = fragment(
+                7,
+                c.split_packet_index,
+                c.split_packet_count,
+                c.data_bit_length,
+                &c.data,
+                RELIABLE,
+            );
+            reasm.insert_packet(p, k as u64);
+            assert!(
+                reasm.build_packet(7, 50).is_none(),
+                "未收齐 → None 且保留通道"
+            );
+            assert_eq!(reasm.channel_count(), 1);
+        }
+        for c in split.chunks.iter().skip(2) {
+            let p = fragment(
+                7,
+                c.split_packet_index,
+                c.split_packet_count,
+                c.data_bit_length,
+                &c.data,
+                RELIABLE,
+            );
+            reasm.insert_packet(p, 9);
+        }
+        let out = reasm.build_packet(7, 60).expect("complete");
+        assert_eq!(out.data, (0..30u8).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn two_channels_interleaved_and_sorted() {
+        let mut reasm = SplitPacketReassembler::new();
+        reasm.insert_packet(fragment(0x0002, 1, 2, 16, &[3, 4], RELIABLE), 1);
+        reasm.insert_packet(fragment(0x0001, 1, 2, 16, &[1, 2], RELIABLE), 1);
+        reasm.insert_packet(fragment(0x0002, 0, 2, 16, &[2, 1], RELIABLE), 2);
+        reasm.insert_packet(fragment(0x0001, 0, 2, 16, &[1, 1], RELIABLE), 2);
+        assert_eq!(reasm.channel_ids(), vec![1u16, 2]);
+        assert_eq!(reasm.channel_count(), 2);
+        // 先完成 0x0001
+        let out1 = reasm.build_packet(1, 3).expect("channel 1");
+        assert_eq!(out1.data, vec![1, 1, 1, 2]);
+        assert_eq!(reasm.channel_ids(), vec![2u16]);
+        let out2 = reasm.build_packet(2, 4).expect("channel 2");
+        assert_eq!(out2.data, vec![2, 1, 3, 4]);
+        assert_eq!(reasm.channel_count(), 0);
+    }
+
+    #[test]
+    fn missing_first_packet_or_bad_index_is_safe() {
+        // 缺 index 0 的包：len==count 但 firstPacket 为空（源空指针 UB）→ Rust None
+        let mut reasm = SplitPacketReassembler::new();
+        reasm.insert_packet(fragment(5, 1, 1, 16, &[9, 9], RELIABLE), 0);
+        assert!(reasm.build_packet(5, 1).is_none());
+        // 索引越界（源越界写 UB）→ None
+        let mut r2 = SplitPacketReassembler::new();
+        r2.insert_packet(fragment(6, 0, 2, 16, &[1, 2], RELIABLE), 0);
+        r2.insert_packet(fragment(6, 5, 2, 16, &[3, 4], RELIABLE), 0);
+        assert!(r2.build_packet(6, 1).is_none());
+    }
+}

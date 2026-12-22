@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-018 | 15 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2g（NET-012..017 前述，NET-018 分片与有序判定，L0 golden）；重组/状态机与 UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-019 | 16 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2h（NET-018 分片/有序判定，NET-019 分片重组，均 L0 golden）；状态机与 UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1536,3 +1536,17 @@
 | golden | 新增 `net/split_cases.json`（older 10 + split 8 + upgrade 8 + needs 5 + mtu 3 = 34 例）→ files=184；`golden_split` 4/4 |
 | 测试 | `mc-net --lib` 87/87（新增 split 6）；共 15 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-019：分片重组（`InsertIntoSplitPacketList`/`BuildPacketFromSplitPacketList`）或可靠性状态机 / `RakPeer` 连接状态机 |
+
+---
+
+## M5 证据（PORT-NET-019 · ReliabilityLayer 分片重组，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2h：`InsertIntoSplitPacketList` / `BuildPacketFromSplitPacketList`（`PREALLOCATE_LARGE_MESSAGES==0`） |
+| 新类型 | `mc-net::raknet::split`：`SplitPacketChannel`、`SplitPacketReassembler`（`insert_packet` / `build_packet` / `channel_ids` / `channel_count`） |
+| 关键发现（golden 锁定） | 步长 = `BITS_TO_BYTES(firstPacket.dataBitLength)`，按 `index*partLen` 写入；`dataBitLength` = 分片 bits 之和；重复 index 覆盖前写；收齐判定 `list.len == list[0].splitPacketCount`；构建后移除通道；通道按 id 有序；进度通知 interval 恒 0 不触发 |
+| 差异 | 缺 firstPacket / 索引越界 / 通道不存在（源 UB）→ Rust None；进度通知未建模；池/优先级/时间字段不在模型 |
+| golden | 新增 `net/reassembly_cases.json`（5 组操作程序）→ files=185；`golden_reassembly` 1/1 |
+| 测试 | `mc-net --lib` 91/91（新增 reassembly 4）；共 16 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-020：可靠性状态机（receive window / resend queue / ordered queue）或 `RakPeer` 连接状态机 |

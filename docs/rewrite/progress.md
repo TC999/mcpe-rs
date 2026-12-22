@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-035 | 32 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2x（NET-033 guid/address 查找，NET-034 REQUEST_2 路由，NET-035 服务端槽位分配，均 L0 golden）；CONNECTION_REQUEST/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-036 | 33 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2y（NET-034 REQUEST_2 路由，NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，均 L0 golden）；CONNECTED 迁移/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1774,3 +1774,17 @@
 | golden | 新增 `net/assign_slot_cases.json`（7 组操作程序）→ files=201；`golden_assign_slot` 1/1 |
 | 测试 | `mc-net --lib` 146/146（新增 assign_slot 3）；共 32 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-036：CONNECTION_REQUEST（ParseConnectionRequestPacket/HandleConnectionRequest）或 ProcessNetworkPacket 入口/UDP 套接字接线 |
+
+---
+
+## M5 证据（PORT-NET-036 · CONNECTION_REQUEST 解析与 ACCEPTED 应答，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2y：`ParseConnectionRequestPacket`（:3095-3186）与 `OnConnectionRequest`（:3188-3202） |
+| 新模块 | `mc-net::raknet::connection_request`：`parse_connection_request_packet`、`on_connection_request`、`ConnectionRequestResult`、`MAXIMUM_NUMBER_OF_INTERNAL_IDS` |
+| 关键发现（golden 锁定） | SystemAddress 线上 7 字节；ACCEPTED 应答 96 字节（1+7+2+10×7+8+8）；guid/timestamp 大端 u64；密码比较先长度后内容（长度不符即 invalid）；invalid 应答 = id24 + myGuid（9 字节）；mode 2 vs 5 |
+| 差异 | 安全层 proof/client key 分支未建模；SendImmediate socket 发送未建模；systemIndex 断言未做 |
+| golden | 新增 `net/connection_request_cases.json`（6 组操作程序）→ files=202；`golden_connection_request` 1/1 |
+| 测试 | `mc-net --lib` 148/148（新增 connection_request 2）；共 33 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-037：`ProcessNetworkPacket` CONNECTED 迁移/NEW_INCOMING_CONNECTION 处理 或 阶段 3 UDP 套接字与主循环接线 |

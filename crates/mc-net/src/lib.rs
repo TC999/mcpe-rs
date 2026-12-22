@@ -5,4 +5,5 @@ pub mod bitstream;
 pub mod client_handler;
 pub mod net_event_callback;
 pub mod packet;
+pub mod raknet_instance;
 pub mod server_handler;

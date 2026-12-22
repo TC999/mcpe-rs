@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001..010：BitStream + 全部包 codec + createPacket + NetEventCallback + ClientSideNetworkHandler 区块请求/ChunkData 部分 + ServerSideNetworkHandler 广播/监听器子集；下一步 NET-011 传输层（需 ADR-002）|
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001..011：BitStream + 全部包 codec + createPacket + NetEventCallback + 客户端/服务端处理器子集 + ADR-002（自研 RakNet 子集）+ RakNetInstance 协议无关层；下一步 NET-012 RakNet 协议子集（阶段 2）|
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-010 | - | - | NetEventCallback（NET-008）+ ClientSideNetworkHandler 区块请求/ChunkData 部分（NET-009）+ ServerSideNetworkHandler 广播/监听器子集（NET-010）；其余 handler 与传输层待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1420,3 +1420,18 @@
 | 差异 | `allowIncomingConnections` 的 `announceServer`（传输层）未移植；`popPendingPlayer` 以 `Option<&Level>` 表达 level 判空；其余 handler/实体工厂/监听器接线留后续卡 |
 | 测试 | `mc-net --lib` 36/36（server_handler 9 项）；7 个 golden 测试全绿 |
 | 下一步 | PORT-NET-011 传输层 `RakNetInstance`（需先决 ADR-002：RakNet 复用 vs 自研协议栈）|
+
+---
+
+## M5 证据（PORT-NET-011 · ADR-002 + RakNetInstance 协议无关层）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | M5 第十一张卡：ADR-002 定夺（自研 RakNet 子集，分阶段）+ `RakNetInstance` 协议无关层 |
+| ADR | `docs/rewrite/adr/ADR-002-raknet-transport.md`（已接受；不引入 `rust-raknet`/tokio） |
+| 新模块 | `mc-net::raknet_instance`：`message_id::*`（ID_USER_PACKET_ENUM=129 等）、`PacketPriority/PacketReliability`、`SystemAddress`、`PeerEvent`、`SendTarget`、`trait RakPeer`、`PingedCompatibleServer`、`RakNetInstance` |
+| 逻辑 | `run_events`（原生 `ID_*` → `NetEventCallback`；用户包 `createPacket→read→handle`；`isStatusPacket || _isServer || _isLoggedIn` 门控；`callback=None` 仅消费）、`handle_unconnected_pong`（前缀/已存/新建/is_special/insertAtBeginning）、ping 1000/3000ms 维护、`send/send_to` 目标与 broadcast、`host/connect/disconnect/announce_server/stop_ping_for_hosts/is_my_local_guid/is_probably_broken` |
+| 关键发现 | `runEvents` 的全部处理（含 pong/服务器列表）都在 `if (callback)` 内；`CONNECTION_REQUEST_ACCEPTED` 才更新 `serverGuid`；`Packet` 基类默认 `HIGH_PRIORITY` + `RELIABLE`（包头无覆写）；`send` 服务器走 `UNASSIGNED_SYSTEM_ADDRESS, true`、客户端走 `serverGuid, false` |
+| 差异 | `MINECON` 宏分支未建模；空事件/长度 0 的 UB 按跳过处理；`getPacketName`/_DEBUG 与 `SetTimeoutTime/SetOccasionalPing` 归阶段 2/3 |
+| 测试 | `mc-net --lib` 45/45（raknet_instance 9 项）；7 个既有 golden 全绿 |
+| 下一步 | PORT-NET-012 阶段 2：RakNet 协议子集（`CheckSum`、offline 握手、连接管理、可靠性层）+ golden |

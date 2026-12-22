@@ -1,0 +1,72 @@
+# ADR-002 · RakNet 传输：自研 RakNet 子集（分阶段移植）vs 复用 rust-raknet
+
+- 状态：**已接受**（2026-12-22；M5 / PORT-NET-011；依赖白名单条目「`rust-raknet`（或自研，见 ADR）」
+  由此定向为**自研**）
+- 日期：2026-12-22
+- 关联：02-architecture §9（网络架构）、§12（依赖白名单）、§14（初始 ADR 清单）、AGENTS.md §4
+
+## 背景
+
+M5 前 10 张卡（PORT-NET-001..010）已完成：
+
+- `BitStream` 子集（L0 golden 对拍）；
+- 源 `network/packet/` 50 个头 / 51 个类全部 codec（L0 golden）；
+- `MinecraftPackets::createPacket` 表与统一 `Packet` 枚举（L0 golden）；
+- `NetEventCallback` 接口 + `findPlayer` / 公共重生；
+- `ClientSideNetworkHandler`（区块请求状态机 + `ChunkData`/`UpdateBlock`）与
+  `ServerSideNetworkHandler`（广播/监听器子集）的部分移植。
+
+传输层 `RakNetInstance`（源 `network/RakNetInstance.{h,cpp}`，740 行）尚未移植。它构建在
+`RakNet::RakPeerInterface` 上（源 `raknet/` 目录 94 个 `.cpp`、约 1.5 MB：`RakPeer`、
+`ReliabilityLayer`、`CCRakNetUDT`、`RakNetSocket`、`MessageIdentifiers`、`CheckSum` …）。
+协议要求与 MCPE 0.6.1（`NetworkProtocolVersion = 9`，RakNet 4.x 时代协议）**字节级兼容**
+（章程「网络协议必须 L0」）。
+
+02-architecture §12 白名单对应条目写的是「`rust-raknet`（或自研，见 ADR）」，故本 ADR 需定夺。
+
+## 备选
+
+| 方案 | 优点 | 缺点 |
+|---|---|---|
+| A. 复用 `rust-raknet` crate | 现成 UDP/可靠性/握手；社区维护 | 面向现代 Bedrock（RakNet 协议版本/RakNet 4 之后的变化、安全握手）与 0.6.1 的 2012 年协议兼容性未知；引入 `tokio` 异步栈（不在依赖白名单）；黑盒行为无法逐字节对拍源 C++ |
+| B. 自研 RakNet 子集（分阶段移植 `cpp/handheld/src/raknet` + golden 对拍） | 源在仓库内可逐函数对拍；无新依赖；符合「行为等价优先」；可只移植 `RakNetInstance` 实际用到的子集 | 工程量大，需多卡；UDP/线程/定时器要自己写 |
+
+## 决定
+
+选择 **B：自研 RakNet 子集**，按阶段推进：
+
+1. **阶段 1（PORT-NET-011，已完成）**：`RakNetInstance` 协议无关层。
+   - 以 `RakNetInstance` 实际用到的 `RakPeerInterface` 调用面定义 `trait RakPeer`
+     （`receive/send/my_guid/is_active/startup/shutdown/connect/ping/
+     set_offline_ping_response/set_maximum_incoming_connections/error_state`）；
+   - 移植 `runEvents` 事件分发（`ID_*` 原生事件 → `NetEventCallback`；`≥129` 用户包 →
+     `createPacket` → `read` → `handle`；`isStatusPacket || _isServer || _isLoggedIn` 门控）、
+     服务器列表（`handleUnconnectedPong` + 1000/3000ms 维护）、`send` 语义、`host/connect/
+     disconnect/announceServer/isMyLocalGuid/isProbablyBroken` 的状态机；
+   - 用 `FakePeer`（内存实现 `RakPeer`）做单元测试。
+2. **阶段 2（PORT-NET-012+）**：RakNet 协议子集移植。优先级顺序：
+   - `MessageIdentifiers` / `PacketPriority` 常量（已在阶段 1 录入）→ `CheckSum`（golden）；
+   - offline 握手：`ID_OPEN_CONNECTION_REQUEST_1/REPLY_1` / `REQUEST_2/REPLY_2`、
+     `ID_UNCONNECTED_PING/PONG`（golden：真实 `RakPeer` 抓包或源函数级对拍）；
+   - 连接管理：`ID_CONNECTION_REQUEST/ACCEPTED/NEW_INCOMING_CONNECTION/DISCONNECTION_NOTIFICATION/
+     CONNECTION_LOST/CONNECTION_ATTEMPT_FAILED`；
+   - 可靠性层（Reliable/ReliableOrdered、ACK/NACK、分片、序号）；
+   - `RakPeer` trait 的真实实现。
+3. **阶段 3**：接入平台 UDP 套接字与游戏主循环（`runEvents` 周期调用、发送队列、时钟源）。
+
+## 后果
+
+- 不新增任何 crate 依赖；`rust-raknet` / `tokio` 不进入白名单。
+- 本阶段传输层只能通过 `RakPeer` 的内存实现（`FakePeer`）测试；真实联机需等阶段 2/3。
+- `runEvents` 的语义（门控、`callback == NULL` 时完全不分发、服务器列表维护）已固化并有单测覆盖。
+- 后续阶段 2 的协议对拍需要新增 golden 源（例如把 `ReliabilityLayer` / `CheckSum` 编进
+  `cpp/tools/golden/golden_gen.cpp`；`raknet/` 为只读源，不改动）。
+- 阶段 1 的 `RakPeer` trait 是协议无关接缝，阶段 2 只需提供真实实现，不改 `RakNetInstance` 上层。
+
+## 验证
+
+- `cargo test -p mc-net --lib`：`raknet_instance` 9 项单测通过（事件分发、登录门控、服务器列表、
+  pong 前缀/空名、发包语义、ping 周期/过期清理、host/connect/disconnect、local guid/broken 状态）。
+- `cargo test -p mc-net`：7 个既有 golden 测试全绿（本卡无 golden 变更）。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `python tools/golden/verify.py`（files=176）全绿。

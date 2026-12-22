@@ -84,6 +84,7 @@ fn eval(prog: &str) -> String {
                         ),
                         is_active: a[6] != "0",
                         connect_mode: ConnectMode::from_u8(a[7].parse().expect("mode")),
+                        ..Default::default()
                     };
                 }
             }

@@ -126,6 +126,10 @@ pub struct RemoteSystem {
     pub guid: PeerGuid,
     pub is_active: bool,
     pub connect_mode: ConnectMode,
+    /// 源 `RakNet::Time connectionTime`（u64；由 `GetTimeMS()` 的 u32 零扩展赋值）。
+    pub connection_time: u64,
+    /// 源 `int MTUSize`（默认 `defaultMTUSize = 576`，取 max(576, incomingMTU)）。
+    pub mtu_size: i32,
 }
 
 impl Default for RemoteSystem {
@@ -135,6 +139,8 @@ impl Default for RemoteSystem {
             guid: PeerGuid::unassigned(),
             is_active: false,
             connect_mode: ConnectMode::NoAction,
+            connection_time: 0,
+            mtu_size: 0,
         }
     }
 }
@@ -160,6 +166,15 @@ impl AddressOrGuid {
             rak_net_guid: guid,
         }
     }
+}
+
+/// 源 `AssignSystemAddressToRemoteSystemList` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssignmentResult {
+    /// 分配的槽位索引（None = 源返回 0：无空槽或被频率限制）。
+    pub assigned_index: Option<usize>,
+    /// 源 `*thisIPConnectedRecently`。
+    pub this_ip_connected_recently: bool,
 }
 
 /// 源 `RakPeer` 的连接相关状态子集（`remoteSystemList` 与 `requestedConnectionQueue`）。
@@ -436,6 +451,62 @@ impl PeerConnectionState {
             .iter()
             .position(|rs| rs.guid == guid && (!only_active || rs.is_active))
     }
+
+    /// 源 `AssignSystemAddressToRemoteSystemList`（RakPeer.cpp:3243-3435）的状态子集。
+    ///
+    /// 忽略 socket 绑定/线程/可靠性层 Reset/ReferenceRemoteSystem 哈希维护。
+    /// - `limit_connection_frequency_from_the_same_ip && !is_loopback`（:3252-3272）：若存在 active 槽位
+    ///   地址（忽略端口）相等且 `time >= connectionTime && time - connectionTime < 100` →
+    ///   `this_ip_connected_recently = true`，返回 None；
+    /// - 否则找首个 `is_active == false` 槽位：设置 systemAddress/guid/isActive=true/
+    ///   `mtu_size = max(576, incoming_mtu)`/connectMode/connectionTime=time（:3278-3431）；
+    /// - 无空槽 → None，`this_ip_connected_recently = false`。
+    #[allow(clippy::too_many_arguments)] // 源签名 7 参数 + &mut self
+    pub fn assign_system_address_to_remote_system_list(
+        &mut self,
+        system_address: PeerAddress,
+        connect_mode: ConnectMode,
+        guid: PeerGuid,
+        incoming_mtu: i32,
+        limit_connection_frequency_from_the_same_ip: bool,
+        is_loopback: bool,
+        now_ms: u32,
+    ) -> AssignmentResult {
+        let time = now_ms as u64;
+        if limit_connection_frequency_from_the_same_ip && !is_loopback {
+            for rs in &self.remote_systems {
+                if rs.is_active
+                    && rs.system_address.binary_address == system_address.binary_address
+                    && time >= rs.connection_time
+                    && time - rs.connection_time < 100
+                {
+                    return AssignmentResult {
+                        assigned_index: None,
+                        this_ip_connected_recently: true,
+                    };
+                }
+            }
+        }
+        let index = self.remote_systems.iter().position(|rs| !rs.is_active);
+        let Some(index) = index else {
+            return AssignmentResult {
+                assigned_index: None,
+                this_ip_connected_recently: false,
+            };
+        };
+        let default_mtu = crate::raknet::send_layer::DEFAULT_MTU_SIZE as i32;
+        let rs = &mut self.remote_systems[index];
+        rs.system_address = system_address;
+        rs.guid = guid;
+        rs.is_active = true;
+        rs.mtu_size = default_mtu.max(incoming_mtu);
+        rs.connect_mode = connect_mode;
+        rs.connection_time = time;
+        AssignmentResult {
+            assigned_index: Some(index),
+            this_ip_connected_recently: false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -452,6 +523,7 @@ mod tests {
             guid: PeerGuid::new(guid, sys_idx),
             is_active: true,
             connect_mode: ConnectMode::Connected,
+            ..Default::default()
         }
     }
 
@@ -587,5 +659,143 @@ mod tests {
         );
         st.cancel_connection_attempt(addr(9, 90));
         assert_eq!(st.requested_connection_queue.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod assign_slot_tests {
+    use super::*;
+
+    fn addr(ip: u32, port: u16) -> PeerAddress {
+        PeerAddress::new(ip, port, SYSTEM_INDEX_NONE)
+    }
+
+    #[test]
+    fn assign_first_free_slot_and_mtu() {
+        let mut st = PeerConnectionState::new(3);
+        let r = st.assign_system_address_to_remote_system_list(
+            addr(100, 5000),
+            ConnectMode::UnverifiedSender,
+            PeerGuid::new(2748, SYSTEM_INDEX_NONE),
+            1400,
+            false,
+            false,
+            1000,
+        );
+        assert_eq!(
+            r,
+            AssignmentResult {
+                assigned_index: Some(0),
+                this_ip_connected_recently: false
+            }
+        );
+        let rs = st.remote_systems[0];
+        assert!(rs.is_active);
+        assert_eq!(rs.system_address, addr(100, 5000));
+        assert_eq!(rs.guid, PeerGuid::new(2748, SYSTEM_INDEX_NONE));
+        assert_eq!(rs.connect_mode, ConnectMode::UnverifiedSender);
+        assert_eq!(rs.connection_time, 1000);
+        assert_eq!(rs.mtu_size, 1400);
+        // 小 MTU 不覆盖默认 576
+        let r2 = st.assign_system_address_to_remote_system_list(
+            addr(200, 6000),
+            ConnectMode::Connected,
+            PeerGuid::new(1, SYSTEM_INDEX_NONE),
+            500,
+            false,
+            false,
+            2000,
+        );
+        assert_eq!(r2.assigned_index, Some(1));
+        assert_eq!(st.remote_systems[1].mtu_size, 576);
+    }
+
+    #[test]
+    fn limit_frequency_from_same_ip() {
+        let mut st = PeerConnectionState::new(2);
+        st.remote_systems[0] = RemoteSystem {
+            system_address: addr(100, 5000),
+            guid: PeerGuid::new(11, SYSTEM_INDEX_NONE),
+            is_active: true,
+            connect_mode: ConnectMode::UnverifiedSender,
+            connection_time: 900,
+            mtu_size: 576,
+        };
+        // 同 IP 不同端口、100ms 内 → 拒绝并 recent=true
+        let r = st.assign_system_address_to_remote_system_list(
+            addr(100, 5001),
+            ConnectMode::UnverifiedSender,
+            PeerGuid::new(5, SYSTEM_INDEX_NONE),
+            1000,
+            true,
+            false,
+            950,
+        );
+        assert_eq!(
+            r,
+            AssignmentResult {
+                assigned_index: None,
+                this_ip_connected_recently: true
+            }
+        );
+        // now < connectionTime → 不触发限制
+        let r = st.assign_system_address_to_remote_system_list(
+            addr(100, 5001),
+            ConnectMode::UnverifiedSender,
+            PeerGuid::new(5, SYSTEM_INDEX_NONE),
+            1000,
+            true,
+            false,
+            850,
+        );
+        assert_eq!(r.assigned_index, Some(1));
+        // 重来：差 100ms 整 → 不触发
+        let mut st2 = PeerConnectionState::new(2);
+        st2.remote_systems[0] = st.remote_systems[0];
+        let r = st2.assign_system_address_to_remote_system_list(
+            addr(100, 5001),
+            ConnectMode::UnverifiedSender,
+            PeerGuid::new(5, SYSTEM_INDEX_NONE),
+            1000,
+            true,
+            false,
+            1000,
+        );
+        assert_eq!(r.assigned_index, Some(1));
+        // loopback 跳过限制
+        let mut st3 = PeerConnectionState::new(2);
+        st3.remote_systems[0] = st.remote_systems[0];
+        let r = st3.assign_system_address_to_remote_system_list(
+            addr(100, 5001),
+            ConnectMode::UnverifiedSender,
+            PeerGuid::new(5, SYSTEM_INDEX_NONE),
+            1000,
+            true,
+            true,
+            950,
+        );
+        assert_eq!(r.assigned_index, Some(1));
+    }
+
+    #[test]
+    fn no_free_slot_returns_none() {
+        let mut st = PeerConnectionState::new(1);
+        st.remote_systems[0].is_active = true;
+        let r = st.assign_system_address_to_remote_system_list(
+            addr(1, 1),
+            ConnectMode::UnverifiedSender,
+            PeerGuid::new(9, SYSTEM_INDEX_NONE),
+            1000,
+            false,
+            false,
+            10,
+        );
+        assert_eq!(
+            r,
+            AssignmentResult {
+                assigned_index: None,
+                this_ip_connected_recently: false
+            }
+        );
     }
 }

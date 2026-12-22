@@ -671,6 +671,7 @@ mod request2_resolve_tests {
             guid: PeerGuid::new(11, SYSTEM_INDEX_NONE),
             is_active: true,
             connect_mode: ConnectMode::Connected,
+            ..Default::default()
         };
         let data = request2(2748, 1400, 9, 9);
         let r = resolve_request_2(&data, &peer, sender(100, 5000), true, false).unwrap();
@@ -687,6 +688,7 @@ mod request2_resolve_tests {
             guid: PeerGuid::new(2748, SYSTEM_INDEX_NONE),
             is_active: true,
             connect_mode: ConnectMode::Connected,
+            ..Default::default()
         };
         let r = resolve_request_2(&data, &peer2, sender(100, 5000), true, false).unwrap();
         assert_eq!(r.outcome, 3);

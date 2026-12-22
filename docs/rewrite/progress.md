@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-034 | 31 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2w（NET-032 连接尝试重试，NET-033 guid/address 查找，NET-034 REQUEST_2 路由，均 L0 golden）；分配/UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-035 | 32 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2x（NET-033 guid/address 查找，NET-034 REQUEST_2 路由，NET-035 服务端槽位分配，均 L0 golden）；CONNECTION_REQUEST/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1760,3 +1760,17 @@
 | golden | 新增 `net/request2_route_cases.json`（7 组操作程序）→ files=200；`golden_request2_route` 1/1 |
 | 测试 | `mc-net --lib` 143/143（新增 request2_resolve 2）；共 31 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-035：AssignSystemAddressToRemoteSystemList 或 ProcessNetworkPacket 入口/阶段 3 UDP 套接字接线 |
+
+---
+
+## M5 证据（PORT-NET-035 · AssignSystemAddressToRemoteSystemList 槽位分配，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2x：`AssignSystemAddressToRemoteSystemList`（RakPeer.cpp:3243-3435）的限频检查与槽位分配 |
+| 新方法 | `PeerConnectionState::assign_system_address_to_remote_system_list`、`AssignmentResult`；`RemoteSystem` 增加 `connection_time`/`mtu_size` |
+| 关键发现（golden 锁定） | 频率限制按 `binary_address` 忽略端口 + active + `time-ct<100`（严格）、`time<ct` 不触发；分配首个空闲槽；`mtu_size=max(576,incoming)`；无空槽 → None/recent=false |
+| 差异 | socket 绑定/线程/哈希维护/可靠性层 Reset 未建模；IsLoopbackAddress 以参数传入 |
+| golden | 新增 `net/assign_slot_cases.json`（7 组操作程序）→ files=201；`golden_assign_slot` 1/1 |
+| 测试 | `mc-net --lib` 146/146（新增 assign_slot 3）；共 32 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-036：CONNECTION_REQUEST（ParseConnectionRequestPacket/HandleConnectionRequest）或 ProcessNetworkPacket 入口/UDP 套接字接线 |

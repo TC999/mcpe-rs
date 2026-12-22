@@ -198,6 +198,7 @@
     {"fnv1a64": "92c4dbdaa38f4cb1", "path": "net/requested_connection_cases.json"},
     {"fnv1a64": "a502a4b2e0749e16", "path": "net/peer_lookup_cases.json"},
     {"fnv1a64": "5c6023aad6738649", "path": "net/request2_route_cases.json"},
+    {"fnv1a64": "18762b295023d3b3", "path": "net/assign_slot_cases.json"},
     {"fnv1a64": "bba5f0c97dd63773", "path": "item/cases.json"},
     {"fnv1a64": "447ceb5166267763", "path": "item/instance_cases.json"}
   ],

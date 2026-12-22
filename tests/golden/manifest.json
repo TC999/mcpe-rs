@@ -188,6 +188,7 @@
     {"fnv1a64": "6741e3cabca7cd27", "path": "net/ordered_receive_cases.json"},
     {"fnv1a64": "9b5efa3a0cd89a62", "path": "net/ban_list_cases.json"},
     {"fnv1a64": "9b8b53747c65076e", "path": "net/send_layer_cases.json"},
+    {"fnv1a64": "79ee7d12e22ff5a7", "path": "net/resend_list_cases.json"},
     {"fnv1a64": "bba5f0c97dd63773", "path": "item/cases.json"},
     {"fnv1a64": "447ceb5166267763", "path": "item/instance_cases.json"}
   ],

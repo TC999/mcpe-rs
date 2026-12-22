@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-020 | 17 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2i（NET-018 分片/有序，NET-019 重组，NET-020 发送侧写索引+堆权重，均 L0 golden）；接收状态与 UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-021 | 18 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2j（NET-018 分片/有序，NET-019 重组，NET-020 发送侧写索引+堆权重，NET-021 可靠消息号接收窗口，均 L0 golden）；接收队列与 UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1564,3 +1564,17 @@
 | golden | 新增 `net/send_state_cases.json`（7 组操作程序，堆用真实 `DS_Heap`）→ files=186；`golden_send_state` 1/1 |
 | 测试 | `mc-net --lib` 95/95（新增 send_state 4）；共 17 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-021：可靠性接收状态（ordered 队列 / resend list / receive window）或 `RakPeer` 连接状态机 |
+
+---
+
+## M5 证据（PORT-NET-021 · 可靠消息号接收窗口，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2j：`hasReceivedPacketQueue` / `receivedPacketsBaseIndex` 窗口逻辑（ReliabilityLayer.cpp:894-1017） |
+| 新模块 | `mc-net::raknet::receive_window`：`ReceivedPacketWindow`（new/process_packet/queue_snapshot/queue_len/request_reset）、`ReceiveWindowResult`（Accepted/Duplicate/InvalidOrderingChannel/HoleCountTooHigh） |
+| 关键发现（golden 锁定） | `holeCount==0` 分支先 pop 队首再 baseIndex++；队列 1=缺失/0=收到；队首连续 0 时排空并推进；`hole > 0x7FFFFF` 判重复；`hole > 1000000` 拒绝且不改队列；corrupt channel 仅对 SEQUENCED/ORDERED 类生效；非可靠类不影响窗口 |
+| 差异 | 源 goto 丢弃→Rust 返回枚举；bpsMetrics/内存池/回调 receivePacketCount/队列 Compress 未建模 |
+| golden | 新增 `net/receive_window_cases.json`（7 组操作程序）→ files=187；`golden_receive_window` 1/1 |
+| 测试 | `mc-net --lib` 100/100（新增 receive_window 5）；共 18 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-022：ordered/sequenced 接收队列（orderedReadIndex/orderingList/highestSequencedReadIndex）或 `RakPeer` 连接状态机 |

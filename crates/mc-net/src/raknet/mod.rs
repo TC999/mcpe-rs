@@ -11,6 +11,7 @@ pub mod connection;
 pub mod datagram;
 pub mod offline;
 pub mod offline_handshake;
+pub mod receive_window;
 pub mod reliability;
 pub mod send_state;
 pub mod split;

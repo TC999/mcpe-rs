@@ -10,6 +10,7 @@ pub mod checksum;
 pub mod congestion;
 pub mod connection;
 pub mod datagram;
+pub mod datagram_assembly;
 pub mod offline;
 pub mod offline_handshake;
 pub mod ordered_receive;

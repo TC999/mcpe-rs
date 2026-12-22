@@ -33,7 +33,7 @@
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | 🟡 | PORT-NET-011 | - | - | ADR-002 已接受（自研 RakNet 子集，分阶段）；阶段 1 协议无关层（`RakNetInstance` + `RakPeer` trait + `FakePeer` 单测）完成；阶段 2/3（协议子集、UDP 套接字）待开 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
-| 网络处理器 | mc-net | 🟡 | PORT-NET-025 | 22 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2n（NET-023 ban list，NET-024 Send 管线，NET-025 resend 链表，均 L0 golden）；Update 组包/连接状态机与 UDP 待开 |
+| 网络处理器 | mc-net | 🟡 | PORT-NET-026 | 23 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2o（NET-024 Send 管线，NET-025 resend 链表，NET-026 datagram 组包记账，均 L0 golden）；ACK/NAK 与连接状态机/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
@@ -1634,3 +1634,17 @@
 | golden | 新增 `net/resend_list_cases.json`（8 组操作程序）→ files=191；`golden_resend_list` 1/1 |
 | 测试 | `mc-net --lib` 118/118（新增 resend_list 5）；共 22 个 golden 测试二进制全绿 |
 | 下一步 | PORT-NET-026：`ReliabilityLayer::Update` datagram 组包循环或 `RakPeer::ProcessOfflineNetworkPacket` 主流程；最后阶段 3 UDP 套接字与主循环 |
+
+---
+
+## M5 证据（PORT-NET-026 · ReliabilityLayer datagram 组包记账，L0 golden）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 2o：`ResetPacketsAndDatagrams` / `PushPacket` / `PushDatagram` / `TagMostRecentPushAsSecondOfPacketPair` / `AckTimeout`（ReliabilityLayer.cpp:3298-3387） |
+| 新模块 | `mc-net::raknet::datagram_assembly`：`DatagramAssembly`（push_packet/push_datagram/tag_most_recent_push_as_second_of_packet_pair/reset_packets_and_datagrams/set_all_datagram_sizes_so_far/getters）、`AssembledPacket`、`ack_timeout` |
+| 关键发现（golden 锁定） | `bits=(BITS_TO_BYTES(data)+BITS_TO_BYTES(header))*8`；Reset 清 5 列表+dsf 但保留 adsf；PushDatagram 仅 dsf>0 记录；AckTimeout u64 回绕：last<cur 时第一条件为真、由第二条件决定；相等时间 false |
+| 差异 | 源 packets 存 InternalPacket* → Rust 存值副本；OnSendBytes（空实现）不建模；adsf 由 Update 显式清零 |
+| golden | 新增 `net/datagram_assembly_cases.json`（8 组操作程序）→ files=192；`golden_datagram_assembly` 1/1 |
+| 测试 | `mc-net --lib` 123/123（新增 datagram_assembly 5）；共 23 个 golden 测试二进制全绿 |
+| 下一步 | PORT-NET-027：ACK/NAK 处理（SendACKs）或 `RakPeer::ProcessOfflineNetworkPacket` 主流程；最后阶段 3 UDP 套接字与主循环 |

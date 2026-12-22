@@ -8,6 +8,7 @@
 //!   本实现的 `read()` 因此也是构造 `Self::default()` 后仅在读取成功时赋值。
 
 use crate::bitstream::BitStream;
+use mc_world::entity::synched::{DataItem, SynchedEntityData};
 use mc_world::item_instance::ItemInstance;
 
 /// 源 `ID_USER_PACKET_ENUM`（`raknet/MessageIdentifiers.h`）= 129。
@@ -1614,6 +1615,222 @@ impl UpdateArmorPacket {
     /// 源 `read`（UpdateArmorPacket.h:23-26）：空。
     pub fn read(_bs: &mut BitStream) -> Self {
         UpdateArmorPacket
+    }
+}
+
+/// 源 `RakDataOutput`（RakDataIO.h:10-27）：`writeBytes(data, bytes)` =
+/// `_bitStream.WriteBits(data, bytes * 8)`（rightAlignedBits 默认 true）。
+struct BitDataOutput<'a> {
+    bs: &'a mut BitStream,
+}
+
+impl mc_core::data_io::DataOutput for BitDataOutput<'_> {
+    fn write_bytes(&mut self, data: &[u8]) {
+        self.bs.write_bytes_bits(data, data.len() * 8);
+    }
+}
+
+/// 源 `RakDataInput`（RakDataIO.h:30-47）：`readBytes(data, bytes)` =
+/// `_bitStream.ReadBits(data, bytes * 8)`（忽略返回值）。读取失败时源目标内存未初始化
+/// （UB）；这里清零（差异登记）。
+struct BitDataInput<'a> {
+    bs: &'a mut BitStream,
+}
+
+impl mc_core::data_io::DataInput for BitDataInput<'_> {
+    fn read_bytes(&mut self, out: &mut [u8]) {
+        if !self.bs.read_bits(out, out.len() * 8, true) {
+            for b in out.iter_mut() {
+                *b = 0;
+            }
+        }
+    }
+}
+
+/// 源 `AddMobPacket`（AddMobPacket.h:11-76）。
+///
+/// 写侧用 `entity_data` 做 `packAll`（源 `_entityData` 由 `Mob*` 构造设置；默认构造为 NULL，
+/// 源写空包会解引用 NULL —— Rust 默认空数据只写 EOF）；读侧把解包结果存进 `unpack`。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AddMobPacket {
+    pub entity_id: i32,
+    pub type_: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub x_rot: f32,
+    pub y_rot: f32,
+    /// 写侧数据源（源 `_entityData`）。
+    pub entity_data: SynchedEntityData,
+    /// 读侧解包列表（源 `unpack`）。
+    pub unpack: Vec<DataItem>,
+}
+
+impl AddMobPacket {
+    /// 源 `write`（AddMobPacket.h:37-48）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADDMOB);
+        bs.write_i32(self.entity_id);
+        bs.write_i32(self.type_);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_i8(packet_util::rot_degrees_to_char(self.y_rot));
+        bs.write_i8(packet_util::rot_degrees_to_char(self.x_rot));
+        let mut out = BitDataOutput { bs };
+        self.entity_data.pack_all(&mut out);
+    }
+
+    /// 源 `read`（AddMobPacket.h:50-62）。
+    ///
+    /// 注意源第 59 行：`yRot = PacketUtil::Rot_degreesToChar(ry)`（不是
+    /// `Rot_charToDegrees`）——原样锁定该行为；xRot 才用 `Rot_charToDegrees(rx)`。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.type_ = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        let ry = bs.read_i8();
+        let rx = bs.read_i8();
+        {
+            let mut inp = BitDataInput { bs };
+            p.unpack = SynchedEntityData::unpack(&mut inp);
+        }
+        if let Some(ry) = ry {
+            p.y_rot = packet_util::rot_degrees_to_char(ry as f32) as f32;
+        }
+        if let Some(rx) = rx {
+            p.x_rot = packet_util::rot_char_to_degrees(rx);
+        }
+        p
+    }
+}
+
+/// 源 `AddPlayerPacket`（AddPlayerPacket.h:12-110）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AddPlayerPacket {
+    /// 源 `RakNet::RakNetGUID owner`：线上只写 `g`（u64 大端）。
+    pub owner: u64,
+    pub name: String,
+    pub entity_id: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub x_rot: f32,
+    pub y_rot: f32,
+    pub carried_item_id: i16,
+    pub carried_item_aux_value: i16,
+    /// 写侧数据源（源 `_entityData`）。
+    pub entity_data: SynchedEntityData,
+    /// 读侧解包列表（源 `unpack`）。
+    pub unpack: Vec<DataItem>,
+}
+
+impl AddPlayerPacket {
+    /// 源 `write`（AddPlayerPacket.h:56-77）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADDPLAYER);
+        bs.write_u64(self.owner);
+        bs.write_rak_string(&self.name);
+        bs.write_i32(self.entity_id);
+        bs.write_f32(self.x);
+        bs.write_f32(self.y);
+        bs.write_f32(self.z);
+        bs.write_i8(packet_util::rot_degrees_to_char(self.y_rot));
+        bs.write_i8(packet_util::rot_degrees_to_char(self.x_rot));
+        bs.write_i16(self.carried_item_id);
+        bs.write_i16(self.carried_item_aux_value);
+        let mut out = BitDataOutput { bs };
+        self.entity_data.pack_all(&mut out);
+    }
+
+    /// 源 `read`（AddPlayerPacket.h:79-97）。
+    /// 源第 72 行：`yRot = PacketUtil::Rot_degreesToChar(ry)` 原样锁定。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_u64() {
+            p.owner = v;
+        }
+        if let Some(name) = bs.read_rak_string() {
+            p.name = name;
+        }
+        if let Some(v) = bs.read_i32() {
+            p.entity_id = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.x = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.y = v;
+        }
+        if let Some(v) = bs.read_f32() {
+            p.z = v;
+        }
+        let ry = bs.read_i8();
+        let rx = bs.read_i8();
+        if let Some(v) = bs.read_i16() {
+            p.carried_item_id = v;
+        }
+        if let Some(v) = bs.read_i16() {
+            p.carried_item_aux_value = v;
+        }
+        {
+            let mut inp = BitDataInput { bs };
+            p.unpack = SynchedEntityData::unpack(&mut inp);
+        }
+        if let Some(ry) = ry {
+            p.y_rot = packet_util::rot_degrees_to_char(ry as f32) as f32;
+        }
+        if let Some(rx) = rx {
+            p.x_rot = packet_util::rot_char_to_degrees(rx);
+        }
+        p
+    }
+}
+
+/// 源 `SetEntityDataPacket`（SetEntityDataPacket.h:10-54）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SetEntityDataPacket {
+    pub id: i32,
+    /// 源 `packedItems`（写侧由 `SynchedEntityData::packDirty()` 提供，读侧由 `unpack` 解出）。
+    pub packed_items: Vec<DataItem>,
+}
+
+impl SetEntityDataPacket {
+    /// 源 `write`（SetEntityDataPacket.h:33-40）。
+    pub fn write(&self, bs: &mut BitStream) {
+        bs.write_u8(ID_USER_PACKET_ENUM + packet_id::SETENTITYDATA);
+        bs.write_i32(self.id);
+        let mut out = BitDataOutput { bs };
+        SynchedEntityData::pack(&self.packed_items, &mut out);
+    }
+
+    /// 源 `read`（SetEntityDataPacket.h:42-47）。
+    pub fn read(bs: &mut BitStream) -> Self {
+        let mut p = Self::default();
+        if let Some(v) = bs.read_i32() {
+            p.id = v;
+        }
+        let mut inp = BitDataInput { bs };
+        p.packed_items = SynchedEntityData::unpack(&mut inp);
+        p
+    }
+
+    /// 源 `getUnpackedData()`（SetEntityDataPacket.h:53-55）。
+    pub fn get_unpacked_data(&self) -> &[DataItem] {
+        &self.packed_items
     }
 }
 

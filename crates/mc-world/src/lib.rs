@@ -24,6 +24,7 @@ pub mod material;
 pub mod mob_spawner;
 pub mod pathfinder;
 pub mod phys;
+pub mod pos;
 pub mod recipes;
 pub mod recipes_table;
 pub mod storage;

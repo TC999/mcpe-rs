@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001 BitStream、PORT-NET-002/003/004 三批包 codec（36 包）完成并对拍（L0）；下一步 NET-005 SynchedEntityData + AddMob/AddPlayer/SetEntityData |
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001 BitStream、NET-002..005 包 codec（39 包 + SynchedEntityData/DataIO/Pos）完成并对拍（L0）；下一步 NET-006 剩余包 → createPacket 注册表 |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -32,7 +32,7 @@
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
 | RakNet 传输 | mc-net | ⬜ | - | - | - | ADR-002 待决 |
-| 包 codec | mc-net | 🟡 | PORT-NET-004 | - | 5 组 golden 全绿 | BitStream 子集（NET-001）+ 包 id 表/PacketUtil + 三批包（NET-002..004，36 包）L0 对拍；SynchedEntityData 及剩余包待开 |
+| 包 codec | mc-net | 🟡 | PORT-NET-005 | - | 6 组 golden 全绿 | BitStream 子集（NET-001）+ 包 id 表/PacketUtil + NET-002..004 36 包 + SynchedEntityData/AddMob/AddPlayer/SetEntityData（NET-005）；剩余 12 包待开 |
 | 网络处理器 | mc-net | ⬜ | - | - | - | |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-020 | - | 20/20 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 |
@@ -1335,3 +1335,19 @@
 | 暂缓 | AddMobPacket / AddPlayerPacket 依赖 `SynchedEntityData`（packAll/unpack），下一张卡先移植该子系统 |
 | 测试 | `cargo test -p mc-net`：golden_packet_c 1/1 + 其余全绿 |
 | 下一步 | PORT-NET-005 SynchedEntityData + AddMob/AddPlayer/SetEntityData |
+
+---
+
+## M5 证据（PORT-NET-005 · SynchedEntityData + AddMob/AddPlayer/SetEntityData）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | M5 第五张卡：DataIO 原语接口 + Pos + SynchedEntityData + 3 个包 |
+| 新模块 | `mc-core::data_io`（DataOutput/DataInput trait，本机字节序 + 小端长度字符串）；`mc-world::pos`；`mc-world::entity::synched`（DataValue 7 型、DataItem、SynchedEntityData） |
+| 包 | `AddMobPacket`、`AddPlayerPacket`、`SetEntityDataPacket`；`BitDataOutput/BitDataInput` 桥接 BitStream |
+| golden | 新增 `net/packet_d_cases.json`（9 用例：synched pack/unpack/subset + 3 包 write/read） |
+| 关键发现 | 源 `define` 只置项的 dirty、不置整体 `_isDirty`；`packDirty` 在整体不脏时返回空且**不清**项脏 |
+| 关键发现 | `AddMobPacket.h:59` / `AddPlayerPacket.h:72` 读取时 `yRot = Rot_degreesToChar(ry)`（原文 Bug，未反算）→ 90° 写、读回 45.0，已对拍锁定 |
+| 差异 | `set` 缺失 id / unpack 未知 type / 默认构造写 _entityData(NULL) / 读越界 / 负串长 均按安全语义处理（登记） |
+| 测试 | `mc-core --lib` 45/45；`mc-world --lib` 82/82；`mc-net` golden 5 个 + lib 10 全绿 |
+| 下一步 | PORT-NET-006 剩余 12 包（容器 6 包、ChunkData、StartGame、PlaceBlock、UseItem、SendInventory、TeleportEntity 对照）→ createPacket 注册表 |

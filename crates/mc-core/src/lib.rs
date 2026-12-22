@@ -2,6 +2,7 @@
 //! 对应源 `cpp/handheld/src/util`、`cpp/handheld/src/nbt` 与 `SharedConstants`。
 
 pub mod consts;
+pub mod data_io;
 pub mod mth;
 pub mod nbt;
 pub mod random;

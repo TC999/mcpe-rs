@@ -11,6 +11,7 @@ use mc_core::mth;
 pub mod item;
 #[path = "mob.rs"]
 pub mod mob;
+pub mod synched;
 use mc_core::nbt::Tag;
 use std::collections::BTreeMap;
 

@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-044 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + `SendLayerState` 分片 + `SplitPacketReassembler` 重组 + NAK 即时重发 + per-remote 状态多连接）；多消息打包/NAK 生成/主循环待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-045 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + OnGotPacket 丢包检测 → NAK 生成）；多消息打包/主循环待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1888,3 +1888,15 @@
 | 测试 | `udp_peer` 集成 2/2（新增多连接：1 server + 2 clients 握手、事件 guid、各自 payload、单播回发隔离）；`mc-net --lib` 155/155；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | remote 桶在槽位释放/重连时不清空；`pings` 不再是 pub；源 reliabilityLayer 完整状态（congestionManager/resendList/datagramHistory/acknowlegements 统计）仍未建模 |
 | 后续 | PORT-NET-045：NAK 生成（丢包检测）或 Update 多消息打包（DatagramAssembly）或 RunUpdateCycle 主循环 + RakNetInstance 接线 |
+
+---
+
+## M5 证据（PORT-NET-045 · OnGotPacket/NAK 生成接线，L1 单元测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`UdpRakPeer::handle_connected_datagram` 数据报入口改用 `SendAcksState::on_got_datagram`（OnGotPacket → skipped → NAKs.Insert）并发送 ACK/NAK 帧 |
+| 行为 | OnGotPacket 失败 → 丢弃；`send_acks(now)` 立即发 ACK 帧；`send_naks()` 发一帧 NAK（`parse_nak` 可解析） |
+| 测试 | `mc-net --lib` 156/156（新增 skipped_datagram_numbers_generate_nak_frame：发 0、2、3 → NAK 覆盖 1 + ACK 帧）；`udp_peer` 集成 2/2；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | ACK/NAK 仍在数据报到达时立即发送（源按 ShouldSendACKs 时机在 Update 批量发）；一帧 NAK 语义同 send_naks |
+| 后续 | PORT-NET-046：Update 多消息打包（DatagramAssembly + send_layer 堆消费）或 RunUpdateCycle 主循环 + RakNetInstance 接线 |

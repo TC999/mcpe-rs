@@ -542,12 +542,31 @@ impl UdpRakPeer {
                 }
                 return;
             }
-            // 回 ACK（源 `SendAcknowledgementPacket` + `SendACKs`）
-            state.ack_state.insert_acknowledgement(dhf.datagram_number);
+            // 源 HandleSocketReceiveFromConnectedPlayer（:842-870）：congestionManager.OnGotPacket →
+            // skipped → NAKs.Insert(dn - off)（经 ack_state.on_got_datagram，PORT-NET-029）；
+            // OnGotPacket 失败（None）→ 丢弃该数据报（源 return true）。
+            let length = data.len() as u32;
+            let Some(_skipped) = state.ack_state.on_got_datagram(
+                dhf.datagram_number,
+                dhf.is_continuous_send,
+                dhf.is_packet_pair,
+                dhf.needs_b_and_as,
+                now_ms as u64,
+                length,
+            ) else {
+                return;
+            };
+            // 源 Update（:1694-1714）：SendACKs（按 ShouldSendACKs 时机）+ NAKs.Size()>0 → 发一帧 NAK；
+            // 本卡在数据报到达时立即发送。
             let frames = state.ack_state.send_acks(now_ms as u64);
             for frame in &frames {
                 if let Some(t) = transport {
                     let _ = t.send_to(frame, sender);
+                }
+            }
+            if let Some(nak) = state.ack_state.send_naks() {
+                if let Some(t) = transport {
+                    let _ = t.send_to(&nak, sender);
                 }
             }
         }
@@ -1037,5 +1056,54 @@ mod nak_tests {
             .or_insert_with(RemoteReliability::new);
         UdpRakPeer::resend_nak_ranges(state, &peer.transport, &ranges, 1000);
         assert!(peer.reliability[&key].pending.is_empty());
+    }
+    /// 收到数据报序号缺口（0、2、3 → 缺 1）→ 回 ACK 帧与 NAK 帧（覆盖 1）。
+    #[test]
+    fn skipped_datagram_numbers_generate_nak_frame() {
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        let peer_port = peer.local_port().expect("peer port");
+        let rx = UdpTransport::bind(0).expect("rx");
+        let peer_addr = SystemAddress {
+            binary_address: 0x0100_007F,
+            port: peer_port,
+        };
+        let raw_datagram = |dn: u32| {
+            let mut bs = BitStream::new();
+            DatagramHeaderFormat {
+                datagram_number: dn,
+                ..Default::default()
+            }
+            .serialize(&mut bs);
+            bs.data().to_vec()
+        };
+        for dn in [0u32, 2, 3] {
+            rx.send_to(&raw_datagram(dn), peer_addr).expect("send raw");
+        }
+        let mut buf = [0u8; 2048];
+        let mut nak_ranges: Vec<(u32, u32)> = Vec::new();
+        let mut ack_seen = false;
+        for _ in 0..300 {
+            peer.update(5000);
+            while let Ok(Some((len, _sender))) = rx.recv_from(&mut buf) {
+                if let Some((h, ranges)) = crate::raknet::datagram::parse_nak(&buf[..len]) {
+                    assert!(h.is_nak);
+                    nak_ranges.extend(ranges.ranges);
+                } else if let Some((h, _r)) = crate::raknet::datagram::parse_ack(&buf[..len]) {
+                    if h.is_ack {
+                        ack_seen = true;
+                    }
+                }
+            }
+            if ack_seen && !nak_ranges.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(ack_seen, "ACK frame expected after receiving datagrams");
+        assert!(
+            nak_ranges.iter().any(|&(min, max)| min <= 1 && max >= 1),
+            "NAK must cover skipped datagram 1: {nak_ranges:?}"
+        );
     }
 }

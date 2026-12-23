@@ -44,7 +44,8 @@ use crate::raknet::reliability::{
 use crate::raknet::requested_connection::{
     RequestedConnectionAttempt, RequestedConnectionQueue, RetryAction,
 };
-use crate::raknet::send_layer::{SendLayerState, DEFAULT_MTU_SIZE};
+use crate::raknet::send_layer::{SendLayerState, DEFAULT_MTU_SIZE, HIGH_PRIORITY};
+use crate::raknet::send_state::NUMBER_OF_PRIORITIES;
 use crate::raknet::split::SplitPacketReassembler;
 use crate::raknet_instance::message_id;
 use crate::raknet_instance::{
@@ -98,6 +99,8 @@ struct RemoteReliability {
     next_reliable_message_number: u32,
     /// 等待 ACK 的可靠消息（简化单表）。
     pending: Vec<PendingReliable>,
+    /// 源 `outgoingPacketBuffer` 中的消息本体（按 `(weight, priority)` 匹配堆项，等待 flush 打包）。
+    outgoing: HashMap<(u64, u8), VecDeque<InternalPacket>>,
 }
 
 impl RemoteReliability {
@@ -112,6 +115,7 @@ impl RemoteReliability {
             next_datagram_number: 0,
             next_reliable_message_number: 0,
             pending: Vec::new(),
+            outgoing: HashMap::new(),
         }
     }
 
@@ -237,6 +241,9 @@ impl UdpRakPeer {
                 }
             }
         }
+
+        // 源 `Update`：把发送缓冲按权重打包成数据报发出
+        self.flush_outgoing(now_ms);
     }
 
     /// 源 `RunUpdateCycle` 的 per-remote 周期段（RakPeer.cpp:5343-5417 子集）：
@@ -442,9 +449,8 @@ impl UdpRakPeer {
         reliability: u8,
         ordering_channel: u8,
         target: SystemAddress,
-        now_ms: u32,
+        _now_ms: u32,
     ) -> bool {
-        let transport = &self.transport;
         let state = self
             .reliability
             .entry(Self::remote_key(target))
@@ -459,10 +465,11 @@ impl UdpRakPeer {
         if !outcome.accepted {
             return false;
         }
-        // 本卡发送即出队：从堆弹出对应数量（保持堆容量/权重偏好不因已发送消息而漂移；统计计数保留累计值，
-        // 差异登记）。
-        for _ in 0..outcome.chunks.len() {
-            let _ = state.send_layer.heap.pop();
+        // 源 `ReliabilityLayer::Send` 只入队：`Update` 时从 outgoingPacketBuffer 按权重取消息打包成数据报。
+        // 与 send_layer 内部相同的 priority 修正，用于按 `(weight, priority)` 匹配堆项。
+        let mut prio = priority;
+        if prio > NUMBER_OF_PRIORITIES as u8 || prio as usize >= NUMBER_OF_PRIORITIES {
+            prio = HIGH_PRIORITY;
         }
         let is_reliable = matches!(
             outcome.reliability,
@@ -482,7 +489,6 @@ impl UdpRakPeer {
             } else {
                 NO_MESSAGE_NUMBER
             };
-            let datagram_number = state.next_datagram();
             let packet = InternalPacket {
                 reliability: outcome.reliability,
                 data_bit_length: chunk.data_bit_length,
@@ -495,35 +501,103 @@ impl UdpRakPeer {
                 split_packet_id: chunk.split_packet_id,
                 split_packet_index: chunk.split_packet_index,
             };
-            let mut bs = BitStream::new();
-            DatagramHeaderFormat {
-                datagram_number,
-                ..Default::default()
-            }
-            .serialize(&mut bs);
-            write_to_bit_stream(&packet, &mut bs);
-            if let Some(t) = transport {
-                let _ = t.send_to(bs.data(), target);
-            }
-            if is_reliable {
-                state.pending.push(PendingReliable {
-                    datagram_number,
-                    message_number,
-                    ordering_index,
-                    sequencing_index,
-                    payload: chunk.data.clone(),
-                    data_bit_length: chunk.data_bit_length,
-                    reliability: outcome.reliability,
-                    ordering_channel: outcome.ordering_channel,
-                    split_packet_count: chunk.split_packet_count,
-                    split_packet_id: chunk.split_packet_id,
-                    split_packet_index: chunk.split_packet_index,
-                    target,
-                    sent_at: now_ms,
-                });
-            }
+            state
+                .outgoing
+                .entry((chunk.weight, prio))
+                .or_default()
+                .push_back(packet);
         }
         true
+    }
+
+    /// 源 `ReliabilityLayer::Update`（:1770-2140 子集）：按权重从 `outgoingPacketBuffer` 取消息，
+    /// 逐条 `WriteToBitStreamFromInternalPacket` 追加到当前数据报；超过 `congestion_mtu`（MTU-28）
+    /// 字节时先发送当前数据报；每条可靠消息（含分片）在数据报发出时记录 `PendingReliable`（所在 datagram_number）。
+    fn flush_outgoing(&mut self, now_ms: u32) {
+        let transport = &self.transport;
+        let is_reliable = |rel: u8| {
+            matches!(
+                rel,
+                RELIABLE
+                    | RELIABLE_ORDERED
+                    | RELIABLE_SEQUENCED
+                    | RELIABLE_WITH_ACK_RECEIPT
+                    | RELIABLE_ORDERED_WITH_ACK_RECEIPT
+            )
+        };
+        for (key, state) in self.reliability.iter_mut() {
+            if state.outgoing.is_empty() {
+                continue;
+            }
+            let target = SystemAddress {
+                binary_address: key.0,
+                port: key.1,
+            };
+            let max_bits = (state.send_layer.congestion_mtu() as usize) * 8;
+            let mut current: Option<(u32, BitStream, Vec<PendingReliable>)> = None;
+            while let Some((weight, priority)) = state.send_layer.heap.pop() {
+                let mut pkt_opt = None;
+                let mut empty = false;
+                if let Some(queue) = state.outgoing.get_mut(&(weight, priority)) {
+                    pkt_opt = queue.pop_front();
+                    empty = queue.is_empty();
+                }
+                if empty {
+                    state.outgoing.remove(&(weight, priority));
+                }
+                let Some(pkt) = pkt_opt else {
+                    continue;
+                };
+                // 试写以测量该消息占用的位数（用于打包预算）
+                let mut tmp = BitStream::new();
+                let packet_bits = write_to_bit_stream(&pkt, &mut tmp);
+                if let Some((dn, bs, pend)) = current.take() {
+                    if bs.number_of_bits_used() + packet_bits > max_bits {
+                        if let Some(t) = transport {
+                            let _ = t.send_to(bs.data(), target);
+                        }
+                        state.pending.extend(pend);
+                    } else {
+                        current = Some((dn, bs, pend));
+                    }
+                }
+                if current.is_none() {
+                    let dn = state.next_datagram();
+                    let mut bs = BitStream::new();
+                    DatagramHeaderFormat {
+                        datagram_number: dn,
+                        ..Default::default()
+                    }
+                    .serialize(&mut bs);
+                    current = Some((dn, bs, Vec::new()));
+                }
+                let (dn, bs, pend) = current.as_mut().expect("datagram");
+                write_to_bit_stream(&pkt, bs);
+                if is_reliable(pkt.reliability) {
+                    pend.push(PendingReliable {
+                        datagram_number: *dn,
+                        message_number: pkt.reliable_message_number,
+                        ordering_index: pkt.ordering_index,
+                        sequencing_index: pkt.sequencing_index,
+                        payload: pkt.data.clone(),
+                        data_bit_length: pkt.data_bit_length,
+                        reliability: pkt.reliability,
+                        ordering_channel: pkt.ordering_channel,
+                        split_packet_count: pkt.split_packet_count,
+                        split_packet_id: pkt.split_packet_id,
+                        split_packet_index: pkt.split_packet_index,
+                        target,
+                        sent_at: now_ms,
+                    });
+                }
+            }
+            if let Some((_dn, bs, pend)) = current.take() {
+                if let Some(t) = transport {
+                    let _ = t.send_to(bs.data(), target);
+                }
+                state.pending.extend(pend);
+            }
+        }
     }
 
     /// 源 `AllowIncomingConnections`（:3723-3725）：`GetNumberOfRemoteInitiatedConnections() < GetMaximumIncomingConnections()`。
@@ -1425,7 +1499,7 @@ mod remote_health_tests {
                 if DatagramHeaderFormat::deserialize(&mut bs).is_none() {
                     continue;
                 }
-                if let Some(pkt) = create_internal_packet_from_bit_stream(&mut bs) {
+                while let Some(pkt) = create_internal_packet_from_bit_stream(&mut bs) {
                     if pkt.data.first() == Some(&message_id::ID_CONNECTED_PING) {
                         if pkt.reliability == RELIABLE {
                             reliable_ping_seen = true;
@@ -1473,5 +1547,74 @@ mod remote_health_tests {
             ConnectMode::NoAction
         );
         assert!(peer.receive().is_none());
+    }
+}
+
+#[cfg(test)]
+mod packing_tests {
+    use super::*;
+    use crate::raknet::connection_state::RemoteSystem;
+    use std::time::Duration;
+
+    /// 源 `ReliabilityLayer::Update`（:1770-2140 子集）：多条小消息在 `outgoingPacketBuffer` 中按权重取出，
+    /// 追加进同一 datagram（≤ congestion_mtu 字节）；超出预算时先发送当前数据报。
+    #[test]
+    fn multiple_small_messages_share_one_datagram() {
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("port");
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        peer.peer.remote_systems[0] = RemoteSystem {
+            system_address: PeerAddress::new(0x0100_007F, rx_port, SYSTEM_INDEX_NONE),
+            guid: PeerGuid::new(555, SYSTEM_INDEX_NONE),
+            is_active: true,
+            connect_mode: ConnectMode::Connected,
+            connection_time: 1000,
+            mtu_size: 576,
+            last_reliable_send: u64::MAX,
+            next_ping_time: u64::MAX,
+        };
+        for i in 1..=3u8 {
+            assert!(peer.send(
+                &[129u8, i],
+                PacketPriority::High,
+                PacketReliability::ReliableOrdered,
+                0,
+                SendTarget::Guid(555),
+                false
+            ));
+        }
+        let mut buf = [0u8; 2048];
+        let mut datagrams: Vec<(u32, Vec<Vec<u8>>)> = Vec::new();
+        for _ in 0..200 {
+            peer.update(1000);
+            while let Ok(Some((len, _s))) = rx.recv_from(&mut buf) {
+                let mut bs = BitStream::from_data(&buf[..len]);
+                let Some(dhf) = DatagramHeaderFormat::deserialize(&mut bs) else {
+                    continue;
+                };
+                if dhf.is_ack || dhf.is_nak {
+                    continue;
+                }
+                let mut payloads = Vec::new();
+                while let Some(pkt) = create_internal_packet_from_bit_stream(&mut bs) {
+                    payloads.push(pkt.data);
+                }
+                datagrams.push((dhf.datagram_number, payloads));
+            }
+            if datagrams.iter().map(|(_, p)| p.len()).sum::<usize>() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            datagrams.len(),
+            1,
+            "expected one packed datagram: {datagrams:?}"
+        );
+        assert_eq!(
+            datagrams[0].1,
+            vec![vec![129u8, 1], vec![129u8, 2], vec![129u8, 3]]
+        );
     }
 }

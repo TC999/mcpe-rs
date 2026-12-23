@@ -72,6 +72,10 @@ struct PendingReliable {
 
 /// 重发超时（简化：源 resend list 的 `nextActionTime` 依赖 RTO；本卡固定 500ms）。
 const RESEND_TIMEOUT_MS: u32 = 500;
+/// 源 `defaultTimeoutTime`（RakPeer.cpp:241；非 _DEBUG 构建 = 10000ms；_DEBUG 的 30000ms 未区分）。
+const DEFAULT_TIMEOUT_TIME: u64 = 10000;
+/// 源 `RunUpdateCycle` 握手态超时常量（:5367，`10000`）。
+const HANDSHAKE_TIMEOUT_MS: u64 = 10000;
 
 /// 一个 remote 的可靠性层状态（源每个 `RemoteSystemStruct` 内嵌一个 `reliabilityLayer`；
 /// 本卡按对端地址 `(binary_address, port)` 分桶，支持多连接互相隔离）。
@@ -137,6 +141,8 @@ pub struct UdpRakPeer {
     now_ms: u32,
     /// 每 remote 的可靠性层状态（key = (binary_address, port)）。
     reliability: HashMap<(u32, u16), RemoteReliability>,
+    /// 源 `RakPeer::occasionalPing`（默认 false；见 `SetOccasionalPing`）。
+    pub occasional_ping: bool,
 }
 
 impl UdpRakPeer {
@@ -159,6 +165,7 @@ impl UdpRakPeer {
             }; MAXIMUM_NUMBER_OF_INTERNAL_IDS],
             now_ms: 0,
             reliability: HashMap::new(),
+            occasional_ping: false,
         }
     }
 
@@ -207,6 +214,9 @@ impl UdpRakPeer {
             }
         }
 
+        // 源 RunUpdateCycle 的 per-remote 周期段（心跳/失败检查/ping 调度）
+        self.update_remote_health(now_ms);
+
         // 简化重发：对每个 remote 的 pending，超过 RESEND_TIMEOUT_MS 未 ACK 的可靠消息重新封装发送
         let transport = &self.transport;
         for state in self.reliability.values_mut() {
@@ -227,6 +237,120 @@ impl UdpRakPeer {
                 }
             }
         }
+    }
+
+    /// 源 `RunUpdateCycle` 的 per-remote 周期段（RakPeer.cpp:5343-5417 子集）：
+    /// 1) 心跳：CONNECTED 且 `timeMS > lastReliableSend && timeMS - lastReliableSend > timeoutTime/2`
+    ///    （`defaultTimeoutTime = 10000`，:241）且该 remote 无未确认可靠消息（`messagesInResendBuffer == 0`）→
+    ///    `PingInternal(..., RELIABLE)`（`ID_CONNECTED_PING + GetTime()`）→ `lastReliableSend = timeMS`；
+    /// 2) 失败检查（子集）：`connectMode ∈ {REQUESTED_CONNECTION, HANDLING_CONNECTION_REQUEST, UNVERIFIED_SENDER}`
+    ///    且 `timeMS > connectionTime && timeMS - connectionTime > 10000`（:5367）→ 按 mode 投递
+    ///    `ID_CONNECTION_ATTEMPT_FAILED` / `ID_CONNECTION_LOST` / `ID_DISCONNECTION_NOTIFICATION`（:5375-5399）→ 关闭连接；
+    /// 3) ping 调度（:5410-5417）：CONNECTED 且 `timeMS > nextPingTime && (occasionalPing || lowestPing == 65535)` →
+    ///    `nextPingTime = timeMS + 5000` + `PingInternal(..., UNRELIABLE)`。
+    fn update_remote_health(&mut self, now_ms: u32) {
+        let now = now_ms as u64;
+        let len = self.peer.remote_systems.len();
+        for i in 0..len {
+            if !self.peer.remote_systems[i].is_active {
+                continue;
+            }
+            let rs = self.peer.remote_systems[i];
+            let addr = SystemAddress {
+                binary_address: rs.system_address.binary_address,
+                port: rs.system_address.port,
+            };
+            let key = Self::remote_key(addr);
+            // 1) 心跳可靠 ping
+            if rs.connect_mode == ConnectMode::Connected
+                && now > rs.last_reliable_send
+                && now - rs.last_reliable_send > DEFAULT_TIMEOUT_TIME / 2
+            {
+                let no_pending = self
+                    .reliability
+                    .get(&key)
+                    .map(|st| st.pending.is_empty())
+                    .unwrap_or(true);
+                if no_pending {
+                    let mut bs = BitStream::new();
+                    bs.write_u8(message_id::ID_CONNECTED_PING);
+                    bs.write_u64(now);
+                    let payload = bs.data().to_vec();
+                    let _ = self.send_internal(&payload, 0, RELIABLE, 0, addr, now_ms);
+                    self.peer.remote_systems[i].last_reliable_send = now;
+                }
+            }
+            // 2) 失败检查（握手态 10s 超时）
+            if matches!(
+                rs.connect_mode,
+                ConnectMode::RequestedConnection
+                    | ConnectMode::HandlingConnectionRequest
+                    | ConnectMode::UnverifiedSender
+            ) && now > rs.connection_time
+                && now - rs.connection_time > HANDSHAKE_TIMEOUT_MS
+            {
+                if matches!(
+                    rs.connect_mode,
+                    ConnectMode::Connected
+                        | ConnectMode::RequestedConnection
+                        | ConnectMode::DisconnectAsap
+                        | ConnectMode::DisconnectOnNoAck
+                ) {
+                    let id = match rs.connect_mode {
+                        ConnectMode::RequestedConnection => {
+                            message_id::ID_CONNECTION_ATTEMPT_FAILED
+                        }
+                        ConnectMode::Connected => message_id::ID_CONNECTION_LOST,
+                        _ => message_id::ID_DISCONNECTION_NOTIFICATION,
+                    };
+                    self.producer.push_back(PeerEvent {
+                        data: vec![id],
+                        guid: rs.guid.g,
+                        system_address: addr,
+                    });
+                }
+                // 简化 CloseConnectionInternal：槽位失活 + 清可靠性状态
+                self.close_connection_internal(i);
+                continue;
+            }
+            // 3) ping 调度
+            let lowest_ping = self
+                .reliability
+                .get(&key)
+                .map(|st| st.pings.lowest_ping)
+                .unwrap_or(0xFFFF);
+            if rs.connect_mode == ConnectMode::Connected
+                && now > rs.next_ping_time
+                && (self.occasional_ping || lowest_ping == 0xFFFF)
+            {
+                self.peer.remote_systems[i].next_ping_time = now + 5000;
+                let mut bs = BitStream::new();
+                bs.write_u8(message_id::ID_CONNECTED_PING);
+                bs.write_u64(now);
+                let payload = bs.data().to_vec();
+                let _ = self.send_internal(&payload, 0, UNRELIABLE, 0, addr, now_ms);
+            }
+        }
+    }
+
+    /// 简化 `CloseConnectionInternal`：槽位释放（is_active=false、connect_mode=NoAction、清地址/guid）
+    /// 并移除该 remote 的可靠性状态（源还有 DISCONNECTION_NOTIFICATION 发送/activeSystemList 维护等，未建模）。
+    fn close_connection_internal(&mut self, index: usize) {
+        let rs = &mut self.peer.remote_systems[index];
+        let addr = SystemAddress {
+            binary_address: rs.system_address.binary_address,
+            port: rs.system_address.port,
+        };
+        rs.is_active = false;
+        rs.connect_mode = ConnectMode::NoAction;
+        rs.system_address = PeerAddress::unassigned();
+        rs.guid = PeerGuid::unassigned();
+        self.reliability.remove(&Self::remote_key(addr));
+    }
+
+    /// 源 `RakPeer::SetOccasionalPing`：设置 `occasionalPing`。
+    pub fn set_occasional_ping(&mut self, occasional_ping: bool) {
+        self.occasional_ping = occasional_ping;
     }
 
     fn remote_key(addr: SystemAddress) -> (u32, u16) {
@@ -1105,5 +1229,96 @@ mod nak_tests {
             nak_ranges.iter().any(|&(min, max)| min <= 1 && max >= 1),
             "NAK must cover skipped datagram 1: {nak_ranges:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod remote_health_tests {
+    use super::*;
+    use crate::raknet::connection_state::RemoteSystem;
+    use std::time::Duration;
+
+    fn connected_peer_with_remote(rx_port: u16, connection_time: u64) -> UdpRakPeer {
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        peer.peer.remote_systems[0] = RemoteSystem {
+            system_address: PeerAddress::new(0x0100_007F, rx_port, SYSTEM_INDEX_NONE),
+            guid: PeerGuid::new(555, SYSTEM_INDEX_NONE),
+            is_active: true,
+            connect_mode: ConnectMode::Connected,
+            connection_time,
+            mtu_size: 576,
+            last_reliable_send: connection_time,
+            next_ping_time: 0,
+        };
+        peer
+    }
+
+    /// 源 RunUpdateCycle :5343-5355 心跳：CONNECTED 且距 lastReliableSend > timeoutTime/2（5000）且
+    /// 无未确认可靠消息 → PingInternal(RELIABLE)；:5410-5417 调度：CONNECTED 且 time > nextPingTime 且
+    /// lowestPing==65535 → 5000ms 后下次 + PingInternal(UNRELIABLE)。
+    #[test]
+    fn connected_remote_gets_reliable_heartbeat_ping_and_scheduled_ping() {
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("port");
+        let mut peer = connected_peer_with_remote(rx_port, 1000);
+        let mut buf = [0u8; 2048];
+        let mut reliable_ping_seen = false;
+        let mut unreliable_ping_seen = false;
+        for _ in 0..50 {
+            peer.update(6002);
+            while let Ok(Some((len, _s))) = rx.recv_from(&mut buf) {
+                let mut bs = BitStream::from_data(&buf[..len]);
+                if DatagramHeaderFormat::deserialize(&mut bs).is_none() {
+                    continue;
+                }
+                if let Some(pkt) = create_internal_packet_from_bit_stream(&mut bs) {
+                    if pkt.data.first() == Some(&message_id::ID_CONNECTED_PING) {
+                        if pkt.reliability == RELIABLE {
+                            reliable_ping_seen = true;
+                        }
+                        if pkt.reliability == UNRELIABLE {
+                            unreliable_ping_seen = true;
+                        }
+                    }
+                }
+            }
+            if reliable_ping_seen && unreliable_ping_seen {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(reliable_ping_seen, "heartbeat reliable ping expected");
+        assert!(unreliable_ping_seen, "scheduled unreliable ping expected");
+        assert_eq!(peer.peer.remote_systems[0].last_reliable_send, 6002);
+        assert_eq!(peer.peer.remote_systems[0].next_ping_time, 11002);
+    }
+
+    /// 源 RunUpdateCycle :5360-5407 失败检查：REQUESTED_CONNECTION 且 connectionTime 超过 10000ms 未完成 →
+    /// 投递 ID_CONNECTION_ATTEMPT_FAILED（:5384-5385）并关闭连接（简化 CloseConnectionInternal 清槽位）。
+    #[test]
+    fn handshake_timeout_emits_attempt_failed_and_frees_slot() {
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        peer.peer.remote_systems[0] = RemoteSystem {
+            system_address: PeerAddress::new(0x0100_007F, 9999, SYSTEM_INDEX_NONE),
+            guid: PeerGuid::new(555, SYSTEM_INDEX_NONE),
+            is_active: true,
+            connect_mode: ConnectMode::RequestedConnection,
+            connection_time: 1000,
+            mtu_size: 576,
+            last_reliable_send: 1000,
+            next_ping_time: 0,
+        };
+        peer.update(11001); // 11001 - 1000 = 10001 > 10000
+        let ev = peer.receive().expect("timeout event");
+        assert_eq!(ev.data, vec![message_id::ID_CONNECTION_ATTEMPT_FAILED]);
+        assert_eq!(ev.guid, 555);
+        assert!(!peer.peer.remote_systems[0].is_active);
+        assert_eq!(
+            peer.peer.remote_systems[0].connect_mode,
+            ConnectMode::NoAction
+        );
+        assert!(peer.receive().is_none());
     }
 }

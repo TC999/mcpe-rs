@@ -130,6 +130,10 @@ pub struct RemoteSystem {
     pub connection_time: u64,
     /// 源 `int MTUSize`（默认 `defaultMTUSize = 576`，取 max(576, incomingMTU)）。
     pub mtu_size: i32,
+    /// 源 `RakNet::Time lastReliableSend`：最近一次可靠发送时间（Assign 时 = time；周期心跳用）。
+    pub last_reliable_send: u64,
+    /// 源 `RakNet::Time nextPingTime`：下次 PING 的绝对时间（Assign 时 0 → 立即 ping）。
+    pub next_ping_time: u64,
 }
 
 impl Default for RemoteSystem {
@@ -141,6 +145,8 @@ impl Default for RemoteSystem {
             connect_mode: ConnectMode::NoAction,
             connection_time: 0,
             mtu_size: 0,
+            last_reliable_send: 0,
+            next_ping_time: 0,
         }
     }
 }
@@ -502,6 +508,8 @@ impl PeerConnectionState {
         rs.mtu_size = default_mtu.max(incoming_mtu);
         rs.connect_mode = connect_mode;
         rs.connection_time = time;
+        rs.last_reliable_send = time; // :3420
+        rs.next_ping_time = 0; // :3416
         AssignmentResult {
             assigned_index: Some(index),
             this_ip_connected_recently: false,
@@ -720,6 +728,7 @@ mod assign_slot_tests {
             connect_mode: ConnectMode::UnverifiedSender,
             connection_time: 900,
             mtu_size: 576,
+            ..Default::default()
         };
         // 同 IP 不同端口、100ms 内 → 拒绝并 recent=true
         let r = st.assign_system_address_to_remote_system_list(

@@ -85,6 +85,7 @@ fn eval(prog: &str) -> String {
                         connect_mode: ConnectMode::from_u8(a[7].parse().expect("mode")),
                         connection_time: a[8].parse().expect("ct"),
                         mtu_size: a[9].parse().expect("mtu"),
+                        ..Default::default()
                     };
                 }
             }

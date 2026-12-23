@@ -12,7 +12,7 @@
 //! 未覆盖（后续卡）：可靠性层（`ReliabilityLayer`）的 datagram 编解码与用户数据收发（`send` 暂返回 false），
 //! 安全层（本构建关闭），多 socket/线程，ping 统计维护等。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
 
 use crate::bitstream::BitStream;
@@ -73,6 +73,51 @@ struct PendingReliable {
 /// 重发超时（简化：源 resend list 的 `nextActionTime` 依赖 RTO；本卡固定 500ms）。
 const RESEND_TIMEOUT_MS: u32 = 500;
 
+/// 一个 remote 的可靠性层状态（源每个 `RemoteSystemStruct` 内嵌一个 `reliabilityLayer`；
+/// 本卡按对端地址 `(binary_address, port)` 分桶，支持多连接互相隔离）。
+struct RemoteReliability {
+    /// 源 `hasReceivedPacketQueue` 窗口（PORT-NET-021）。
+    window: ReceivedPacketWindow,
+    /// 源 `orderingReadIndex`/`orderingHeaps`（PORT-NET-022）。
+    ordered_rx: OrderedReceiveState,
+    /// 源 `acknowlegements`（`SendAcksState`：ACK 报文组装；PORT-NET-028）。
+    ack_state: SendAcksState,
+    /// 源 `ReliabilityLayer` 发送侧（`OrderingWriteState` + heap + 分片；PORT-NET-020/024）。
+    send_layer: SendLayerState,
+    /// 源 `splitPacketChannelList`（分片重组；PORT-NET-019）。
+    reassembler: SplitPacketReassembler,
+    /// 源 `pingAndClockDifferential` 等（PORT-NET-037）。
+    pings: PingTracker,
+    /// 源 `congestionManager.GetAndIncrementNextDatagramSequenceNumber`。
+    next_datagram_number: u32,
+    /// 源 `sendReliableMessageNumberIndex`。
+    next_reliable_message_number: u32,
+    /// 等待 ACK 的可靠消息（简化单表）。
+    pending: Vec<PendingReliable>,
+}
+
+impl RemoteReliability {
+    fn new() -> Self {
+        RemoteReliability {
+            window: ReceivedPacketWindow::new(),
+            ordered_rx: OrderedReceiveState::new(),
+            ack_state: SendAcksState::new(DEFAULT_MTU_SIZE),
+            send_layer: SendLayerState::new(DEFAULT_MTU_SIZE),
+            reassembler: SplitPacketReassembler::new(),
+            pings: PingTracker::default(),
+            next_datagram_number: 0,
+            next_reliable_message_number: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    fn next_datagram(&mut self) -> u32 {
+        let v = self.next_datagram_number & 0x00FF_FFFF;
+        self.next_datagram_number = (v + 1) & 0x00FF_FFFF;
+        v
+    }
+}
+
 /// 源 `RakPeer` 的最小真实实现（UDP）。
 pub struct UdpRakPeer {
     transport: Option<UdpTransport>,
@@ -87,27 +132,11 @@ pub struct UdpRakPeer {
     pub requested: RequestedConnectionQueue,
     /// 源 `banList`。
     pub ban_list: BanList,
-    /// 源 `pingAndClockDifferential` 等（本卡单连接模型）。
-    pub pings: PingTracker,
     producer: VecDeque<PeerEvent>,
     local_ip_list: [SystemAddress; MAXIMUM_NUMBER_OF_INTERNAL_IDS],
     now_ms: u32,
-    /// 源 `congestionManager.GetAndIncrementNextDatagramSequenceNumber`（本卡独立计数）。
-    next_datagram_number: u32,
-    /// 源 `sendReliableMessageNumberIndex`。
-    next_reliable_message_number: u32,
-    /// 源 `acknowlegements`（`SendAcksState`：ACK 报文组装）。
-    ack_state: SendAcksState,
-    /// 源 `hasReceivedPacketQueue` 窗口（PORT-NET-021）。
-    window: ReceivedPacketWindow,
-    /// 源 `orderingReadIndex`/`orderingHeaps`（PORT-NET-022）。
-    ordered_rx: OrderedReceiveState,
-    /// 源 `ReliabilityLayer` 发送侧（`OrderingWriteState` + heap + 分片；PORT-NET-020/024）。
-    send_layer: SendLayerState,
-    /// 源 `splitPacketChannelList`（分片重组；PORT-NET-019）。
-    reassembler: SplitPacketReassembler,
-    /// 等待 ACK 的可靠消息（简化单表）。
-    pending: Vec<PendingReliable>,
+    /// 每 remote 的可靠性层状态（key = (binary_address, port)）。
+    reliability: HashMap<(u32, u16), RemoteReliability>,
 }
 
 impl UdpRakPeer {
@@ -123,21 +152,13 @@ impl UdpRakPeer {
             peer: PeerConnectionState::new(0),
             requested: RequestedConnectionQueue::new(),
             ban_list: BanList::new(),
-            pings: PingTracker::default(),
             producer: VecDeque::new(),
             local_ip_list: [SystemAddress {
                 binary_address: 0,
                 port: 0,
             }; MAXIMUM_NUMBER_OF_INTERNAL_IDS],
             now_ms: 0,
-            next_datagram_number: 0,
-            next_reliable_message_number: 0,
-            ack_state: SendAcksState::new(DEFAULT_MTU_SIZE),
-            window: ReceivedPacketWindow::new(),
-            ordered_rx: OrderedReceiveState::new(),
-            send_layer: SendLayerState::new(DEFAULT_MTU_SIZE),
-            reassembler: SplitPacketReassembler::new(),
-            pending: Vec::new(),
+            reliability: HashMap::new(),
         }
     }
 
@@ -186,28 +207,46 @@ impl UdpRakPeer {
             }
         }
 
-        // 简化重发：超过 RESEND_TIMEOUT_MS 未 ACK 的可靠消息重新封装发送（源 resend list 的 nextActionTime 子集）
-        let expired: Vec<usize> = self
-            .pending
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| now_ms.wrapping_sub(p.sent_at) >= RESEND_TIMEOUT_MS)
-            .map(|(i, _)| i)
-            .collect();
-        for i in expired {
-            let p = self.pending[i].clone();
-            let datagram_number = self.next_datagram();
-            self.send_pending_with_datagram_number(&p, datagram_number);
-            if let Some(slot) = self.pending.get_mut(i) {
-                slot.datagram_number = datagram_number;
-                slot.sent_at = now_ms;
+        // 简化重发：对每个 remote 的 pending，超过 RESEND_TIMEOUT_MS 未 ACK 的可靠消息重新封装发送
+        let transport = &self.transport;
+        for state in self.reliability.values_mut() {
+            let expired: Vec<usize> = state
+                .pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| now_ms.wrapping_sub(p.sent_at) >= RESEND_TIMEOUT_MS)
+                .map(|(i, _)| i)
+                .collect();
+            for i in expired {
+                let p = state.pending[i].clone();
+                let datagram_number = state.next_datagram();
+                Self::send_pending_via(transport, &p, datagram_number);
+                if let Some(slot) = state.pending.get_mut(i) {
+                    slot.datagram_number = datagram_number;
+                    slot.sent_at = now_ms;
+                }
             }
         }
     }
 
-    /// 源 `Resend`/`Update` 重发路径的单条封装：用给定 datagram_number 重新序列化该 pending 内部包
-    /// （同 reliability/消息号/顺序索引/分片元数据/数据）并发送到原 target。
-    fn send_pending_with_datagram_number(&mut self, p: &PendingReliable, datagram_number: u32) {
+    fn remote_key(addr: SystemAddress) -> (u32, u16) {
+        (addr.binary_address, addr.port)
+    }
+
+    /// 取/建对端地址对应的可靠性层状态（源：每个 `RemoteSystemStruct` 内嵌一个 `reliabilityLayer`）。
+    fn remote_state_mut(&mut self, addr: SystemAddress) -> &mut RemoteReliability {
+        self.reliability
+            .entry(Self::remote_key(addr))
+            .or_insert_with(RemoteReliability::new)
+    }
+
+    /// 源 `Resend`/`Update` 重发路径的单条封装（不借用 self，便于遍历 remote 状态时调用）：
+    /// 用给定 datagram_number 重新序列化该 pending 内部包（同 reliability/消息号/顺序索引/分片元数据/数据）并发送。
+    fn send_pending_via(
+        transport: &Option<UdpTransport>,
+        p: &PendingReliable,
+        datagram_number: u32,
+    ) {
         let packet = InternalPacket {
             reliability: p.reliability,
             data_bit_length: p.data_bit_length,
@@ -227,16 +266,21 @@ impl UdpRakPeer {
         }
         .serialize(&mut bs);
         write_to_bit_stream(&packet, &mut bs);
-        self.send_raw(bs.data(), p.target);
+        if let Some(t) = transport {
+            let _ = t.send_to(bs.data(), p.target);
+        }
     }
 
-    /// 源 `HandleSocketReceiveFromConnectedPlayer` 的 NAK 路径（ReliabilityLayer.cpp:1704-1714 附近
-    /// `incomingNaks.Deserialize` → `Resend`）：对 NAK RangeList 覆盖的每个 pending 项**立即重发**，
-    /// 复用其原 `datagram_number`（不经 500ms 超时），并刷新 `sent_at`。
-    fn resend_nak_ranges(&mut self, ranges: &RangeList, now_ms: u32) {
+    /// 源 NAK 路径（触发立即重发，复用原 datagram_number；刷新 sent_at；PORT-NET-043/044）。
+    fn resend_nak_ranges(
+        state: &mut RemoteReliability,
+        transport: &Option<UdpTransport>,
+        ranges: &RangeList,
+        now_ms: u32,
+    ) {
         let mut matched: Vec<usize> = Vec::new();
         for &(min, max) in &ranges.ranges {
-            let mut in_range: Vec<(u32, usize)> = self
+            let mut in_range: Vec<(u32, usize)> = state
                 .pending
                 .iter()
                 .enumerate()
@@ -247,10 +291,10 @@ impl UdpRakPeer {
             matched.extend(in_range.into_iter().map(|(_, i)| i));
         }
         for i in matched {
-            let p = self.pending[i].clone();
+            let p = state.pending[i].clone();
             let datagram_number = p.datagram_number;
-            self.send_pending_with_datagram_number(&p, datagram_number);
-            if let Some(slot) = self.pending.get_mut(i) {
+            Self::send_pending_via(transport, &p, datagram_number);
+            if let Some(slot) = state.pending.get_mut(i) {
                 slot.sent_at = now_ms;
             }
         }
@@ -262,18 +306,10 @@ impl UdpRakPeer {
         }
     }
 
-    fn next_datagram(&mut self) -> u32 {
-        let v = self.next_datagram_number & 0x00FF_FFFF;
-        self.next_datagram_number = (v + 1) & 0x00FF_FFFF;
-        v
-    }
-
-    /// 把一条内部消息封装为单包 datagram（源 `ReliabilityLayer::Update` 的 datagram 组装 + `SendBitStream`）：
-    /// `DatagramHeaderFormat`（非 ACK/NAK）序列化 + `WriteToBitStreamFromInternalPacket` +
-    /// `UdpTransport::send_to`。`reliability` 为源枚举值（`RELIABLE=2`/`RELIABLE_ORDERED=3`/`UNRELIABLE=0`）。
-    /// 把一条内部消息经 `SendLayerState::send`（源 `ReliabilityLayer::Send` :1442-1586：
-    /// reliability/priority/channel 修正、分片与 reliability 升级、写索引分配、堆权重）封装为数据报发送：
+    /// 把一条内部消息经 `SendLayerState::send`（源 `ReliabilityLayer::Send` :1442-1586：reliability/priority/
+    /// channel 修正、分片与 reliability 升级、写索引分配、堆权重）封装为数据报发送：
     /// 每个分片（或整条消息）各自一个 datagram，且每片分配各自可靠消息号（源 `Update` :1957）。
+    /// 可靠性层状态取**目标对端**的 per-remote 状态（源每个 remoteSystem 内嵌 reliabilityLayer）。
     /// `priority` 为源枚举值（`IMMEDIATE_PRIORITY=0`/`HIGH_PRIORITY=1`）；返回是否有数据被接受。
     fn send_internal(
         &mut self,
@@ -284,7 +320,12 @@ impl UdpRakPeer {
         target: SystemAddress,
         now_ms: u32,
     ) -> bool {
-        let outcome = self.send_layer.send(
+        let transport = &self.transport;
+        let state = self
+            .reliability
+            .entry(Self::remote_key(target))
+            .or_insert_with(RemoteReliability::new);
+        let outcome = state.send_layer.send(
             (payload.len() * 8) as u32,
             priority,
             reliability,
@@ -297,7 +338,7 @@ impl UdpRakPeer {
         // 本卡发送即出队：从堆弹出对应数量（保持堆容量/权重偏好不因已发送消息而漂移；统计计数保留累计值，
         // 差异登记）。
         for _ in 0..outcome.chunks.len() {
-            let _ = self.send_layer.heap.pop();
+            let _ = state.send_layer.heap.pop();
         }
         let is_reliable = matches!(
             outcome.reliability,
@@ -311,13 +352,13 @@ impl UdpRakPeer {
         let sequencing_index = outcome.sequencing_index.unwrap_or(0);
         for chunk in &outcome.chunks {
             let message_number = if is_reliable {
-                let m = self.next_reliable_message_number & 0x00FF_FFFF;
-                self.next_reliable_message_number = (m + 1) & 0x00FF_FFFF;
+                let m = state.next_reliable_message_number & 0x00FF_FFFF;
+                state.next_reliable_message_number = (m + 1) & 0x00FF_FFFF;
                 m
             } else {
                 NO_MESSAGE_NUMBER
             };
-            let datagram_number = self.next_datagram();
+            let datagram_number = state.next_datagram();
             let packet = InternalPacket {
                 reliability: outcome.reliability,
                 data_bit_length: chunk.data_bit_length,
@@ -337,9 +378,11 @@ impl UdpRakPeer {
             }
             .serialize(&mut bs);
             write_to_bit_stream(&packet, &mut bs);
-            self.send_raw(bs.data(), target);
+            if let Some(t) = transport {
+                let _ = t.send_to(bs.data(), target);
+            }
             if is_reliable {
-                self.pending.push(PendingReliable {
+                state.pending.push(PendingReliable {
                     datagram_number,
                     message_number,
                     ordering_index,
@@ -459,10 +502,9 @@ impl UdpRakPeer {
     }
 
     /// 源 `ProcessNetworkPacket` → `ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer` →
-    /// `ReliabilityLayer::Receive` → 回调 `ProcessNetworkPacket` 的内部消息循环（本卡子集）：
-    /// 解析 `DatagramHeaderFormat`；ACK 走 `RangeList::deserialize` 移除等待项；NAK 忽略（等超时重发）；
-    /// 数据报回 ACK（`SendAcksState`）；循环 `CreateInternalPacketFromBitStream` → 去重窗口
-    /// （`ReceivedPacketWindow`）→ 有序/排序（`OrderedReceiveState`）→ `dispatch_payload`。
+    /// `ReliabilityLayer::Receive` → 回调 `ProcessNetworkPacket` 的内部消息循环（per-remote 状态）：
+    /// 解析 `DatagramHeaderFormat`；ACK 按 range 移除该 remote 的 pending；NAK 立即重发（复用原 datagram_number）；
+    /// 数据报回 ACK（`SendAcksState`）；循环 `CreateInternalPacketFromBitStream` → 去重窗口 → 有序/分片 → 分发。
     fn handle_connected_datagram(&mut self, data: &[u8], sender: SystemAddress, now_ms: u32) {
         let mut bs = BitStream::from_data(data);
         let Some(dhf) = DatagramHeaderFormat::deserialize(&mut bs) else {
@@ -471,87 +513,92 @@ impl UdpRakPeer {
         if !dhf.is_valid {
             return;
         }
-        if dhf.is_ack {
-            let mut ranges = RangeList::default();
-            if ranges.deserialize(&mut bs) {
-                for &(min, max) in &ranges.ranges {
-                    let mut dn = min;
-                    loop {
-                        self.pending.retain(|p| p.datagram_number != dn);
-                        if dn == max {
-                            break;
+        {
+            let transport = &self.transport;
+            let state = self
+                .reliability
+                .entry(Self::remote_key(sender))
+                .or_insert_with(RemoteReliability::new);
+            if dhf.is_ack {
+                let mut ranges = RangeList::default();
+                if ranges.deserialize(&mut bs) {
+                    for &(min, max) in &ranges.ranges {
+                        let mut dn = min;
+                        loop {
+                            state.pending.retain(|p| p.datagram_number != dn);
+                            if dn == max {
+                                break;
+                            }
+                            dn = (dn + 1) & 0x00FF_FFFF;
                         }
-                        dn = (dn + 1) & 0x00FF_FFFF;
                     }
                 }
+                return;
             }
-            return;
-        }
-        if dhf.is_nak {
-            let mut ranges = RangeList::default();
-            if ranges.deserialize(&mut bs) {
-                self.resend_nak_ranges(&ranges, now_ms);
+            if dhf.is_nak {
+                let mut ranges = RangeList::default();
+                if ranges.deserialize(&mut bs) {
+                    Self::resend_nak_ranges(state, transport, &ranges, now_ms);
+                }
+                return;
             }
-            return;
-        }
-        // 回 ACK（源 `SendAcknowledgementPacket` + `SendACKs`）
-        self.ack_state.insert_acknowledgement(dhf.datagram_number);
-        let frames = self.ack_state.send_acks(now_ms as u64);
-        for frame in &frames {
-            self.send_raw(frame, sender);
+            // 回 ACK（源 `SendAcknowledgementPacket` + `SendACKs`）
+            state.ack_state.insert_acknowledgement(dhf.datagram_number);
+            let frames = state.ack_state.send_acks(now_ms as u64);
+            for frame in &frames {
+                if let Some(t) = transport {
+                    let _ = t.send_to(frame, sender);
+                }
+            }
         }
         while let Some(packet) = create_internal_packet_from_bit_stream(&mut bs) {
             self.deliver_internal_packet(packet, sender, now_ms);
         }
     }
 
-    /// 源 `HandleSocketReceiveFromConnectedPlayer` 的可靠/有序/分片接收状态（PORT-NET-019/021/022）接线：
+    /// 源 `HandleSocketReceiveFromConnectedPlayer` 的可靠/有序/分片接收状态（per-remote）：
     /// 分片（`split_packet_count > 0`）：窗口去重后 `SplitPacketReassembler::insert_packet` →
-    /// `build_packet` 完整则重组包走有序/分发；非分片：窗口去重 → 有序/排序 → 分发。
+    /// `build_packet` 完整则重组包进入有序/分发；非分片：窗口去重 → 有序/排序 → 分发。
     fn deliver_internal_packet(
         &mut self,
         packet: InternalPacket,
         sender: SystemAddress,
         now_ms: u32,
     ) {
-        if packet.split_packet_count > 0 {
-            let result = self.window.process_packet(
-                packet.reliability,
-                packet.ordering_channel,
-                packet.reliable_message_number,
-            );
-            if result != ReceiveWindowResult::Accepted {
-                return;
+        let payloads: Vec<Vec<u8>> = {
+            let state = self.remote_state_mut(sender);
+            let processed = if packet.split_packet_count > 0 {
+                let result = state.window.process_packet(
+                    packet.reliability,
+                    packet.ordering_channel,
+                    packet.reliable_message_number,
+                );
+                if result != ReceiveWindowResult::Accepted {
+                    return;
+                }
+                let id = packet.split_packet_id;
+                state.reassembler.insert_packet(packet, now_ms as u64);
+                state.reassembler.build_packet(id, now_ms as u64)
+            } else {
+                let result = state.window.process_packet(
+                    packet.reliability,
+                    packet.ordering_channel,
+                    packet.reliable_message_number,
+                );
+                if result != ReceiveWindowResult::Accepted {
+                    return;
+                }
+                Some(packet)
+            };
+            let mut out = Vec::new();
+            if let Some(full) = processed {
+                let action = state.ordered_rx.process(full.clone());
+                match action {
+                    OrderedReceiveAction::NotHandled => out.push(full.data),
+                    _ => out.extend(state.ordered_rx.take_output().into_iter().map(|p| p.data)),
+                }
             }
-            let id = packet.split_packet_id;
-            self.reassembler.insert_packet(packet, now_ms as u64);
-            if let Some(full) = self.reassembler.build_packet(id, now_ms as u64) {
-                self.deliver_ordered(full, sender, now_ms);
-            }
-            return;
-        }
-        let result = self.window.process_packet(
-            packet.reliability,
-            packet.ordering_channel,
-            packet.reliable_message_number,
-        );
-        if result != ReceiveWindowResult::Accepted {
-            return;
-        }
-        self.deliver_ordered(packet, sender, now_ms);
-    }
-
-    /// 源 `OrderedReceiveState` 交付（PORT-NET-022）→ 投递 payload 到 `dispatch_payload`。
-    fn deliver_ordered(&mut self, packet: InternalPacket, sender: SystemAddress, now_ms: u32) {
-        let action = self.ordered_rx.process(packet.clone());
-        let payloads: Vec<Vec<u8>> = match action {
-            OrderedReceiveAction::NotHandled => vec![packet.data.clone()],
-            _ => self
-                .ordered_rx
-                .take_output()
-                .into_iter()
-                .map(|p| p.data)
-                .collect(),
+            out
         };
         for payload in payloads {
             self.dispatch_payload(&payload, sender, now_ms);
@@ -705,15 +752,20 @@ impl UdpRakPeer {
         let mode = index
             .map(|i| self.peer.remote_systems[i].connect_mode)
             .unwrap_or(ConnectMode::NoAction);
-        let Some(result) = handle_connection_request_accepted(
-            data,
-            mode,
-            false,
-            sender,
-            &self.local_ip_list,
-            now_ms as u64,
-            &mut self.pings,
-        ) else {
+        let ip_list = self.local_ip_list;
+        let result = {
+            let state = self.remote_state_mut(sender);
+            handle_connection_request_accepted(
+                data,
+                mode,
+                false,
+                sender,
+                &ip_list,
+                now_ms as u64,
+                &mut state.pings,
+            )
+        };
+        let Some(result) = result else {
             return;
         };
         if !result.allowed {
@@ -916,23 +968,27 @@ mod nak_tests {
             port: rx_port,
         };
         let payload = vec![129u8, 1, 2, 3];
-        peer.pending.push(PendingReliable {
-            datagram_number: 7,
-            message_number: 3,
-            ordering_index: 0,
-            sequencing_index: 0,
-            payload: payload.clone(),
-            data_bit_length: 32,
-            reliability: RELIABLE,
-            ordering_channel: 0,
-            split_packet_count: 0,
-            split_packet_id: 0,
-            split_packet_index: 0,
-            target,
-            sent_at: 1000,
-        });
-        // 从另一 socket 发送 NAK（覆盖 datagram 7）
-        let sender = UdpTransport::bind(0).expect("sender");
+        let key = (0x0100_007Fu32, rx_port);
+        peer.reliability
+            .entry(key)
+            .or_insert_with(RemoteReliability::new)
+            .pending
+            .push(PendingReliable {
+                datagram_number: 7,
+                message_number: 3,
+                ordering_index: 0,
+                sequencing_index: 0,
+                payload: payload.clone(),
+                data_bit_length: 32,
+                reliability: RELIABLE,
+                ordering_channel: 0,
+                split_packet_count: 0,
+                split_packet_id: 0,
+                split_packet_index: 0,
+                target,
+                sent_at: 1000,
+            });
+        // 由对端（rx，即 pending 的 target / per-remote key）发送 NAK（覆盖 datagram 7）
         let mut ranges = RangeList::default();
         ranges.insert(7);
         let (nak, _bits) = serialize_nak(&mut ranges, 1200 * 8);
@@ -940,7 +996,7 @@ mod nak_tests {
             binary_address: 0x0100_007F,
             port: peer_port,
         };
-        sender.send_to(&nak, peer_addr).expect("send nak");
+        rx.send_to(&nak, peer_addr).expect("send nak");
 
         let mut buf = [0u8; 2048];
         let mut received: Option<usize> = None;
@@ -963,8 +1019,9 @@ mod nak_tests {
         assert_eq!(pkt.reliability, RELIABLE);
         assert_eq!(pkt.data, payload);
         // pending 保留（未 ACK），sent_at 被刷新为处理 NAK 时的 now
-        assert_eq!(peer.pending.len(), 1);
-        assert_eq!(peer.pending[0].sent_at, 1000);
+        let state = peer.reliability.get(&key).expect("remote state");
+        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.pending[0].sent_at, 1000);
     }
 
     #[test]
@@ -973,7 +1030,12 @@ mod nak_tests {
         assert!(peer.startup(4, 0));
         let mut ranges = RangeList::default();
         ranges.insert(99);
-        peer.resend_nak_ranges(&ranges, 1000);
-        assert!(peer.pending.is_empty());
+        let key = (0x0100_007Fu32, 1u16);
+        let state = peer
+            .reliability
+            .entry(key)
+            .or_insert_with(RemoteReliability::new);
+        UdpRakPeer::resend_nak_ranges(state, &peer.transport, &ranges, 1000);
+        assert!(peer.reliability[&key].pending.is_empty());
     }
 }

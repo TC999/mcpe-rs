@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-043 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + `SendLayerState` 分片 + `SplitPacketReassembler` 重组 + NAK 即时重发）；多消息打包/NAK 生成/每 remote 状态/主循环待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-044 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + `SendLayerState` 分片 + `SplitPacketReassembler` 重组 + NAK 即时重发 + per-remote 状态多连接）；多消息打包/NAK 生成/主循环待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1876,3 +1876,15 @@
 | 测试 | `mc-net --lib` 155/155（新增 nak_tests 2：原号重发/data 保真/sent_at 刷新/无匹配不重发）；`udp_peer` 集成 1/1；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 仅处理收到的 NAK（不生成 NAK/不做丢包检测）；按 datagram_number 匹配 pending（一消息/片一 datagram）；超时重发仍新 datagram 号 |
 | 后续 | PORT-NET-044：每 remote 状态（多连接）+ NAK 生成（丢包检测），或 Update 多消息打包/DatagramAssembly，或 RunUpdateCycle 主循环 + RakNetInstance 接线 |
+
+---
+
+## M5 证据（PORT-NET-044 · 可靠性层状态 per-remote 化（多连接隔离），L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`UdpRakPeer` 可靠性状态迁入 per-remote `RemoteReliability`（HashMap key=(ip,port)） |
+| 行为 | window/ordered_rx/ack_state/send_layer/reassembler/pings/next_datagram/next_reliable_message_number/pending 按对端地址分桶；发送按 target、接收/ACK/NAK/重发按 sender；`handle_connection_accepted` 用该 remote 的 pings；超时重发遍历全部 remote |
+| 测试 | `udp_peer` 集成 2/2（新增多连接：1 server + 2 clients 握手、事件 guid、各自 payload、单播回发隔离）；`mc-net --lib` 155/155；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | remote 桶在槽位释放/重连时不清空；`pings` 不再是 pub；源 reliabilityLayer 完整状态（congestionManager/resendList/datagramHistory/acknowlegements 统计）仍未建模 |
+| 后续 | PORT-NET-045：NAK 生成（丢包检测）或 Update 多消息打包（DatagramAssembly）或 RunUpdateCycle 主循环 + RakNetInstance 接线 |

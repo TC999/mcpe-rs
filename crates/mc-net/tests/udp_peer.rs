@@ -253,3 +253,157 @@ fn two_peers_complete_handshake_and_ping_over_loopback() {
         "500-byte payload should follow in order"
     );
 }
+
+/// 多连接：一个 server + 两个 client 各自独立握手，服务器的 per-remote 可靠性状态互不干扰。
+#[test]
+fn two_clients_share_one_server_with_isolated_reliability_state() {
+    let mut server = UdpRakPeer::new(1001);
+    assert!(server.startup(8, 0));
+    server.set_maximum_incoming_connections(8);
+    let server_port = server.local_port().expect("server port");
+
+    let mut a = UdpRakPeer::new(2002);
+    assert!(a.startup(4, 0));
+    assert!(a.connect("127.0.0.1", server_port));
+    let mut b = UdpRakPeer::new(3003);
+    assert!(b.startup(4, 0));
+    assert!(b.connect("127.0.0.1", server_port));
+
+    let mut connected = false;
+    for tick in 0..400u32 {
+        let now = 1000 + tick * 10;
+        a.update(now);
+        b.update(now);
+        server.update(now);
+        let a_ok = a.peer.remote_systems[0].connect_mode == ConnectMode::Connected;
+        let b_ok = b.peer.remote_systems[0].connect_mode == ConnectMode::Connected;
+        let server_ok = server
+            .peer
+            .remote_systems
+            .iter()
+            .filter(|rs| rs.is_active && rs.connect_mode == ConnectMode::Connected)
+            .count()
+            == 2;
+        if a_ok && b_ok && server_ok {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        connected,
+        "both clients should connect: server_remotes={:?} a={:?} b={:?}",
+        server.peer.remote_systems, a.peer.remote_systems[0], b.peer.remote_systems[0]
+    );
+
+    // 握手事件：server 收到两个 NEW_INCOMING_CONNECTION（guid 2002 / 3003）
+    let mut incoming_guids: Vec<u64> = Vec::new();
+    while let Some(ev) = server.receive() {
+        if ev.data.first() == Some(&message_id::ID_NEW_INCOMING_CONNECTION) {
+            incoming_guids.push(ev.guid);
+        }
+    }
+    assert!(
+        incoming_guids.contains(&2002),
+        "server saw client A guid: {incoming_guids:?}"
+    );
+    assert!(
+        incoming_guids.contains(&3003),
+        "server saw client B guid: {incoming_guids:?}"
+    );
+    while a.receive().is_some() {}
+    while b.receive().is_some() {}
+
+    // client A、B 各发一条 ReliableOrdered 给 server
+    assert!(a.send(
+        &[129u8, 1],
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(1001),
+        false
+    ));
+    assert!(b.send(
+        &[129u8, 2],
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(1001),
+        false
+    ));
+    let mut server_msgs: Vec<(u64, Vec<u8>)> = Vec::new();
+    for tick in 400..800u32 {
+        let now = 1000 + tick * 10;
+        a.update(now);
+        b.update(now);
+        server.update(now);
+        while let Some(ev) = server.receive() {
+            if ev.data.first() == Some(&129) {
+                server_msgs.push((ev.guid, ev.data));
+            }
+        }
+        if server_msgs.len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(server_msgs.len(), 2, "server got both client payloads");
+    assert!(
+        server_msgs.contains(&(2002, vec![129u8, 1])),
+        "A payload+guid: {server_msgs:?}"
+    );
+    assert!(
+        server_msgs.contains(&(3003, vec![129u8, 2])),
+        "B payload+guid: {server_msgs:?}"
+    );
+
+    // server 分别单播回发 → 各自只有目标 client 收到
+    assert!(server.send(
+        &[129u8, 11],
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(2002),
+        false
+    ));
+    assert!(server.send(
+        &[129u8, 12],
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(3003),
+        false
+    ));
+    let mut a_msgs: Vec<Vec<u8>> = Vec::new();
+    let mut b_msgs: Vec<Vec<u8>> = Vec::new();
+    for tick in 800..1200u32 {
+        let now = 1000 + tick * 10;
+        a.update(now);
+        b.update(now);
+        server.update(now);
+        while let Some(ev) = a.receive() {
+            if ev.data.first() == Some(&129) {
+                a_msgs.push(ev.data);
+            }
+        }
+        while let Some(ev) = b.receive() {
+            if ev.data.first() == Some(&129) {
+                b_msgs.push(ev.data);
+            }
+        }
+        if !a_msgs.is_empty() && !b_msgs.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        a_msgs,
+        vec![vec![129u8, 11]],
+        "A got only its unicast reply"
+    );
+    assert_eq!(
+        b_msgs,
+        vec![vec![129u8, 12]],
+        "B got only its unicast reply"
+    );
+}

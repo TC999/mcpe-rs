@@ -76,6 +76,13 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
     fn on_disconnect(&mut self, _guid: u64) {
         self.disconnected = true;
     }
+
+    /// 源 `ClientSideNetworkHandler::handle(LoginStatusPacket*)`（:116-134）：
+    /// Success → `raknetInstance->setIsLoggedIn(true)`（由 `RakNetInstance::run_events` 置位，差异登记）；
+    /// ClientOld/ServerOld → 记录断开屏幕文本（UI 未移植，差异登记）。
+    fn handle_login_status(&mut self, _source: u64, packet: &LoginStatusPacket) {
+        self.handler.handle_login_status(packet);
+    }
 }
 
 /// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
@@ -111,6 +118,9 @@ pub struct ClientSideNetworkHandler {
     request_next_chunk_index_list: Vec<IntPair>,
     /// 源 `chunksLoaded[NumRequestChunks]`。
     chunks_loaded: Vec<bool>,
+    /// 源 `minecraft->setScreen(new DisconnectionScreen(text))`（:122-133）的文本侧记录：
+    /// 仅 LoginStatus 失败时写入；UI 未移植（差异登记）。
+    pub disconnection_message: Option<String>,
 }
 
 impl Default for ClientSideNetworkHandler {
@@ -130,6 +140,7 @@ impl ClientSideNetworkHandler {
             request_next_chunk_index: 0,
             request_next_chunk_index_list: Vec::new(),
             chunks_loaded: Vec::new(),
+            disconnection_message: None,
         };
         h.clear_chunks_loaded();
         h
@@ -217,6 +228,24 @@ impl ClientSideNetworkHandler {
         }));
         self.arrange_request_chunk_order(player_pos);
         self.request_next_chunk(sink);
+    }
+
+    /// 源 `handle(LoginStatusPacket*)`（ClientSideNetworkHandler.cpp:116-134）。
+    ///
+    /// `Success` → `raknetInstance->setIsLoggedIn(true)`（本函数返回 true；实际置位由
+    /// `RakNetInstance::run_events` 在派发后完成）；`Failed_ClientOld` / `Failed_ServerOld` →
+    /// 记录断开屏幕文本；其它状态无动作。
+    pub fn handle_login_status(&mut self, packet: &LoginStatusPacket) -> bool {
+        if packet.status == login_status::SUCCESS {
+            return true;
+        }
+        if packet.status == login_status::FAILED_CLIENT_OLD {
+            self.disconnection_message = Some("Could not connect: Outdated client!".to_string());
+        }
+        if packet.status == login_status::FAILED_SERVER_OLD {
+            self.disconnection_message = Some("Could not connect: Outdated server!".to_string());
+        }
+        false
     }
 
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载区块直接
@@ -624,5 +653,57 @@ mod tests {
             }
             other => panic!("expected LoginPacket, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn handle_login_status_success_and_failure_screens() {
+        let mut h = ClientSideNetworkHandler::new();
+        // 源 :117-120：Success → setIsLoggedIn(true) 并返回，不设屏幕
+        assert!(h.handle_login_status(&LoginStatusPacket {
+            status: login_status::SUCCESS
+        }));
+        assert_eq!(h.disconnection_message, None);
+
+        // 源 :122-127：ClientOld → Outdated client!
+        assert!(!h.handle_login_status(&LoginStatusPacket {
+            status: login_status::FAILED_CLIENT_OLD
+        }));
+        assert_eq!(
+            h.disconnection_message.as_deref(),
+            Some("Could not connect: Outdated client!")
+        );
+
+        // 源 :128-133：ServerOld → Outdated server!
+        assert!(!h.handle_login_status(&LoginStatusPacket {
+            status: login_status::FAILED_SERVER_OLD
+        }));
+        assert_eq!(
+            h.disconnection_message.as_deref(),
+            Some("Could not connect: Outdated server!")
+        );
+
+        // 未知状态：源无处理，保持原屏幕文本
+        assert!(!h.handle_login_status(&LoginStatusPacket { status: 99 }));
+        assert_eq!(
+            h.disconnection_message.as_deref(),
+            Some("Could not connect: Outdated server!")
+        );
+    }
+
+    #[test]
+    fn client_network_callback_forwards_login_status() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Steve");
+        cb.handle_login_status(
+            1001,
+            &LoginStatusPacket {
+                status: login_status::FAILED_CLIENT_OLD,
+            },
+        );
+        assert_eq!(
+            cb.handler.disconnection_message.as_deref(),
+            Some("Could not connect: Outdated client!")
+        );
     }
 }

@@ -8,7 +8,9 @@
 //! 其余处理（`handle(Login/Ready/...)`、`getAddPacketFromEntity`、`entityAdded/Removed`、
 //! `onDisconnect` 的等级移除流程）依赖尚未移植的服务端实体与菜单系统，留到后续卡。
 
+use crate::net_event_callback::NetEventCallback;
 use crate::packet::*;
+use mc_core::consts::{NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION, NETWORK_PROTOCOL_VERSION};
 use mc_world::entity::mob::player::Player;
 use mc_world::level::Level;
 
@@ -22,6 +24,9 @@ pub trait ServerPacketSink {
     /// `redistributePacket` 的 `Send(..., fromPlayer, true)`：广播给除 `except` 外的客户端
     /// （`except` 为服务器自身 GUID 时等价于发送给所有客户端）。
     fn send_except(&mut self, packet: Packet, except: u64);
+
+    /// 源 `rakPeer->Send(bitStream, ..., guid, false)`：单播给指定客户端。
+    fn send_to(&mut self, guid: u64, packet: Packet);
 }
 
 /// 源 `ServerSideNetworkHandler`（ServerSideNetworkHandler.h:22-93）的广播侧子集。
@@ -149,6 +154,73 @@ impl ServerSideNetworkHandler {
 
     /// 源 `onNewClient(const RakNetGUID& clientGuid)`（:137-140）：仅日志。
     pub fn on_new_client(&self, _client_guid: u64) {}
+
+    /// 源 `handle(const RakNetGUID& source, LoginPacket* packet)`（:171-192）的前置检查、
+    /// 版本判定与 `LoginStatusPacket` 单播回应子集。
+    ///
+    /// 源在 `Success` 之后继续：`new ServerPlayer`、`gameMode->initAbilities`、设置 `owner/name`、
+    /// 入 `_pendingPlayers`、`getCubes` 抬升与 `moveTo`、单播 `StartGamePacket`；这些依赖尚未移植的
+    /// ServerPlayer / Level 碰撞接口，留到后续卡（差异登记）。
+    ///
+    /// `level` 对应源成员 `Level* level`（`None` = NULL）。返回 `None` 表示前置检查拦截未回应；
+    /// `Some(status)` 表示已向 `source` 单播回应该状态。
+    pub fn handle_login(
+        &mut self,
+        level: Option<&Level>,
+        source: u64,
+        packet: &LoginPacket,
+        sink: &mut dyn ServerPacketSink,
+    ) -> Option<i32> {
+        level?;
+        if !self.allow_incoming {
+            return None;
+        }
+        // 源 :182-185：oldClient 优先于 oldServer。
+        let old_client = packet.client_network_version < NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION;
+        let old_server = packet.client_network_lowest_supported_version > NETWORK_PROTOCOL_VERSION;
+        let status = if old_client || old_server {
+            if old_client {
+                login_status::FAILED_CLIENT_OLD
+            } else {
+                login_status::FAILED_SERVER_OLD
+            }
+        } else {
+            login_status::SUCCESS
+        };
+        sink.send_to(source, Packet::LoginStatus(LoginStatusPacket { status }));
+        Some(status)
+    }
+}
+
+/// 把 `ServerSideNetworkHandler` 接到 `NetEventCallback` 回调面的适配器（PORT-NET-054）。
+///
+/// 源 `ServerSideNetworkHandler` 直接继承 `NetEventCallback`；Rust 版以参数注入 `ServerPacketSink`
+/// 与关卡引用（`level` 对应源成员 `Level* level`，`None` 对应 NULL）。
+pub struct ServerNetworkCallback<'a> {
+    pub handler: &'a mut ServerSideNetworkHandler,
+    pub sink: &'a mut dyn ServerPacketSink,
+    pub level: Option<&'a Level>,
+}
+
+impl<'a> ServerNetworkCallback<'a> {
+    pub fn new(
+        handler: &'a mut ServerSideNetworkHandler,
+        sink: &'a mut dyn ServerPacketSink,
+        level: Option<&'a Level>,
+    ) -> Self {
+        ServerNetworkCallback {
+            handler,
+            sink,
+            level,
+        }
+    }
+}
+
+impl NetEventCallback for ServerNetworkCallback<'_> {
+    fn handle_login(&mut self, source: u64, packet: &LoginPacket) {
+        self.handler
+            .handle_login(self.level, source, packet, &mut *self.sink);
+    }
 }
 
 #[cfg(test)]
@@ -160,12 +232,14 @@ mod tests {
     struct RecordSink {
         all: Vec<Packet>,
         except: Vec<(u64, Packet)>,
+        to: Vec<(u64, Packet)>,
     }
     impl RecordSink {
         fn new() -> Self {
             RecordSink {
                 all: Vec::new(),
                 except: Vec::new(),
+                to: Vec::new(),
             }
         }
     }
@@ -175,6 +249,9 @@ mod tests {
         }
         fn send_except(&mut self, packet: Packet, except: u64) {
             self.except.push((except, packet));
+        }
+        fn send_to(&mut self, guid: u64, packet: Packet) {
+            self.to.push((guid, packet));
         }
     }
 
@@ -320,5 +397,74 @@ mod tests {
     fn on_new_client_is_noop() {
         let h = ServerSideNetworkHandler::new();
         h.on_new_client(12345);
+    }
+
+    #[test]
+    fn handle_login_requires_level_and_allow_incoming() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut sink = RecordSink::new();
+        let level = Level::new();
+        let login = LoginPacket {
+            client_name: "Steve".to_string(),
+            client_network_version: NETWORK_PROTOCOL_VERSION,
+            client_network_lowest_supported_version: NETWORK_PROTOCOL_VERSION,
+        };
+        // 源 :173 `if (!level) return;`
+        assert_eq!(h.handle_login(None, 22, &login, &mut sink), None);
+        assert!(sink.to.is_empty());
+        // 源 :174 `if (!_allowIncoming) return;`
+        assert_eq!(h.handle_login(Some(&level), 22, &login, &mut sink), None);
+        assert!(sink.to.is_empty());
+        h.allow_incoming_connections(true);
+        assert_eq!(
+            h.handle_login(Some(&level), 22, &login, &mut sink),
+            Some(login_status::SUCCESS)
+        );
+        assert_eq!(sink.to.len(), 1);
+        let (guid, packet) = &sink.to[0];
+        assert_eq!(*guid, 22, "回应必须单播给 source");
+        match packet {
+            Packet::LoginStatus(p) => assert_eq!(p.status, login_status::SUCCESS),
+            other => panic!("expected LoginStatus, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn handle_login_version_decision_matrix() {
+        let mut h = ServerSideNetworkHandler::new();
+        h.allow_incoming_connections(true);
+        let level = Level::new();
+        let mut sink = RecordSink::new();
+        let login = |version: i32, lowest: i32| LoginPacket {
+            client_name: "Steve".to_string(),
+            client_network_version: version,
+            client_network_lowest_supported_version: lowest,
+        };
+        let lo = NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION;
+        let hi = NETWORK_PROTOCOL_VERSION;
+        // (clientNetworkVersion, clientNetworkLowestSupportedVersion, expected)
+        let cases = [
+            (lo - 1, hi, login_status::FAILED_CLIENT_OLD),
+            (hi, hi + 1, login_status::FAILED_SERVER_OLD),
+            (lo - 1, hi + 1, login_status::FAILED_CLIENT_OLD),
+            (lo, hi, login_status::SUCCESS),
+            (hi, lo, login_status::SUCCESS),
+        ];
+        for (i, (version, lowest, expected)) in cases.iter().enumerate() {
+            let source = 100 + i as u64;
+            assert_eq!(
+                h.handle_login(Some(&level), source, &login(*version, *lowest), &mut sink),
+                Some(*expected),
+                "case {i}: version={version} lowest={lowest}"
+            );
+        }
+        assert_eq!(sink.to.len(), cases.len());
+        for (i, (guid, packet)) in sink.to.iter().enumerate() {
+            assert_eq!(*guid, 100 + i as u64);
+            match packet {
+                Packet::LoginStatus(p) => assert_eq!(p.status, cases[i].2),
+                other => panic!("expected LoginStatus, got {other:?}"),
+            }
+        }
     }
 }

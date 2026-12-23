@@ -13,7 +13,7 @@
 
 use crate::bitstream::BitStream;
 use crate::net_event_callback::NetEventCallback;
-use crate::packet::{create_packet, packet_id, Packet};
+use crate::packet::{create_packet, login_status, packet_id, Packet};
 
 /// 源 `APP_VERSION_STRING`（AppConstants.h）= "Demo"；`APP_IDENTIFIER = "MCCPP;" APP_VERSION_STRING ";"`
 /// （RakNetInstance.cpp:12）。
@@ -349,7 +349,18 @@ impl RakNetInstance {
                         if let Some(mut packet) = create_packet(packet_id) {
                             let mut bs = BitStream::from_data(payload);
                             packet.read(&mut bs);
+                            // 源 `ClientSideNetworkHandler::handle(LoginStatusPacket*)`（:116-120）：
+                            // Success → `raknetInstance->setIsLoggedIn(true)`。Rust 借用限制下由
+                            // run_events 在派发后置位（差异登记，PORT-NET-054）。
+                            let login_success = matches!(
+                                &packet,
+                                Packet::LoginStatus(p)
+                                    if !self.is_server && p.status == login_status::SUCCESS
+                            );
                             packet.handle(event.guid, cb);
+                            if login_success {
+                                self.set_is_logged_in(true);
+                            }
                         }
                     }
                 }

@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-12（**M4 推进中**：PORT-WORLD-025 物品核心 + PORT-WORLD-026 ItemInstance 完成并对拍；golden files=168（item/cases.json + item/instance_cases.json），generator=golden@PORT-WORLD-025；分支 m4/singleplayer-core-loop）
+ > 最后更新：2026-12-24（**M5 推进中**：PORT-NET-054 登录闭环（服务端 LoginPacket 版本校验 + LoginStatus 单播回发 + 客户端 is_logged_in）完成；golden files=203；分支 m4/singleplayer-core-loop）
 
 ## 总览
 
@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001..011：BitStream + 全部包 codec + createPacket + NetEventCallback + 客户端/服务端处理器子集 + ADR-002（自研 RakNet 子集）+ RakNetInstance 协议无关层；下一步 NET-012 RakNet 协议子集（阶段 2）|
+ | M5 | 联机 | 🟡 进行中 | PORT-NET-001..054：BitStream + 全部包 codec + createPacket + NetEventCallback + 客户端/服务端处理器子集 + ADR-002（自研 RakNet 子集）+ 阶段 3 UDP/RakNetInstance 接线（握手/可靠性/心跳/广播/登录闭环）；下一步 NET-055 ServerSideNetworkHandler handle_ready 或 ServerPlayer/pending/StartGame |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-053 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）+ `ClientNetworkCallback`（ClientSideNetworkHandler → NetEventCallback，LoginPacket 端到端）；server 侧 handler 与更多包处理待接 |
+ | RakNet 传输 | mc-net | 🟡 | PORT-NET-054 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）+ `ClientNetworkCallback` + `ServerNetworkCallback`/`handle_login`（版本校验 + LoginStatus 单播）+ 客户端 LoginStatus 闭环（`is_logged_in`）；更多包处理待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1993,3 +1993,15 @@
 | 测试 | `mc-net --lib` 165/165（新增 client_network_callback_wires_on_connect_and_flags）；`raknet_instance_handlers` 1/1；`raknet_instance_udp` 1/1；`raknet_instance_packets` 2/2；`udp_peer` 2/2；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 适配器而非直接 impl（sink/user_name 注入）；on_disconnect 仅置标志（无 level 清理/GUI 消息）；其余 handle_* 包处理未经适配器接入 |
 | 后续 | PORT-NET-054：ServerSideNetworkHandler 的 handle_login/handle_ready 或 client handle_login_status 的 is_logged_in 闭环 |
+
+---
+
+## M5 证据（PORT-NET-054 · 服务端登录入口 + 客户端 LoginStatus 闭环，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`ServerSideNetworkHandler::handle_login`（版本校验 + LoginStatus 单播）+ `ServerNetworkCallback` 适配器；`ClientSideNetworkHandler::handle_login_status` + `run_events` 登录置位 |
+| 行为 | 前置检查（level/allow_incoming）→ oldClient/oldServer 判定（oldClient 优先）→ `send_to(source, LoginStatus)`；客户端 Success → `is_logged_in=true`、失败 → `disconnection_message` 文本；状态包始终放行、登录后非状态包放行 |
+| 测试 | `mc-net --lib` **169/169**（新增 4）；`raknet_instance_handlers` **2/2**（新增 `login_status_closes_loop_and_gates_user_packets`）；`cargo test -p mc-net` 全绿 |
+| 差异 | `ServerPacketSink` 新增 `send_to`；Success 后 ServerPlayer/pending/StartGame 分支未移植；`set_is_logged_in(true)` 由 `run_events` 在派发后执行；断开屏幕仅记录文本 |
+| 后续 | PORT-NET-055：ServerSideNetworkHandler `handle_ready`（onReady_ClientGeneration）/ Login Success 后 ServerPlayer/pending/StartGame |

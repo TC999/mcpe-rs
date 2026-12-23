@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-048 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包）；RakNetInstance 端到端接线待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-049 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包）+ `RakNetInstance` 端到端（host/connect/announce/run_events loopback）；Packet 级 send/上层 handler 待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1936,3 +1936,14 @@
 | 测试 | `mc-net --lib` 161/161（新增 packing_tests 1：3 条 ReliableOrdered 小消息 → 1 datagram 3 个包按序；remote_health_tests 心跳测试改为多包解析）；`udp_peer` 集成 2/2；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 未用 DatagramAssembly 结构（手动等价位预算）；无 datagramHistory/带宽统计/数据报 flags；budget=congestion_mtu*8；`_now_ms` 参数未用（pending sent_at 在 flush 时填） |
 | 后续 | PORT-NET-049：RakNetInstance 端到端接线（host/connect/announce/run_events + UdpRakPeer loopback）或 RunUpdateCycle 剩余分支 |
+
+---
+
+## M5 证据（PORT-NET-049 · RakNetInstance + UdpRakPeer 端到端集成，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`RakNetInstance`（host/connect/announce_server/run_events）驱动真实 `UdpRakPeer` loopback |
+| 测试 | 新 `tests/raknet_instance_udp.rs` 1/1：on_connect(1001)/on_new_client(2002)/server_guid/unable=0；announce_server+ping → run_events 填充 available_servers（name "Test Server"、port）；`mc-net --lib` 161/161；`udp_peer` 集成 2/2；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | 未测 Packet 级 send/send_to（需上层 handler）；未测 255.255.255.255 广播 ping_for_hosts（用单播 ping 走同一 UNCONNECTED_PONG 路径）；未测 on_disconnect |
+| 后续 | PORT-NET-050：Packet 级 send/send_to 端到端或 RunUpdateCycle 剩余分支（IsDeadConnection/DISCONNECT 状态机） |

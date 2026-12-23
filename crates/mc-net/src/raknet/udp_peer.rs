@@ -775,6 +775,39 @@ impl UdpRakPeer {
             {
                 self.handle_new_incoming_connection(payload, sender);
             }
+            // 源 ProcessNetworkPacket :5556-5573：ID_CONNECTED_PING（byteSize == 1+8）→ 回
+            // ID_CONNECTED_PONG + sendPingTime + GetTime()（SendImmediate IMMEDIATE_PRIORITY, UNRELIABLE）；
+            // 不投递给用户。
+            message_id::ID_CONNECTED_PING => {
+                if mode == ConnectMode::Connected && payload.len() == 1 + 8 {
+                    let mut bs = BitStream::from_data(&payload[1..]);
+                    if let Some(send_ping_time) = bs.read_u64() {
+                        let mut out = BitStream::new();
+                        out.write_u8(message_id::ID_CONNECTED_PONG);
+                        out.write_u64(send_ping_time);
+                        out.write_u64(now_ms as u64);
+                        let reply = out.data().to_vec();
+                        let _ = self.send_internal(&reply, 0, UNRELIABLE, 0, sender, now_ms);
+                    }
+                }
+            }
+            // 源 :5539-5555：ID_CONNECTED_PONG（byteSize == 1+8+8）→ 读 sendPingTime/sendPongTime →
+            // OnConnectedPong（更新 PingTracker）；不投递给用户（源 rakFree_Ex）。
+            message_id::ID_CONNECTED_PONG => {
+                if mode == ConnectMode::Connected && payload.len() == 1 + 8 + 8 {
+                    let mut bs = BitStream::from_data(&payload[1..]);
+                    if let (Some(send_ping_time), Some(send_pong_time)) =
+                        (bs.read_u64(), bs.read_u64())
+                    {
+                        let state = self.remote_state_mut(sender);
+                        state.pings.on_connected_pong(
+                            send_ping_time,
+                            send_pong_time,
+                            now_ms as u64,
+                        );
+                    }
+                }
+            }
             _ if mode == ConnectMode::Connected => {
                 let guid = index
                     .map(|i| self.peer.remote_systems[i].guid.g)
@@ -1237,6 +1270,126 @@ mod remote_health_tests {
     use super::*;
     use crate::raknet::connection_state::RemoteSystem;
     use std::time::Duration;
+
+    fn send_raw_datagram(
+        rx: &UdpTransport,
+        target: SystemAddress,
+        dn: u32,
+        reliability: u8,
+        payload: &[u8],
+    ) {
+        let mut bs = BitStream::new();
+        DatagramHeaderFormat {
+            datagram_number: dn,
+            ..Default::default()
+        }
+        .serialize(&mut bs);
+        let packet = InternalPacket {
+            reliability,
+            data_bit_length: (payload.len() * 8) as u32,
+            data: payload.to_vec(),
+            ..Default::default()
+        };
+        write_to_bit_stream(&packet, &mut bs);
+        rx.send_to(bs.data(), target).expect("send datagram");
+    }
+
+    /// 源 ProcessNetworkPacket :5556-5573：CONNECTED 收到 ID_CONNECTED_PING（byteSize==9）→
+    /// 回 ID_CONNECTED_PONG + sendPingTime + GetTime()（UNRELIABLE）。
+    #[test]
+    fn connected_ping_gets_pong_reply() {
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("port");
+        let mut peer = connected_peer_with_remote(rx_port, 1000);
+        peer.peer.remote_systems[0].next_ping_time = u64::MAX; // 只测 PONG 回应，不发调度 ping
+        let peer_port = peer.local_port().expect("peer port");
+        let peer_addr = SystemAddress {
+            binary_address: 0x0100_007F,
+            port: peer_port,
+        };
+        let mut payload = vec![message_id::ID_CONNECTED_PING];
+        payload.extend_from_slice(&1000u64.to_be_bytes());
+        send_raw_datagram(&rx, peer_addr, 0, UNRELIABLE, &payload);
+
+        let mut buf = [0u8; 2048];
+        let mut saw_pong: Option<(u64, u64)> = None;
+        for _ in 0..200 {
+            peer.update(5000);
+            while let Ok(Some((len, _s))) = rx.recv_from(&mut buf) {
+                let mut bs = BitStream::from_data(&buf[..len]);
+                let Some(dhf) = DatagramHeaderFormat::deserialize(&mut bs) else {
+                    continue;
+                };
+                if dhf.is_ack || dhf.is_nak {
+                    continue;
+                }
+                if let Some(pkt) = create_internal_packet_from_bit_stream(&mut bs) {
+                    if pkt.data.first() == Some(&message_id::ID_CONNECTED_PONG)
+                        && pkt.data.len() == 17
+                    {
+                        let mut ps = BitStream::from_data(&pkt.data[1..]);
+                        saw_pong = Some((ps.read_u64().unwrap_or(0), ps.read_u64().unwrap_or(0)));
+                    }
+                }
+            }
+            if saw_pong.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            saw_pong,
+            Some((1000, 5000)),
+            "pong must echo sendPingTime and now"
+        );
+        assert!(
+            peer.receive().is_none(),
+            "CONNECTED_PING/PONG never reach producer"
+        );
+    }
+
+    /// 源 :5539-5555：CONNECTED 收到 ID_CONNECTED_PONG（byteSize==17）→ OnConnectedPong 更新
+    /// PingTracker，不投递给用户。
+    #[test]
+    fn connected_pong_updates_ping_tracker() {
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("port");
+        let mut peer = connected_peer_with_remote(rx_port, 1000);
+        peer.peer.remote_systems[0].last_reliable_send = 4000;
+        peer.peer.remote_systems[0].next_ping_time = u64::MAX;
+        let peer_port = peer.local_port().expect("peer port");
+        let peer_addr = SystemAddress {
+            binary_address: 0x0100_007F,
+            port: peer_port,
+        };
+        let mut payload = vec![message_id::ID_CONNECTED_PONG];
+        payload.extend_from_slice(&1000u64.to_be_bytes());
+        payload.extend_from_slice(&2000u64.to_be_bytes());
+        send_raw_datagram(&rx, peer_addr, 0, UNRELIABLE, &payload);
+
+        let mut buf = [0u8; 2048];
+        let key = (0x0100_007Fu32, rx_port);
+        let mut updated = false;
+        for _ in 0..200 {
+            peer.update(3000);
+            let _ = rx.recv_from(&mut buf);
+            if let Some(state) = peer.reliability.get(&key) {
+                if state.pings.write_index == 1 {
+                    updated = true;
+                    assert_eq!(state.pings.lowest_ping, 2000); // ping = 3000-1000
+                    assert_eq!(state.pings.entries[0].ping_time, 2000);
+                    assert_eq!(state.pings.entries[0].clock_differential, 0);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(updated, "OnConnectedPong should update PingTracker");
+        assert!(
+            peer.receive().is_none(),
+            "CONNECTED_PONG never reaches producer"
+        );
+    }
 
     fn connected_peer_with_remote(rx_port: u16, connection_time: u64) -> UdpRakPeer {
         let mut peer = UdpRakPeer::new(1);

@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-046 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update per-remote 心跳/握手超时/ping 调度）；多消息打包/其余 Update 分支/主循环接线待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-047 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG）；多消息打包/主循环接线待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1912,3 +1912,15 @@
 | 测试 | `mc-net --lib` 158/158（新增 remote_health_tests 2）；`udp_peer` 集成 2/2；`golden_assign_slot` 1/1；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 失败检查仅实现握手态超时分支（IsDeadConnection/DISCONNECT_ASAP/ON_NO_ACK 未建模）；defaultTimeoutTime 不区分 _DEBUG；CloseConnectionInternal 简化；`occasional_ping` 字段默认 false + setter |
 | 后续 | PORT-NET-047：Update 多消息打包（DatagramAssembly + send_layer 堆消费）或 RunUpdateCycle 其余分支或 RakNetInstance 端到端接线 |
+
+---
+
+## M5 证据（PORT-NET-047 · CONNECTED_PING/PONG 处理，L1 单元测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`dispatch_payload` 接 ProcessNetworkPacket :5539-5573 的 CONNECTED_PING/CONNECTED_PONG 分支 |
+| 行为 | PING(9B) → 回 PONG(sendPingTime+now, UNRELIABLE)；PONG(17B) → `PingTracker::on_connected_pong` 更新（lowest_ping/write_index/entries）；两者不投递 producer；长度不符丢弃；使周期 ping 调度在首个 PONG 后停止 |
+| 测试 | `mc-net --lib` 160/160（新增 2）；`udp_peer` 集成 2/2；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | 仅 Connected 模式处理（源其它非 UNVERIFIED 模式也处理；UNVERIFIED 的 nonsense ban 未建模）；长度不符丢弃 |
+| 后续 | PORT-NET-048：Update 多消息打包（DatagramAssembly + send_layer 堆消费）或 RakNetInstance 端到端接线 |

@@ -197,28 +197,60 @@ impl UdpRakPeer {
         for i in expired {
             let p = self.pending[i].clone();
             let datagram_number = self.next_datagram();
-            let packet = InternalPacket {
-                reliability: p.reliability,
-                data_bit_length: p.data_bit_length,
-                data: p.payload.clone(),
-                reliable_message_number: p.message_number,
-                ordering_index: p.ordering_index,
-                sequencing_index: p.sequencing_index,
-                ordering_channel: p.ordering_channel,
-                split_packet_count: p.split_packet_count,
-                split_packet_id: p.split_packet_id,
-                split_packet_index: p.split_packet_index,
-            };
-            let mut bs = BitStream::new();
-            DatagramHeaderFormat {
-                datagram_number,
-                ..Default::default()
-            }
-            .serialize(&mut bs);
-            write_to_bit_stream(&packet, &mut bs);
-            self.send_raw(bs.data(), p.target);
+            self.send_pending_with_datagram_number(&p, datagram_number);
             if let Some(slot) = self.pending.get_mut(i) {
                 slot.datagram_number = datagram_number;
+                slot.sent_at = now_ms;
+            }
+        }
+    }
+
+    /// 源 `Resend`/`Update` 重发路径的单条封装：用给定 datagram_number 重新序列化该 pending 内部包
+    /// （同 reliability/消息号/顺序索引/分片元数据/数据）并发送到原 target。
+    fn send_pending_with_datagram_number(&mut self, p: &PendingReliable, datagram_number: u32) {
+        let packet = InternalPacket {
+            reliability: p.reliability,
+            data_bit_length: p.data_bit_length,
+            data: p.payload.clone(),
+            reliable_message_number: p.message_number,
+            ordering_index: p.ordering_index,
+            sequencing_index: p.sequencing_index,
+            ordering_channel: p.ordering_channel,
+            split_packet_count: p.split_packet_count,
+            split_packet_id: p.split_packet_id,
+            split_packet_index: p.split_packet_index,
+        };
+        let mut bs = BitStream::new();
+        DatagramHeaderFormat {
+            datagram_number,
+            ..Default::default()
+        }
+        .serialize(&mut bs);
+        write_to_bit_stream(&packet, &mut bs);
+        self.send_raw(bs.data(), p.target);
+    }
+
+    /// 源 `HandleSocketReceiveFromConnectedPlayer` 的 NAK 路径（ReliabilityLayer.cpp:1704-1714 附近
+    /// `incomingNaks.Deserialize` → `Resend`）：对 NAK RangeList 覆盖的每个 pending 项**立即重发**，
+    /// 复用其原 `datagram_number`（不经 500ms 超时），并刷新 `sent_at`。
+    fn resend_nak_ranges(&mut self, ranges: &RangeList, now_ms: u32) {
+        let mut matched: Vec<usize> = Vec::new();
+        for &(min, max) in &ranges.ranges {
+            let mut in_range: Vec<(u32, usize)> = self
+                .pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.datagram_number >= min && p.datagram_number <= max)
+                .map(|(i, p)| (p.datagram_number, i))
+                .collect();
+            in_range.sort_by_key(|&(dn, _)| dn);
+            matched.extend(in_range.into_iter().map(|(_, i)| i));
+        }
+        for i in matched {
+            let p = self.pending[i].clone();
+            let datagram_number = p.datagram_number;
+            self.send_pending_with_datagram_number(&p, datagram_number);
+            if let Some(slot) = self.pending.get_mut(i) {
                 slot.sent_at = now_ms;
             }
         }
@@ -456,6 +488,10 @@ impl UdpRakPeer {
             return;
         }
         if dhf.is_nak {
+            let mut ranges = RangeList::default();
+            if ranges.deserialize(&mut bs) {
+                self.resend_nak_ranges(&ranges, now_ms);
+            }
             return;
         }
         // 回 ACK（源 `SendAcknowledgementPacket` + `SendACKs`）
@@ -858,5 +894,86 @@ impl RakPeer for UdpRakPeer {
 
     fn set_error_state(&mut self, state: i32) {
         self.error_state = state;
+    }
+}
+
+#[cfg(test)]
+mod nak_tests {
+    use super::*;
+    use crate::raknet::datagram::serialize_nak;
+    use std::time::Duration;
+
+    /// 收到 NAK 后立即重发 pending，并复用原 datagram_number（不经 500ms 超时）。
+    #[test]
+    fn received_nak_resends_pending_with_original_datagram_number() {
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        let peer_port = peer.local_port().expect("peer port");
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("rx port");
+        let target = SystemAddress {
+            binary_address: 0x0100_007F,
+            port: rx_port,
+        };
+        let payload = vec![129u8, 1, 2, 3];
+        peer.pending.push(PendingReliable {
+            datagram_number: 7,
+            message_number: 3,
+            ordering_index: 0,
+            sequencing_index: 0,
+            payload: payload.clone(),
+            data_bit_length: 32,
+            reliability: RELIABLE,
+            ordering_channel: 0,
+            split_packet_count: 0,
+            split_packet_id: 0,
+            split_packet_index: 0,
+            target,
+            sent_at: 1000,
+        });
+        // 从另一 socket 发送 NAK（覆盖 datagram 7）
+        let sender = UdpTransport::bind(0).expect("sender");
+        let mut ranges = RangeList::default();
+        ranges.insert(7);
+        let (nak, _bits) = serialize_nak(&mut ranges, 1200 * 8);
+        let peer_addr = SystemAddress {
+            binary_address: 0x0100_007F,
+            port: peer_port,
+        };
+        sender.send_to(&nak, peer_addr).expect("send nak");
+
+        let mut buf = [0u8; 2048];
+        let mut received: Option<usize> = None;
+        for _ in 0..200 {
+            // now=1000，pending.sent_at=1000 → 不触发超时重发；只由 NAK 触发。
+            peer.update(1000);
+            if let Some((len, _sender)) = rx.recv_from(&mut buf).expect("recv") {
+                received = Some(len);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let len = received.expect("resend datagram");
+        let mut bs = BitStream::from_data(&buf[..len]);
+        let dhf = DatagramHeaderFormat::deserialize(&mut bs).expect("dhf");
+        assert!(!dhf.is_nak && !dhf.is_ack, "resend must be a data datagram");
+        assert_eq!(dhf.datagram_number, 7, "original datagram number reused");
+        let pkt = create_internal_packet_from_bit_stream(&mut bs).expect("internal packet");
+        assert_eq!(pkt.reliable_message_number, 3);
+        assert_eq!(pkt.reliability, RELIABLE);
+        assert_eq!(pkt.data, payload);
+        // pending 保留（未 ACK），sent_at 被刷新为处理 NAK 时的 now
+        assert_eq!(peer.pending.len(), 1);
+        assert_eq!(peer.pending[0].sent_at, 1000);
+    }
+
+    #[test]
+    fn nak_for_unknown_datagram_resends_nothing() {
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        let mut ranges = RangeList::default();
+        ranges.insert(99);
+        peer.resend_nak_ranges(&ranges, 1000);
+        assert!(peer.pending.is_empty());
     }
 }

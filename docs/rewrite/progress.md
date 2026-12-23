@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-041 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（离线握手 + 数据报 + 可靠性最小状态机：消息号/ACK/去重窗口/有序接收/超时重发 + 用户数据 send/receive，loopback 集成测试）；优先级队列/分片/主循环待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-042 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + `SendLayerState` 修正/分片 + `SplitPacketReassembler` 重组，loopback 集成测试）；多消息打包/NAK 即时重发/每 remote 状态/主循环待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1852,3 +1852,15 @@
 | 集成测试 | `tests/udp_peer.rs` 1/1：握手 → ping/pong → client→server 两条 ReliableOrdered + 一条 Reliable 按序 → server→client 单播 + 广播；未知 guid/非广播 Unassigned 返回 false；lib 153/153；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 未接完整 ReliabilityLayer（分片/MTU 打包/优先级队列/`ResendList` 统计/拥塞窗口）；NAK 不即时重发（等超时）；重发新 datagram 号；单连接（窗口/有序状态为 peer 级）；一条消息一个数据报；ack receipt 未实现 |
 | 后续 | PORT-NET-042：`SendLayerState`/`OutgoingPacketBuffer` 优先级队列与分片重组，或 `RunUpdateCycle` 主循环 + `RakNetInstance` 接线 |
+
+---
+
+## M5 证据（PORT-NET-042 · SendLayerState 修正/分片 + SplitPacketReassembler 重组接线，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`UdpRakPeer` 发送接 `SendLayerState`（PORT-NET-024）、接收接 `SplitPacketReassembler`（PORT-NET-019） |
+| 行为 | 修正/写索引/分片判定（默认 MTU 576-28=548 → 516B 阈值）/reliability 升级/堆权重；每片独立可靠消息号（源 Update :1957）；分片按窗口去重→insert→build→有序交付；`send()` priority 生效 |
+| 集成测试 | `tests/udp_peer.rs` 1/1：600 字节分片重组完整 + 500 字节有序到达；握手/ping/回发/广播保持通过；lib 153/153；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | 一条消息/一片一个数据报（未接多消息打包/DatagramAssembly）；heap 发送即 pop；统计不清减；重组通道超时清理未接 |
+| 后续 | PORT-NET-043：NAK 即时重发 + 每 remote 接收状态（多连接）+ Update 多消息打包，或 RunUpdateCycle 主循环 + RakNetInstance 接线 |

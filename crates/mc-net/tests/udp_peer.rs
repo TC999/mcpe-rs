@@ -199,4 +199,57 @@ fn two_peers_complete_handshake_and_ping_over_loopback() {
         client_payloads.contains(&vec![129u8, 10]),
         "client got broadcast"
     );
+
+    // 分片与重组：600 字节（> maxDataSize 516）→ SendLayerState 分片（默认 MTU 576 - 28 - 9 - 23）；
+    // 接收端 SplitPacketReassembler 重组出完整 600 字节并投递；紧接 500 字节（不分片）保持顺序。
+    let big: Vec<u8> = (0..600u16)
+        .map(|i| if i == 0 { 129 } else { (i % 251) as u8 })
+        .collect();
+    assert!(client.send(
+        &big,
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(1001),
+        false
+    ));
+    let small: Vec<u8> = (0..500u16)
+        .map(|i| if i == 0 { 129 } else { (i % 251) as u8 })
+        .collect();
+    assert!(client.send(
+        &small,
+        PacketPriority::High,
+        PacketReliability::ReliableOrdered,
+        0,
+        SendTarget::Guid(1001),
+        false
+    ));
+    let mut big_payloads: Vec<Vec<u8>> = Vec::new();
+    for tick in 1000..1400u32 {
+        let now = 1000 + tick * 10;
+        client.update(now);
+        server.update(now);
+        while let Some(ev) = server.receive() {
+            if ev.data.first() == Some(&129) {
+                big_payloads.push(ev.data);
+            }
+        }
+        if big_payloads.len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        big_payloads.len(),
+        2,
+        "expected reassembled big + small payloads"
+    );
+    assert_eq!(
+        big_payloads[0], big,
+        "600-byte payload should be reassembled intact"
+    );
+    assert_eq!(
+        big_payloads[1], small,
+        "500-byte payload should follow in order"
+    );
 }

@@ -44,7 +44,8 @@ use crate::raknet::reliability::{
 use crate::raknet::requested_connection::{
     RequestedConnectionAttempt, RequestedConnectionQueue, RetryAction,
 };
-use crate::raknet::send_state::OrderingWriteState;
+use crate::raknet::send_layer::{SendLayerState, DEFAULT_MTU_SIZE};
+use crate::raknet::split::SplitPacketReassembler;
 use crate::raknet_instance::message_id;
 use crate::raknet_instance::{
     PacketPriority, PacketReliability, PeerEvent, RakPeer, SendTarget, SystemAddress,
@@ -59,8 +60,12 @@ struct PendingReliable {
     ordering_index: u32,
     sequencing_index: u32,
     payload: Vec<u8>,
+    data_bit_length: u32,
     reliability: u8,
     ordering_channel: u8,
+    split_packet_count: u32,
+    split_packet_id: u16,
+    split_packet_index: u32,
     target: SystemAddress,
     sent_at: u32,
 }
@@ -97,8 +102,10 @@ pub struct UdpRakPeer {
     window: ReceivedPacketWindow,
     /// 源 `orderingReadIndex`/`orderingHeaps`（PORT-NET-022）。
     ordered_rx: OrderedReceiveState,
-    /// 源 `orderedWriteIndex`/`sequencedWriteIndex`（PORT-NET-020）。
-    ordering_write: OrderingWriteState,
+    /// 源 `ReliabilityLayer` 发送侧（`OrderingWriteState` + heap + 分片；PORT-NET-020/024）。
+    send_layer: SendLayerState,
+    /// 源 `splitPacketChannelList`（分片重组；PORT-NET-019）。
+    reassembler: SplitPacketReassembler,
     /// 等待 ACK 的可靠消息（简化单表）。
     pending: Vec<PendingReliable>,
 }
@@ -125,10 +132,11 @@ impl UdpRakPeer {
             now_ms: 0,
             next_datagram_number: 0,
             next_reliable_message_number: 0,
-            ack_state: SendAcksState::new(crate::raknet::send_layer::DEFAULT_MTU_SIZE),
+            ack_state: SendAcksState::new(DEFAULT_MTU_SIZE),
             window: ReceivedPacketWindow::new(),
             ordered_rx: OrderedReceiveState::new(),
-            ordering_write: OrderingWriteState::new(),
+            send_layer: SendLayerState::new(DEFAULT_MTU_SIZE),
+            reassembler: SplitPacketReassembler::new(),
             pending: Vec::new(),
         }
     }
@@ -191,13 +199,15 @@ impl UdpRakPeer {
             let datagram_number = self.next_datagram();
             let packet = InternalPacket {
                 reliability: p.reliability,
-                data_bit_length: (p.payload.len() * 8) as u32,
+                data_bit_length: p.data_bit_length,
                 data: p.payload.clone(),
                 reliable_message_number: p.message_number,
                 ordering_index: p.ordering_index,
                 sequencing_index: p.sequencing_index,
                 ordering_channel: p.ordering_channel,
-                ..Default::default()
+                split_packet_count: p.split_packet_count,
+                split_packet_id: p.split_packet_id,
+                split_packet_index: p.split_packet_index,
             };
             let mut bs = BitStream::new();
             DatagramHeaderFormat {
@@ -229,64 +239,92 @@ impl UdpRakPeer {
     /// 把一条内部消息封装为单包 datagram（源 `ReliabilityLayer::Update` 的 datagram 组装 + `SendBitStream`）：
     /// `DatagramHeaderFormat`（非 ACK/NAK）序列化 + `WriteToBitStreamFromInternalPacket` +
     /// `UdpTransport::send_to`。`reliability` 为源枚举值（`RELIABLE=2`/`RELIABLE_ORDERED=3`/`UNRELIABLE=0`）。
+    /// 把一条内部消息经 `SendLayerState::send`（源 `ReliabilityLayer::Send` :1442-1586：
+    /// reliability/priority/channel 修正、分片与 reliability 升级、写索引分配、堆权重）封装为数据报发送：
+    /// 每个分片（或整条消息）各自一个 datagram，且每片分配各自可靠消息号（源 `Update` :1957）。
+    /// `priority` 为源枚举值（`IMMEDIATE_PRIORITY=0`/`HIGH_PRIORITY=1`）；返回是否有数据被接受。
     fn send_internal(
         &mut self,
         payload: &[u8],
+        priority: u8,
         reliability: u8,
         ordering_channel: u8,
         target: SystemAddress,
         now_ms: u32,
-    ) {
-        let is_reliable = matches!(
+    ) -> bool {
+        let outcome = self.send_layer.send(
+            (payload.len() * 8) as u32,
+            priority,
             reliability,
+            ordering_channel,
+            payload,
+        );
+        if !outcome.accepted {
+            return false;
+        }
+        // 本卡发送即出队：从堆弹出对应数量（保持堆容量/权重偏好不因已发送消息而漂移；统计计数保留累计值，
+        // 差异登记）。
+        for _ in 0..outcome.chunks.len() {
+            let _ = self.send_layer.heap.pop();
+        }
+        let is_reliable = matches!(
+            outcome.reliability,
             RELIABLE
                 | RELIABLE_ORDERED
                 | RELIABLE_SEQUENCED
                 | RELIABLE_WITH_ACK_RECEIPT
                 | RELIABLE_ORDERED_WITH_ACK_RECEIPT
         );
-        let message_number = if is_reliable {
-            let m = self.next_reliable_message_number & 0x00FF_FFFF;
-            self.next_reliable_message_number = (m + 1) & 0x00FF_FFFF;
-            m
-        } else {
-            NO_MESSAGE_NUMBER
-        };
-        let write = self.ordering_write.assign(reliability, ordering_channel);
-        let ordering_index = write.ordering_index.unwrap_or(0);
-        let sequencing_index = write.sequencing_index.unwrap_or(0);
-        let datagram_number = self.next_datagram();
-        let packet = InternalPacket {
-            reliability,
-            data_bit_length: (payload.len() * 8) as u32,
-            data: payload.to_vec(),
-            reliable_message_number: message_number,
-            ordering_index,
-            sequencing_index,
-            ordering_channel,
-            ..Default::default()
-        };
-        let mut bs = BitStream::new();
-        DatagramHeaderFormat {
-            datagram_number,
-            ..Default::default()
-        }
-        .serialize(&mut bs);
-        write_to_bit_stream(&packet, &mut bs);
-        self.send_raw(bs.data(), target);
-        if is_reliable {
-            self.pending.push(PendingReliable {
-                datagram_number,
-                message_number,
+        let ordering_index = outcome.ordering_index.unwrap_or(0);
+        let sequencing_index = outcome.sequencing_index.unwrap_or(0);
+        for chunk in &outcome.chunks {
+            let message_number = if is_reliable {
+                let m = self.next_reliable_message_number & 0x00FF_FFFF;
+                self.next_reliable_message_number = (m + 1) & 0x00FF_FFFF;
+                m
+            } else {
+                NO_MESSAGE_NUMBER
+            };
+            let datagram_number = self.next_datagram();
+            let packet = InternalPacket {
+                reliability: outcome.reliability,
+                data_bit_length: chunk.data_bit_length,
+                data: chunk.data.clone(),
+                reliable_message_number: message_number,
                 ordering_index,
                 sequencing_index,
-                payload: payload.to_vec(),
-                reliability,
-                ordering_channel,
-                target,
-                sent_at: now_ms,
-            });
+                ordering_channel: outcome.ordering_channel,
+                split_packet_count: chunk.split_packet_count,
+                split_packet_id: chunk.split_packet_id,
+                split_packet_index: chunk.split_packet_index,
+            };
+            let mut bs = BitStream::new();
+            DatagramHeaderFormat {
+                datagram_number,
+                ..Default::default()
+            }
+            .serialize(&mut bs);
+            write_to_bit_stream(&packet, &mut bs);
+            self.send_raw(bs.data(), target);
+            if is_reliable {
+                self.pending.push(PendingReliable {
+                    datagram_number,
+                    message_number,
+                    ordering_index,
+                    sequencing_index,
+                    payload: chunk.data.clone(),
+                    data_bit_length: chunk.data_bit_length,
+                    reliability: outcome.reliability,
+                    ordering_channel: outcome.ordering_channel,
+                    split_packet_count: chunk.split_packet_count,
+                    split_packet_id: chunk.split_packet_id,
+                    split_packet_index: chunk.split_packet_index,
+                    target,
+                    sent_at: now_ms,
+                });
+            }
         }
+        true
     }
 
     /// 源 `AllowIncomingConnections`（:3723-3725）：`GetNumberOfRemoteInitiatedConnections() < GetMaximumIncomingConnections()`。
@@ -431,15 +469,31 @@ impl UdpRakPeer {
         }
     }
 
-    /// 源 `HandleSocketReceiveFromConnectedPlayer` 的可靠/有序接收状态（PORT-NET-021/022）接线：
-    /// `ReceivedPacketWindow::process_packet` 去重 → `OrderedReceiveState::process`（非有序/排序类直接投递）
-    /// → 投递的 payload 交给 `dispatch_payload`。
+    /// 源 `HandleSocketReceiveFromConnectedPlayer` 的可靠/有序/分片接收状态（PORT-NET-019/021/022）接线：
+    /// 分片（`split_packet_count > 0`）：窗口去重后 `SplitPacketReassembler::insert_packet` →
+    /// `build_packet` 完整则重组包走有序/分发；非分片：窗口去重 → 有序/排序 → 分发。
     fn deliver_internal_packet(
         &mut self,
         packet: InternalPacket,
         sender: SystemAddress,
         now_ms: u32,
     ) {
+        if packet.split_packet_count > 0 {
+            let result = self.window.process_packet(
+                packet.reliability,
+                packet.ordering_channel,
+                packet.reliable_message_number,
+            );
+            if result != ReceiveWindowResult::Accepted {
+                return;
+            }
+            let id = packet.split_packet_id;
+            self.reassembler.insert_packet(packet, now_ms as u64);
+            if let Some(full) = self.reassembler.build_packet(id, now_ms as u64) {
+                self.deliver_ordered(full, sender, now_ms);
+            }
+            return;
+        }
         let result = self.window.process_packet(
             packet.reliability,
             packet.ordering_channel,
@@ -448,6 +502,11 @@ impl UdpRakPeer {
         if result != ReceiveWindowResult::Accepted {
             return;
         }
+        self.deliver_ordered(packet, sender, now_ms);
+    }
+
+    /// 源 `OrderedReceiveState` 交付（PORT-NET-022）→ 投递 payload 到 `dispatch_payload`。
+    fn deliver_ordered(&mut self, packet: InternalPacket, sender: SystemAddress, now_ms: u32) {
         let action = self.ordered_rx.process(packet.clone());
         let payloads: Vec<Vec<u8>> = match action {
             OrderedReceiveAction::NotHandled => vec![packet.data.clone()],
@@ -570,7 +629,7 @@ impl UdpRakPeer {
         bs.write_u8(0);
         let payload = bs.data().to_vec();
         // 源 Reply2 分支：SendImmediate(IMMEDIATE_PRIORITY, RELIABLE, 0)（:4617）
-        self.send_internal(&payload, RELIABLE, 0, sender, now_ms);
+        let _ = self.send_internal(&payload, 0, RELIABLE, 0, sender, now_ms);
     }
 
     fn handle_connection_request(&mut self, data: &[u8], sender: SystemAddress, now_ms: u32) {
@@ -599,7 +658,7 @@ impl UdpRakPeer {
         }
         // 源 OnConnectionRequest：SendImmediate(IMMEDIATE_PRIORITY, RELIABLE_ORDERED, 0)（:3201）
         let reply = result.reply.clone();
-        self.send_internal(&reply, RELIABLE_ORDERED, 0, sender, now_ms);
+        let _ = self.send_internal(&reply, 0, RELIABLE_ORDERED, 0, sender, now_ms);
     }
 
     fn handle_connection_accepted(&mut self, data: &[u8], sender: SystemAddress, now_ms: u32) {
@@ -639,10 +698,10 @@ impl UdpRakPeer {
         // 源 CONNECTION_REQUEST_ACCEPTED 分支：NEW_INCOMING_CONNECTION 为 RELIABLE_ORDERED（:5680），
         // PingInternal 为 UNRELIABLE（:3728-3741）
         let resp = result.new_incoming_connection.clone();
-        self.send_internal(&resp, RELIABLE_ORDERED, 0, sender, now_ms);
+        let _ = self.send_internal(&resp, 0, RELIABLE_ORDERED, 0, sender, now_ms);
         if let Some(ping) = &result.ping_packet {
             let ping = ping.clone();
-            self.send_internal(&ping, UNRELIABLE, 0, sender, now_ms);
+            let _ = self.send_internal(&ping, 0, UNRELIABLE, 0, sender, now_ms);
         }
     }
 
@@ -674,7 +733,7 @@ impl RakPeer for UdpRakPeer {
     fn send(
         &mut self,
         data: &[u8],
-        _priority: PacketPriority,
+        priority: PacketPriority,
         reliability: PacketReliability,
         ordering_channel: u8,
         target: SendTarget,
@@ -713,10 +772,12 @@ impl RakPeer for UdpRakPeer {
             return false;
         }
         let rel = reliability as u8;
+        let mut accepted = false;
         for t in targets {
-            self.send_internal(data, rel, ordering_channel, t, self.now_ms);
+            accepted |=
+                self.send_internal(data, priority as u8, rel, ordering_channel, t, self.now_ms);
         }
-        true
+        accepted
     }
 
     fn my_guid(&self) -> u64 {

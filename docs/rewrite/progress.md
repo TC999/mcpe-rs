@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-052 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）；上层 handler 待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-053 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）+ `ClientNetworkCallback`（ClientSideNetworkHandler → NetEventCallback，LoginPacket 端到端）；server 侧 handler 与更多包处理待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1981,3 +1981,15 @@
 | 测试 | `raknet_instance_packets` 2/2（新增 server_broadcast_send_reaches_all_clients：两 client handle_ready(1001, REQUESTEDCHUNKS)）；`mc-net --lib` 164/164；`raknet_instance_udp` 1/1；`udp_peer` 2/2；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 仅 ReadyPacket；未测其它 packet/is_logged_in 门控 |
 | 后续 | PORT-NET-053：ClientSideNetworkHandler/ServerSideNetworkHandler 与 NetEventCallback 的最小接线 |
+
+---
+
+## M5 证据（PORT-NET-053 · ClientSideNetworkHandler NetEventCallback 适配器 + LoginPacket 端到端，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`ClientSideNetworkHandler` → `NetEventCallback` 适配器（`ClientNetworkCallback`）+ LoginPacket 经 `UdpRakPeer` 端到端 |
+| 行为 | 适配器 on_connect → handler.on_connect（记录 serverGuid、clearChunksLoaded、发 LoginPacket）；on_unable_to_connect/on_disconnect → 标志；端到端：server handle_login 收到 (2002, LoginPacket{Steve, NETWORK_PROTOCOL_VERSION×2}) |
+| 测试 | `mc-net --lib` 165/165（新增 client_network_callback_wires_on_connect_and_flags）；`raknet_instance_handlers` 1/1；`raknet_instance_udp` 1/1；`raknet_instance_packets` 2/2；`udp_peer` 2/2；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | 适配器而非直接 impl（sink/user_name 注入）；on_disconnect 仅置标志（无 level 清理/GUI 消息）；其余 handle_* 包处理未经适配器接入 |
+| 后续 | PORT-NET-054：ServerSideNetworkHandler 的 handle_login/handle_ready 或 client handle_login_status 的 is_logged_in 闭环 |

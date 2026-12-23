@@ -12,6 +12,7 @@
 //!
 //! 其余包处理（实体/容器/聊天/脚本等）依赖尚待移植的客户端 `Minecraft` 状态，留到后续卡。
 
+use crate::net_event_callback::NetEventCallback;
 use crate::packet::*;
 use mc_core::consts::NETWORK_PROTOCOL_VERSION;
 use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
@@ -26,6 +27,55 @@ pub const NUM_REQUEST_CHUNKS: i32 = CHUNK_CACHE_WIDTH * CHUNK_CACHE_WIDTH;
 /// 源 `IRakNetInstance::send(Packet&)` 的最小等价（本卡只需发包）。
 pub trait PacketSink {
     fn send(&mut self, packet: Packet);
+}
+
+/// 把 `ClientSideNetworkHandler` 接到 `NetEventCallback` 回调面的最小适配器（PORT-NET-053）。
+///
+/// 源 `ClientSideNetworkHandler` 直接继承 `NetEventCallback`，并在 `onConnect` / `onUnableToConnect` /
+/// `onDisconnect` 中通过全局 `minecraft->user->name` / `raknetInstance->send` 访问对象；Rust 版以参数
+/// 注入（`user_name` / `PacketSink`），因此提供本适配器，可直接传给
+/// `RakNetInstance::run_events(Some(&mut cb), peer, now)`：
+/// - `on_connect(host_guid)` → `ClientSideNetworkHandler::on_connect(host_guid, user_name, sink)`
+///   （源 :82-90：记录 serverGuid、clearChunksLoaded、发送 LoginPacket）；
+/// - `on_unable_to_connect()` → 置 `unable_to_connect`（源 :92-95 仅日志）；
+/// - `on_disconnect(guid)` → 置 `disconnected`（源 :97-114 的 level/gui 清理依赖尚未移植的客户端状态，差异登记）。
+pub struct ClientNetworkCallback<'a> {
+    pub handler: &'a mut ClientSideNetworkHandler,
+    pub sink: &'a mut dyn PacketSink,
+    pub user_name: String,
+    pub unable_to_connect: bool,
+    pub disconnected: bool,
+}
+
+impl<'a> ClientNetworkCallback<'a> {
+    pub fn new(
+        handler: &'a mut ClientSideNetworkHandler,
+        sink: &'a mut dyn PacketSink,
+        user_name: impl Into<String>,
+    ) -> Self {
+        ClientNetworkCallback {
+            handler,
+            sink,
+            user_name: user_name.into(),
+            unable_to_connect: false,
+            disconnected: false,
+        }
+    }
+}
+
+impl NetEventCallback for ClientNetworkCallback<'_> {
+    fn on_connect(&mut self, host_guid: u64) {
+        self.handler
+            .on_connect(host_guid, &self.user_name, &mut *self.sink);
+    }
+
+    fn on_unable_to_connect(&mut self) {
+        self.unable_to_connect = true;
+    }
+
+    fn on_disconnect(&mut self, _guid: u64) {
+        self.disconnected = true;
+    }
 }
 
 /// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
@@ -540,5 +590,39 @@ mod tests {
         assert!(h.buffered_block_updates.is_empty(), "缓冲已清空");
         assert_eq!(level.get_tile(2, 4, 3), 7);
         assert_eq!(level.get_data(2, 4, 3), 1);
+    }
+
+    #[test]
+    fn client_network_callback_wires_on_connect_and_flags() {
+        struct VecSink {
+            sent: Vec<Packet>,
+        }
+        impl PacketSink for VecSink {
+            fn send(&mut self, packet: Packet) {
+                self.sent.push(packet);
+            }
+        }
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = VecSink { sent: Vec::new() };
+        let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Steve");
+        cb.on_connect(1001);
+        cb.on_unable_to_connect();
+        cb.on_disconnect(1001);
+        assert!(cb.unable_to_connect);
+        assert!(cb.disconnected);
+        drop(cb);
+        assert_eq!(handler.server_guid, 1001);
+        assert_eq!(sink.sent.len(), 1);
+        match &sink.sent[0] {
+            Packet::Login(l) => {
+                assert_eq!(l.client_name, "Steve");
+                assert_eq!(l.client_network_version, NETWORK_PROTOCOL_VERSION);
+                assert_eq!(
+                    l.client_network_lowest_supported_version,
+                    NETWORK_PROTOCOL_VERSION
+                );
+            }
+            other => panic!("expected LoginPacket, got {other:?}"),
+        }
     }
 }

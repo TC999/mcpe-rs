@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-050 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 双向 Packet 级收发）；断连状态机/上层 handler 待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-051 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 双向）；上层 handler 待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -1958,3 +1958,15 @@
 | 测试 | 新 `tests/raknet_instance_packets.rs` 1/1：client→server `Packet::Ready(CLIENTGENERATION)` → `handle_ready(2002, 1)`；server→client `send_to(2002)` `Packet::Ready(REQUESTEDCHUNKS)` → `handle_ready(1001, 2)`；`mc-net --lib` 161/161；`raknet_instance_udp` 1/1；`udp_peer` 2/2；既有 34 个 golden 二进制全绿（files=203） |
 | 差异 | 仅 ReadyPacket（status packet，无需登录态）；未测 server 广播 send 分支；未测其它 packet 类型与 is_logged_in 门控 |
 | 后续 | PORT-NET-051：RunUpdateCycle 剩余分支（IsDeadConnection/DISCONNECT 状态机）或上层 Client/Server Handler 接线 |
+
+---
+
+## M5 证据（PORT-NET-051 · AckTimeout/IsDeadConnection 检测，L1 单元测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`RemoteReliability::time_last_datagram_arrived` 跟踪 + `ack_timeout` + `update_remote_health` 死连接判定 |
+| 行为 | 收到数据报时更新 timeLastDatagramArrived；`AckTimeout = (last-cur)>10000 && (cur-last)>timeoutTime`（u32 回绕）；pending 非空且 AckTimeout → 失败分支 → `ID_CONNECTION_LOST` 事件 + 槽位释放/可靠性状态移除；pending 空或最近有数据报则不死连接 |
+| 测试 | `mc-net --lib` 164/164（新增 3：dead→LOST+free、无 pending 不触发、近期数据报不触发）；`udp_peer` 集成 2/2；`raknet_instance_udp` 1/1；`raknet_instance_packets` 1/1；既有 34 个 golden 二进制全绿（files=203） |
+| 差异 | timeoutTime 不区分 _DEBUG；state 创建时初值=now；死连接只在 update_remote_health 检查（源 Update 内提前 return 未建模）；close_connection_internal 简化 |
+| 后续 | PORT-NET-052：上层 ClientSideNetworkHandler/ServerSideNetworkHandler 接线或 RakNetInstance::send 广播路径测试 |

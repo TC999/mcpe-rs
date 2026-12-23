@@ -101,10 +101,12 @@ struct RemoteReliability {
     pending: Vec<PendingReliable>,
     /// 源 `outgoingPacketBuffer` 中的消息本体（按 `(weight, priority)` 匹配堆项，等待 flush 打包）。
     outgoing: HashMap<(u64, u8), VecDeque<InternalPacket>>,
+    /// 源 `timeLastDatagramArrived`（`RakNet::TimeMS` u32）：最近收到数据报的时间（Reset/接收时更新）。
+    time_last_datagram_arrived: u32,
 }
 
 impl RemoteReliability {
-    fn new() -> Self {
+    fn new(now_ms: u32) -> Self {
         RemoteReliability {
             window: ReceivedPacketWindow::new(),
             ordered_rx: OrderedReceiveState::new(),
@@ -116,6 +118,7 @@ impl RemoteReliability {
             next_reliable_message_number: 0,
             pending: Vec::new(),
             outgoing: HashMap::new(),
+            time_last_datagram_arrived: now_ms,
         }
     }
 
@@ -246,6 +249,14 @@ impl UdpRakPeer {
         self.flush_outgoing(now_ms);
     }
 
+    /// 源 `ReliabilityLayer::AckTimeout(curTime)`（ReliabilityLayer.cpp:3225-3230）：
+    /// `(timeLastDatagramArrived - curTime) > 10000 && curTime - timeLastDatagramArrived > timeoutTime`
+    /// （`RakNet::TimeMS` u32 回绕算术，逐字复刻）。
+    fn ack_timeout(time_last_datagram_arrived: u32, cur_time: u32, timeout_time: u32) -> bool {
+        time_last_datagram_arrived.wrapping_sub(cur_time) > 10000
+            && cur_time.wrapping_sub(time_last_datagram_arrived) > timeout_time
+    }
+
     /// 源 `RunUpdateCycle` 的 per-remote 周期段（RakPeer.cpp:5343-5417 子集）：
     /// 1) 心跳：CONNECTED 且 `timeMS > lastReliableSend && timeMS - lastReliableSend > timeoutTime/2`
     ///    （`defaultTimeoutTime = 10000`，:241）且该 remote 无未确认可靠消息（`messagesInResendBuffer == 0`）→
@@ -287,15 +298,24 @@ impl UdpRakPeer {
                     self.peer.remote_systems[i].last_reliable_send = now;
                 }
             }
-            // 2) 失败检查（握手态 10s 超时）
-            if matches!(
+            // 2) 失败检查：握手态 10s 超时（:5367）或 死连接（源 `ReliabilityLayer::IsDeadConnection`：
+            //    `messagesInResendBuffer != 0 && AckTimeout(time)`，ReliabilityLayer.cpp:1679-1692）
+            let dead_connection = self.reliability.get(&key).is_some_and(|st| {
+                !st.pending.is_empty()
+                    && Self::ack_timeout(
+                        st.time_last_datagram_arrived,
+                        now_ms,
+                        DEFAULT_TIMEOUT_TIME as u32,
+                    )
+            });
+            let handshake_timed_out = matches!(
                 rs.connect_mode,
                 ConnectMode::RequestedConnection
                     | ConnectMode::HandlingConnectionRequest
                     | ConnectMode::UnverifiedSender
             ) && now > rs.connection_time
-                && now - rs.connection_time > HANDSHAKE_TIMEOUT_MS
-            {
+                && now - rs.connection_time > HANDSHAKE_TIMEOUT_MS;
+            if dead_connection || handshake_timed_out {
                 if matches!(
                     rs.connect_mode,
                     ConnectMode::Connected
@@ -365,10 +385,11 @@ impl UdpRakPeer {
     }
 
     /// 取/建对端地址对应的可靠性层状态（源：每个 `RemoteSystemStruct` 内嵌一个 `reliabilityLayer`）。
-    fn remote_state_mut(&mut self, addr: SystemAddress) -> &mut RemoteReliability {
+    /// 首次创建时 `time_last_datagram_arrived = now_ms`（源 `Reset` 的 `GetTimeMS()` 初值）。
+    fn remote_state_mut(&mut self, addr: SystemAddress, now_ms: u32) -> &mut RemoteReliability {
         self.reliability
             .entry(Self::remote_key(addr))
-            .or_insert_with(RemoteReliability::new)
+            .or_insert_with(|| RemoteReliability::new(now_ms))
     }
 
     /// 源 `Resend`/`Update` 重发路径的单条封装（不借用 self，便于遍历 remote 状态时调用）：
@@ -449,12 +470,12 @@ impl UdpRakPeer {
         reliability: u8,
         ordering_channel: u8,
         target: SystemAddress,
-        _now_ms: u32,
+        now_ms: u32,
     ) -> bool {
         let state = self
             .reliability
             .entry(Self::remote_key(target))
-            .or_insert_with(RemoteReliability::new);
+            .or_insert_with(|| RemoteReliability::new(now_ms));
         let outcome = state.send_layer.send(
             (payload.len() * 8) as u32,
             priority,
@@ -716,7 +737,9 @@ impl UdpRakPeer {
             let state = self
                 .reliability
                 .entry(Self::remote_key(sender))
-                .or_insert_with(RemoteReliability::new);
+                .or_insert_with(|| RemoteReliability::new(now_ms));
+            // 源 HandleSocketReceiveFromConnectedPlayer :644：timeLastDatagramArrived=RakNet::GetTimeMS()
+            state.time_last_datagram_arrived = now_ms;
             if dhf.is_ack {
                 let mut ranges = RangeList::default();
                 if ranges.deserialize(&mut bs) {
@@ -783,7 +806,7 @@ impl UdpRakPeer {
         now_ms: u32,
     ) {
         let payloads: Vec<Vec<u8>> = {
-            let state = self.remote_state_mut(sender);
+            let state = self.remote_state_mut(sender, now_ms);
             let processed = if packet.split_packet_count > 0 {
                 let result = state.window.process_packet(
                     packet.reliability,
@@ -873,7 +896,7 @@ impl UdpRakPeer {
                     if let (Some(send_ping_time), Some(send_pong_time)) =
                         (bs.read_u64(), bs.read_u64())
                     {
-                        let state = self.remote_state_mut(sender);
+                        let state = self.remote_state_mut(sender, now_ms);
                         state.pings.on_connected_pong(
                             send_ping_time,
                             send_pong_time,
@@ -1004,7 +1027,7 @@ impl UdpRakPeer {
             .unwrap_or(ConnectMode::NoAction);
         let ip_list = self.local_ip_list;
         let result = {
-            let state = self.remote_state_mut(sender);
+            let state = self.remote_state_mut(sender, now_ms);
             handle_connection_request_accepted(
                 data,
                 mode,
@@ -1221,7 +1244,7 @@ mod nak_tests {
         let key = (0x0100_007Fu32, rx_port);
         peer.reliability
             .entry(key)
-            .or_insert_with(RemoteReliability::new)
+            .or_insert_with(|| RemoteReliability::new(0))
             .pending
             .push(PendingReliable {
                 datagram_number: 7,
@@ -1284,7 +1307,7 @@ mod nak_tests {
         let state = peer
             .reliability
             .entry(key)
-            .or_insert_with(RemoteReliability::new);
+            .or_insert_with(|| RemoteReliability::new(0));
         UdpRakPeer::resend_nak_ranges(state, &peer.transport, &ranges, 1000);
         assert!(peer.reliability[&key].pending.is_empty());
     }
@@ -1547,6 +1570,98 @@ mod remote_health_tests {
             ConnectMode::NoAction
         );
         assert!(peer.receive().is_none());
+    }
+
+    fn pending_entry(datagram_number: u32, target: SystemAddress, sent_at: u32) -> PendingReliable {
+        PendingReliable {
+            datagram_number,
+            message_number: 0,
+            ordering_index: 0,
+            sequencing_index: 0,
+            payload: vec![129u8, 1],
+            data_bit_length: 16,
+            reliability: RELIABLE,
+            ordering_channel: 0,
+            split_packet_count: 0,
+            split_packet_id: 0,
+            split_packet_index: 0,
+            target,
+            sent_at,
+        }
+    }
+
+    /// 源 ReliabilityLayer::IsDeadConnection / Update :1679-1692：pending 非空且 AckTimeout →
+    /// RunUpdateCycle 失败分支 → ID_CONNECTION_LOST（:5386-5387）并关闭连接。
+    #[test]
+    fn ack_timeout_dead_connection_emits_connection_lost_and_frees_slot() {
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("port");
+        let mut peer = connected_peer_with_remote(rx_port, 1000);
+        peer.peer.remote_systems[0].last_reliable_send = u64::MAX;
+        peer.peer.remote_systems[0].next_ping_time = u64::MAX;
+        let target = SystemAddress {
+            binary_address: 0x0100_007F,
+            port: rx_port,
+        };
+        let key = (0x0100_007Fu32, rx_port);
+        let st = peer
+            .reliability
+            .entry(key)
+            .or_insert_with(|| RemoteReliability::new(1000));
+        st.time_last_datagram_arrived = 1000;
+        st.pending.push(pending_entry(1, target, 1000));
+        // 12000 - 1000 = 11000 > timeoutTime 10000 且 last-cur 回绕差值 > 10000 → AckTimeout
+        peer.update(12000);
+        let ev = peer.receive().expect("connection lost event");
+        assert_eq!(ev.data, vec![message_id::ID_CONNECTION_LOST]);
+        assert_eq!(ev.guid, 555);
+        assert!(!peer.peer.remote_systems[0].is_active);
+        assert!(
+            !peer.reliability.contains_key(&key),
+            "state removed on close"
+        );
+    }
+
+    /// AckTimeout 需 messagesInResendBuffer != 0：pending 为空则不死连接。
+    #[test]
+    fn ack_timeout_requires_pending_messages() {
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("port");
+        let mut peer = connected_peer_with_remote(rx_port, 1000);
+        peer.peer.remote_systems[0].last_reliable_send = u64::MAX;
+        peer.peer.remote_systems[0].next_ping_time = u64::MAX;
+        let key = (0x0100_007Fu32, rx_port);
+        peer.reliability
+            .entry(key)
+            .or_insert_with(|| RemoteReliability::new(1000))
+            .time_last_datagram_arrived = 1000;
+        peer.update(12000);
+        assert!(peer.receive().is_none());
+        assert!(peer.peer.remote_systems[0].is_active);
+    }
+
+    /// 最近收到数据报则 AckTimeout 不成立（curTime - timeLastDatagramArrived <= timeoutTime）。
+    #[test]
+    fn recent_datagram_prevents_ack_timeout() {
+        let rx = UdpTransport::bind(0).expect("rx");
+        let rx_port = rx.local_port().expect("port");
+        let mut peer = connected_peer_with_remote(rx_port, 1000);
+        peer.peer.remote_systems[0].last_reliable_send = u64::MAX;
+        peer.peer.remote_systems[0].next_ping_time = u64::MAX;
+        let target = SystemAddress {
+            binary_address: 0x0100_007F,
+            port: rx_port,
+        };
+        let key = (0x0100_007Fu32, rx_port);
+        let st = peer
+            .reliability
+            .entry(key)
+            .or_insert_with(|| RemoteReliability::new(1000));
+        st.time_last_datagram_arrived = 11000;
+        st.pending.push(pending_entry(1, target, 11000));
+        peer.update(12000); // 12000 - 11000 = 1000 < timeoutTime
+        assert!(peer.receive().is_none());
+        assert!(peer.peer.remote_systems[0].is_active);
     }
 }
 

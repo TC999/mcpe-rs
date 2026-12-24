@@ -6,6 +6,8 @@
 //! `startDestroyBlock`（`:48-52`）。Level 写入/tile 属性经 trait 抽象；
 //! setTile 的光照/邻居副作用（`LevelChunk::setTile:79-93`）由调用方提供，登记光照卡依赖。
 
+use crate::entity::mob::player::Abilities;
+
 /// GameMode 所需的 Level 读写抽象（源直接引用 Level/Tile 静态表）。
 pub trait GameModeLevel {
     /// 源 `Level::getTile`。
@@ -65,6 +67,23 @@ pub struct GameMode {
 }
 
 impl GameMode {
+    /// 源 `initAbilities(Abilities&)`（SurvivalMode.cpp:83-88 / CreativeMode.cpp:51-55）。
+    ///
+    /// - 生存（`!creative`）：flying/mayfly/instabuild/invulnerable 全部 false；
+    /// - 创造：mayfly/instabuild/invulnerable = true（`flying` 不触碰，源 :51-55 未赋值）。
+    pub fn init_abilities(&self, abilities: &mut Abilities) {
+        if self.creative {
+            abilities.mayfly = true;
+            abilities.instabuild = true;
+            abilities.invulnerable = true;
+        } else {
+            abilities.flying = false;
+            abilities.mayfly = false;
+            abilities.instabuild = false;
+            abilities.invulnerable = false;
+        }
+    }
+
     /// 源 `getPickRange`（`:142-144`）。
     pub fn pick_range() -> f32 {
         5.0

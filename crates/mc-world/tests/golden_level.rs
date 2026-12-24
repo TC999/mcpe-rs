@@ -317,3 +317,52 @@ fn level_shared_spawn_pos_default_and_set() {
     assert_eq!(level.shared_spawn_pos(), (10, 70, 20));
     assert_eq!((level.spawn_x, level.spawn_y, level.spawn_z), (10, 70, 20));
 }
+
+/// 源 SurvivalMode.cpp:83-88 / CreativeMode.cpp:51-55（PORT-NET-061）。
+#[test]
+fn game_mode_init_abilities_survival_and_creative() {
+    let mut a = mc_world::entity::mob::player::Abilities {
+        flying: true,
+        mayfly: true,
+        instabuild: true,
+        invulnerable: true,
+    };
+    GameMode {
+        creative: false,
+        immutable_world: false,
+    }
+    .init_abilities(&mut a);
+    assert!(!a.flying && !a.mayfly && !a.instabuild && !a.invulnerable);
+
+    let mut a = mc_world::entity::mob::player::Abilities::default();
+    GameMode {
+        creative: true,
+        immutable_world: false,
+    }
+    .init_abilities(&mut a);
+    assert!(a.mayfly && a.instabuild && a.invulnerable);
+    assert!(!a.flying, "CreativeMode::initAbilities 不触碰 flying");
+
+    // flying 已为 true 时创造模式不重置它（源不赋值）
+    let mut a = mc_world::entity::mob::player::Abilities {
+        flying: true,
+        ..Default::default()
+    };
+    GameMode {
+        creative: true,
+        immutable_world: false,
+    }
+    .init_abilities(&mut a);
+    assert!(a.flying);
+}
+
+/// Level 镜像 levelData 的 seed / generatorVersion（PORT-NET-061）。
+#[test]
+fn level_seed_and_generator_version_defaults() {
+    let level = Level::new();
+    assert_eq!(level.seed, 0);
+    assert_eq!(level.generator_version, mc_core::consts::GENERATOR_VERSION);
+    assert_eq!(mc_world::level_data::GameType::Default.as_int(), 0);
+    assert_eq!(mc_world::level_data::GameType::Survival.as_int(), 1);
+    assert_eq!(mc_world::level_data::GameType::Creative.as_int(), 2);
+}

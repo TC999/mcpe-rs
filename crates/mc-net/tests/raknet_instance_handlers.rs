@@ -7,7 +7,7 @@ use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket, HurtArmorPacket, LoginPacket,
     LoginStatusPacket, Packet, PlayerArmorEquipmentPacket, ReadyPacket, SetHealthPacket,
-    SetSpawnPositionPacket, SetTimePacket,
+    SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -472,10 +472,14 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
     }
     assert!(both_logged_in, "both clients should be logged in");
 
-    // 阶段 3：B 待加入（pending）+ Ready(CLIENTGENERATION) → onReady_ClientGeneration。
-    server_handler
-        .pending_players
-        .push(make_player(2002, "Steve", (1.5, 64.0, 2.5)));
+    // 阶段 3：B 已在登录 Success 时入 pending（PORT-NET-061）；Ready(CLIENTGENERATION) → onReady_ClientGeneration。
+    assert!(
+        server_handler
+            .pending_players
+            .iter()
+            .any(|p| p.owner == 2002 && p.name == "Steve"),
+        "handle_login Success 应已创建 B 的 pending player"
+    );
     b_inst.send(
         &Packet::Ready(ReadyPacket {
             type_: ready::CLIENTGENERATION,
@@ -584,7 +588,20 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
         .entities
         .iter()
         .any(|p| p.name == "Steve" && p.owner == 2002));
-    assert!(server_handler.pending_players.is_empty());
+    assert!(
+        server_handler
+            .pending_players
+            .iter()
+            .all(|p| p.owner != 2002),
+        "B 的 pending 已在 Ready 时弹出"
+    );
+    assert!(
+        server_handler
+            .pending_players
+            .iter()
+            .any(|p| p.owner == 3003),
+        "A 未发 Ready，pending 保留"
+    );
 }
 
 #[test]
@@ -928,4 +945,106 @@ fn client_set_spawn_position_after_login() {
         level.entities[0].respawn_position()
     );
     assert!(level.entities[0].has_respawn_position());
+}
+
+/// `ClientNetworkCallback` + 观察 StartGamePacket 的测试包装。
+struct LoginRecorder<'a> {
+    inner: ClientNetworkCallback<'a>,
+    start_games: &'a mut Vec<StartGamePacket>,
+}
+
+impl NetEventCallback for LoginRecorder<'_> {
+    fn on_connect(&mut self, host_guid: u64) {
+        self.inner.on_connect(host_guid);
+    }
+    fn on_unable_to_connect(&mut self) {
+        self.inner.on_unable_to_connect();
+    }
+    fn on_disconnect(&mut self, guid: u64) {
+        self.inner.on_disconnect(guid);
+    }
+    fn handle_login_status(&mut self, source: u64, packet: &LoginStatusPacket) {
+        self.inner.handle_login_status(source, packet);
+    }
+    fn handle_start_game(&mut self, _source: u64, packet: &StartGamePacket) {
+        self.start_games.push(packet.clone());
+    }
+}
+
+#[test]
+fn login_success_sends_start_game_and_pends_player() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut start_games: Vec<StartGamePacket> = Vec::new();
+
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut level = Level::new();
+    level.seed = 0x1357_2468;
+    level.generator_version = 3;
+    let mut server_sink = VecServerSink::default();
+
+    let mut got_start_game = false;
+    for tick in 0..800u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = LoginRecorder {
+                inner: ClientNetworkCallback::new(&mut handler, &mut sink, "Steve"),
+                start_games: &mut start_games,
+            };
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if !start_games.is_empty() {
+            got_start_game = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        got_start_game,
+        "client should receive StartGame after LoginStatus Success"
+    );
+    assert!(client_inst.is_logged_in);
+    // 服务端 pending player（源 :197-202）
+    assert_eq!(server_handler.pending_players.len(), 1);
+    let p = &server_handler.pending_players[0];
+    assert_eq!(p.owner, 2002);
+    assert_eq!(p.name, "Steve");
+    assert!(!p.abilities.mayfly, "默认 survival abilities");
+    // StartGame 字段与 pending 玩家一致（源 :212-230）
+    let sg = &start_games[0];
+    assert_eq!(sg.level_seed, 0x1357_2468);
+    assert_eq!(sg.level_generator_version, 3);
+    assert_eq!(sg.game_type, 1, "Survival=1");
+    assert_eq!(sg.entity_id, p.mob.entity.entity_id);
+    assert_eq!(sg.x, p.mob.entity.x);
+    assert_eq!(sg.z, p.mob.entity.z);
+    assert!(
+        (sg.y - (p.mob.entity.y - 1.62)).abs() < 1e-4,
+        "StartGame y = e.y - heightOffset: {} vs {}",
+        sg.y,
+        p.mob.entity.y
+    );
 }

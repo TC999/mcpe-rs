@@ -11,10 +11,14 @@
 use crate::net_event_callback::NetEventCallback;
 use crate::packet::*;
 use mc_core::consts::{NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION, NETWORK_PROTOCOL_VERSION};
+use mc_core::random::Random;
 use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::Player;
 use mc_world::entity::mob::Mob;
+use mc_world::game_mode::GameMode;
 use mc_world::level::Level;
+use mc_world::level_data::GameType;
+use mc_world::travel_support::cubes_at;
 
 /// 源 `RakPeerInterface::Send(..., guid, broadcast)` / `IRakNetInstance::send(Packet&)`
 /// 的最小等价。
@@ -190,12 +194,13 @@ impl ServerSideNetworkHandler {
         }
     }
 
-    /// 源 `handle(const RakNetGUID& source, LoginPacket* packet)`（:171-192）的前置检查、
-    /// 版本判定与 `LoginStatusPacket` 单播回应子集。
+    /// 源 `handle(const RakNetGUID& source, LoginPacket* packet)`（:171-231）：前置检查、
+    /// 版本判定、`LoginStatusPacket` 单播；`Success` 后创建 ServerPlayer、入 `_pendingPlayers`、
+    /// `getCubes` 抬升、`moveTo`，并单播 `StartGamePacket`。
     ///
-    /// 源在 `Success` 之后继续：`new ServerPlayer`、`gameMode->initAbilities`、设置 `owner/name`、
-    /// 入 `_pendingPlayers`、`getCubes` 抬升与 `moveTo`、单播 `StartGamePacket`；这些依赖尚未移植的
-    /// ServerPlayer / Level 碰撞接口，留到后续卡（差异登记）。
+    /// `is_creative` 对应源 `minecraft->isCreativeMode()`（ServerPlayer 构造与 gameType）；
+    /// `random` 对应源 `Mth::random()` 全局随机（经注入，Mob 构造的 yRot 使用）。
+    /// 差异：ServerPlayer 的 `_sentHealth` / `_containerCounter` 未移植（专属字段）。
     ///
     /// `level` 对应源成员 `Level* level`（`None` = NULL）。返回 `None` 表示前置检查拦截未回应；
     /// `Some(status)` 表示已向 `source` 单播回应该状态。
@@ -205,8 +210,10 @@ impl ServerSideNetworkHandler {
         source: u64,
         packet: &LoginPacket,
         sink: &mut dyn ServerPacketSink,
+        is_creative: bool,
+        random: &mut Random,
     ) -> Option<i32> {
-        level?;
+        let level = level?;
         if !self.allow_incoming {
             return None;
         }
@@ -223,6 +230,67 @@ impl ServerSideNetworkHandler {
             login_status::SUCCESS
         };
         sink.send_to(source, Packet::LoginStatus(LoginStatusPacket { status }));
+        if status != login_status::SUCCESS {
+            return Some(status);
+        }
+
+        // 源 :197 `new ServerPlayer(minecraft, level)`；Player 构造用 `level->getSharedSpawnPos()`（Player.cpp:55-56）。
+        let mut new_player = Player::new(
+            &level.counter,
+            random,
+            is_creative,
+            level.shared_spawn_pos(),
+        );
+        // 源 ServerPlayer.cpp:23-31：hasFakeInventory = true; footSize = 0;
+        new_player.inventory.fake_inventory = true;
+        new_player.mob.entity.foot_size = 0.0;
+        // 源 :199 `minecraft->gameMode->initAbilities(newPlayer->abilities)`。
+        let game_mode = GameMode {
+            creative: is_creative,
+            immutable_world: false,
+        };
+        game_mode.init_abilities(&mut new_player.abilities);
+        // 源 :200-201
+        new_player.owner = source;
+        new_player.name = packet.client_name.clone();
+        // 源 :205-209：抬升直到 bb 不与方块碰撞箱相交（源 getCubes）。
+        while new_player.mob.entity.y > 0.0 {
+            let (x, y, z) = (
+                new_player.mob.entity.x,
+                new_player.mob.entity.y,
+                new_player.mob.entity.z,
+            );
+            new_player.mob.entity.set_pos(x, y, z);
+            if cubes_at(level, &new_player.mob.entity.bb).is_empty() {
+                break;
+            }
+            new_player.mob.entity.y += 1.0;
+        }
+        // 源 :210 `moveTo(x, y - heightOffset, z, yRot, xRot)`。
+        {
+            let e = &mut new_player.mob.entity;
+            let y = e.y - e.height_offset;
+            let (x, z, y_rot, x_rot) = (e.x, e.z, e.y_rot, e.x_rot);
+            e.move_to(x, y, z, y_rot, x_rot);
+        }
+        // 源 :212-230：发 world seed（源 long 在本平台 4 字节 → i32）。
+        let e = &new_player.mob.entity;
+        let start_game = StartGamePacket {
+            level_seed: level.seed as i32,
+            level_generator_version: level.generator_version,
+            game_type: if is_creative {
+                GameType::Creative.as_int()
+            } else {
+                GameType::Survival.as_int()
+            },
+            entity_id: e.entity_id,
+            x: e.x,
+            y: e.y - e.height_offset,
+            z: e.z,
+        };
+        // 源 :202 `_pendingPlayers.push_back(newPlayer)`（循环/移动后再入列；无中间发包）。
+        self.pending_players.push(new_player);
+        sink.send_to(source, Packet::StartGame(start_game));
         Some(status)
     }
 
@@ -370,6 +438,10 @@ pub struct ServerNetworkCallback<'a> {
     pub level: Option<&'a mut Level>,
     /// 源 `minecraft->player != NULL`（`getAddPacketFromEntity` 的 Mob 分支门控，PORT-NET-056）。
     pub minecraft_has_player: bool,
+    /// 源 `minecraft->isCreativeMode()`（Login Success 的 ServerPlayer 构造与 StartGame.gameType）。
+    pub is_creative: bool,
+    /// ServerPlayer 构造用随机源（源 `Mth::random()` 全局随机，PORT-NET-061）。
+    pub login_random: Random,
 }
 
 impl<'a> ServerNetworkCallback<'a> {
@@ -383,6 +455,8 @@ impl<'a> ServerNetworkCallback<'a> {
             sink,
             level,
             minecraft_has_player: false,
+            is_creative: false,
+            login_random: Random::new(0),
         }
     }
 }
@@ -390,8 +464,15 @@ impl<'a> ServerNetworkCallback<'a> {
 impl NetEventCallback for ServerNetworkCallback<'_> {
     fn handle_login(&mut self, source: u64, packet: &LoginPacket) {
         let level = self.level.as_deref();
-        self.handler
-            .handle_login(level, source, packet, &mut *self.sink);
+        let is_creative = self.is_creative;
+        self.handler.handle_login(
+            level,
+            source,
+            packet,
+            &mut *self.sink,
+            is_creative,
+            &mut self.login_random,
+        );
     }
 
     fn handle_ready(&mut self, source: u64, packet: &ReadyPacket) {
@@ -591,6 +672,7 @@ mod tests {
     fn handle_login_requires_level_and_allow_incoming() {
         let mut h = ServerSideNetworkHandler::new();
         let mut sink = RecordSink::new();
+        let mut rng = Random::new(1);
         let level = Level::new();
         let login = LoginPacket {
             client_name: "Steve".to_string(),
@@ -598,22 +680,33 @@ mod tests {
             client_network_lowest_supported_version: NETWORK_PROTOCOL_VERSION,
         };
         // 源 :173 `if (!level) return;`
-        assert_eq!(h.handle_login(None, 22, &login, &mut sink), None);
+        assert_eq!(
+            h.handle_login(None, 22, &login, &mut sink, false, &mut rng),
+            None
+        );
         assert!(sink.to.is_empty());
         // 源 :174 `if (!_allowIncoming) return;`
-        assert_eq!(h.handle_login(Some(&level), 22, &login, &mut sink), None);
+        assert_eq!(
+            h.handle_login(Some(&level), 22, &login, &mut sink, false, &mut rng),
+            None
+        );
         assert!(sink.to.is_empty());
         h.allow_incoming_connections(true);
         assert_eq!(
-            h.handle_login(Some(&level), 22, &login, &mut sink),
+            h.handle_login(Some(&level), 22, &login, &mut sink, false, &mut rng),
             Some(login_status::SUCCESS)
         );
-        assert_eq!(sink.to.len(), 1);
+        // 源 :187-189 LoginStatus 单播 + :212-230 StartGame 单播
+        assert_eq!(sink.to.len(), 2);
         let (guid, packet) = &sink.to[0];
         assert_eq!(*guid, 22, "回应必须单播给 source");
         match packet {
             Packet::LoginStatus(p) => assert_eq!(p.status, login_status::SUCCESS),
             other => panic!("expected LoginStatus, got {other:?}"),
+        }
+        match &sink.to[1].1 {
+            Packet::StartGame(_) => {}
+            other => panic!("expected StartGame, got {other:?}"),
         }
     }
 
@@ -623,6 +716,7 @@ mod tests {
         h.allow_incoming_connections(true);
         let level = Level::new();
         let mut sink = RecordSink::new();
+        let mut rng = Random::new(1);
         let login = |version: i32, lowest: i32| LoginPacket {
             client_name: "Steve".to_string(),
             client_network_version: version,
@@ -641,18 +735,172 @@ mod tests {
         for (i, (version, lowest, expected)) in cases.iter().enumerate() {
             let source = 100 + i as u64;
             assert_eq!(
-                h.handle_login(Some(&level), source, &login(*version, *lowest), &mut sink),
+                h.handle_login(
+                    Some(&level),
+                    source,
+                    &login(*version, *lowest),
+                    &mut sink,
+                    false,
+                    &mut rng,
+                ),
                 Some(*expected),
                 "case {i}: version={version} lowest={lowest}"
             );
         }
-        assert_eq!(sink.to.len(), cases.len());
-        for (i, (guid, packet)) in sink.to.iter().enumerate() {
+        // 每例必发 LoginStatus；仅 SUCCESS 追加 StartGame 并创建 pending player（:194-231）
+        let statuses: Vec<(u64, i32)> = sink
+            .to
+            .iter()
+            .filter_map(|(guid, p)| match p {
+                Packet::LoginStatus(ls) => Some((*guid, ls.status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses.len(), cases.len());
+        for (i, (guid, status)) in statuses.iter().enumerate() {
             assert_eq!(*guid, 100 + i as u64);
-            match packet {
-                Packet::LoginStatus(p) => assert_eq!(p.status, cases[i].2),
-                other => panic!("expected LoginStatus, got {other:?}"),
+            assert_eq!(*status, cases[i].2);
+        }
+        let start_games = sink
+            .to
+            .iter()
+            .filter(|(_, p)| matches!(p, Packet::StartGame(_)))
+            .count();
+        assert_eq!(start_games, 2, "仅 SUCCESS 用例发 StartGame");
+        assert_eq!(h.pending_players.len(), 2, "仅 SUCCESS 创建 pending player");
+    }
+
+    fn valid_login(name: &str) -> LoginPacket {
+        LoginPacket {
+            client_name: name.to_string(),
+            client_network_version: NETWORK_PROTOCOL_VERSION,
+            client_network_lowest_supported_version: NETWORK_PROTOCOL_VERSION,
+        }
+    }
+
+    #[test]
+    fn handle_login_success_pends_player_and_sends_start_game() {
+        let mut h = ServerSideNetworkHandler::new();
+        h.allow_incoming_connections(true);
+        let mut level = Level::new();
+        level.seed = 0x1234_5678;
+        level.generator_version = 7;
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(11);
+        let status = h.handle_login(
+            Some(&level),
+            2002,
+            &valid_login("Steve"),
+            &mut sink,
+            false,
+            &mut rng,
+        );
+        assert_eq!(status, Some(login_status::SUCCESS));
+        assert_eq!(h.pending_players.len(), 1);
+        let p = &h.pending_players[0];
+        // 源 :197-202：ServerPlayer 构造字段
+        assert_eq!(p.owner, 2002);
+        assert_eq!(p.name, "Steve");
+        assert!(p.inventory.fake_inventory, "hasFakeInventory = true");
+        assert_eq!(p.mob.entity.foot_size, 0.0, "ServerPlayer footSize = 0");
+        // SurvivalMode::initAbilities（SurvivalMode.cpp:83-88）
+        assert!(!p.abilities.flying);
+        assert!(!p.abilities.mayfly);
+        assert!(!p.abilities.instabuild);
+        assert!(!p.abilities.invulnerable);
+        // 空区块：抬升循环立即 break；moveTo(x, 65.0 - 1.62, z)
+        let e = &p.mob.entity;
+        assert_eq!(e.x, 128.5);
+        assert_eq!(e.z, 128.5);
+        assert!((e.y - (65.0 - 1.62)).abs() < 1e-4, "e.y={}", e.y);
+        assert_eq!(e.entity_id, 1, "level.counter 首次 next()=1");
+        // 源 :212-230 StartGame 单播
+        assert_eq!(sink.to.len(), 2);
+        assert_eq!(sink.to[1].0, 2002);
+        match &sink.to[1].1 {
+            Packet::StartGame(sg) => {
+                assert_eq!(sg.level_seed, 0x1234_5678);
+                assert_eq!(sg.level_generator_version, 7);
+                assert_eq!(sg.game_type, 1, "Survival=1");
+                assert_eq!(sg.entity_id, e.entity_id);
+                assert_eq!(sg.x, 128.5);
+                assert_eq!(sg.z, 128.5);
+                // moveTo 之后再减 heightOffset（源 :226 原样锁定）
+                assert!(
+                    (sg.y - ((65.0 - 1.62) - 1.62)).abs() < 1e-4,
+                    "sg.y={}",
+                    sg.y
+                );
             }
+            other => panic!("expected StartGame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn handle_login_success_creative_abilities_and_game_type() {
+        let mut h = ServerSideNetworkHandler::new();
+        h.allow_incoming_connections(true);
+        let level = Level::new();
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(11);
+        let status = h.handle_login(
+            Some(&level),
+            2002,
+            &valid_login("Steve"),
+            &mut sink,
+            true,
+            &mut rng,
+        );
+        assert_eq!(status, Some(login_status::SUCCESS));
+        let p = &h.pending_players[0];
+        // CreativeMode::initAbilities（CreativeMode.cpp:51-55）
+        assert!(p.abilities.mayfly);
+        assert!(p.abilities.instabuild);
+        assert!(p.abilities.invulnerable);
+        assert!(
+            !p.abilities.flying,
+            "CreativeMode::initAbilities 不触碰 flying"
+        );
+        match &sink.to[1].1 {
+            Packet::StartGame(sg) => assert_eq!(sg.game_type, 2, "Creative=2"),
+            other => panic!("expected StartGame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn handle_login_success_raises_player_above_solid_block() {
+        let mut h = ServerSideNetworkHandler::new();
+        h.allow_incoming_connections(true);
+        let mut level = Level::new();
+        level.ensure_chunk(8, 8);
+        assert!(level.set_tile(128, 64, 128, 1)); // spawn 列上的实心方块
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(11);
+        let status = h.handle_login(
+            Some(&level),
+            2002,
+            &valid_login("Steve"),
+            &mut sink,
+            false,
+            &mut rng,
+        );
+        assert_eq!(status, Some(login_status::SUCCESS));
+        let p = &h.pending_players[0];
+        // y 65→66→67 时 bb 不再与 (128,64,128) 相交；moveTo(67 - 1.62)
+        assert!(
+            (p.mob.entity.y - (67.0 - 1.62)).abs() < 1e-4,
+            "e.y={}",
+            p.mob.entity.y
+        );
+        match &sink.to[1].1 {
+            Packet::StartGame(sg) => {
+                assert!(
+                    (sg.y - ((67.0 - 1.62) - 1.62)).abs() < 1e-4,
+                    "sg.y={}",
+                    sg.y
+                );
+            }
+            other => panic!("expected StartGame, got {other:?}"),
         }
     }
 

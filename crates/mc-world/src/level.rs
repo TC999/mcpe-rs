@@ -82,6 +82,10 @@ pub struct Level {
     pub spawn_x: i32,
     pub spawn_y: i32,
     pub spawn_z: i32,
+    /// 源 `levelData.getSeed()`（LevelData 默认 0）。
+    pub seed: i64,
+    /// 源 `levelData.getGeneratorVersion()`（默认 `SharedConstants::GeneratorVersion`）。
+    pub generator_version: i32,
     /// 源 skyDarken（0..11）。
     pub sky_darken: i32,
     pub is_client_side: bool,
@@ -120,6 +124,8 @@ impl Level {
             spawn_x: 128,
             spawn_y: 64,
             spawn_z: 128,
+            seed: 0,
+            generator_version: mc_core::consts::GENERATOR_VERSION,
             sky_darken: 0,
             is_client_side: false,
             counter: EntityIdCounter::new(),

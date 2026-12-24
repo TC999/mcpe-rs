@@ -15,6 +15,17 @@ pub enum GameType {
     Creative,
 }
 
+impl GameType {
+    /// 源 `GameType` 枚举值（GameType.h / LevelData.cpp:131-138 既有映射）：Default=0 / Survival=1 / Creative=2。
+    pub fn as_int(self) -> i32 {
+        match self {
+            GameType::Default => 0,
+            GameType::Survival => 1,
+            GameType::Creative => 2,
+        }
+    }
+}
+
 /// 源 GameType::Default 的 int 值（0）。
 pub const GAMETYPE_DEFAULT: i32 = 0;
 /// 源 Dimension::NORMAL（Dimension.h）。
@@ -130,11 +141,7 @@ impl LevelData {
 
     /// 源 gameType 的 int 值（GameType.h 枚举序）。
     pub fn game_type_int(&self) -> i32 {
-        match self.game_type {
-            GameType::Default => 0,
-            GameType::Survival => 1,
-            GameType::Creative => 2,
-        }
+        self.game_type.as_int()
     }
 
     /// 源 getTagData(tag)（:179-200）。

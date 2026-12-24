@@ -7,7 +7,7 @@ use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket, HurtArmorPacket, LoginPacket,
     LoginStatusPacket, Packet, PlayerArmorEquipmentPacket, ReadyPacket, SetHealthPacket,
-    SetTimePacket,
+    SetSpawnPositionPacket, SetTimePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -829,4 +829,103 @@ fn client_applies_time_armor_health_packets_after_login() {
         level.entities[0].get_armor(0).aux_value,
         level.entities[0].mob.health
     );
+}
+
+#[test]
+fn client_set_spawn_position_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    level.add_player(me);
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录（on_connect → LoginPacket → handle_login → LoginStatus Success → is_logged_in）
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // 登录后：越界包不生效；合法包生效
+    server_inst.send_to(
+        2002,
+        &Packet::SetSpawnPosition(SetSpawnPositionPacket {
+            entity_id: 0,
+            x: 300,
+            z: 256,
+            y: 70,
+        }),
+        &mut server_peer,
+    );
+    server_inst.send_to(
+        2002,
+        &Packet::SetSpawnPosition(SetSpawnPositionPacket {
+            entity_id: 0,
+            x: 10,
+            z: 20,
+            y: 70,
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if level.shared_spawn_pos() == (10, 70, 20)
+            && level.entities[0].respawn_position() == (10, 70, 20)
+        {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "client should apply SetSpawnPosition: spawn={:?} respawn={:?}",
+        level.shared_spawn_pos(),
+        level.entities[0].respawn_position()
+    );
+    assert!(level.entities[0].has_respawn_position());
 }

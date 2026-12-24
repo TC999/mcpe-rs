@@ -78,6 +78,10 @@ pub struct Level {
     pub mobs: Vec<crate::entity::mob::Mob>,
     /// 源 levelData.getTime()。
     pub time: i64,
+    /// 源 `levelData` 的 spawn 字段（LevelData 默认 128/64/128）。
+    pub spawn_x: i32,
+    pub spawn_y: i32,
+    pub spawn_z: i32,
     /// 源 skyDarken（0..11）。
     pub sky_darken: i32,
     pub is_client_side: bool,
@@ -113,6 +117,9 @@ impl Level {
             item_entities: Vec::new(),
             mobs: Vec::new(),
             time: 0,
+            spawn_x: 128,
+            spawn_y: 64,
+            spawn_z: 128,
             sky_darken: 0,
             is_client_side: false,
             counter: EntityIdCounter::new(),
@@ -132,6 +139,26 @@ impl Level {
     /// 区块是否存在（源 Level::hasChunk）。
     pub fn has_chunk(&self, cx: i32, cz: i32) -> bool {
         self.chunks.contains_key(&(cx, cz))
+    }
+
+    /// 源 `Level::inRange(int x, int y, int z)`（Level.cpp:2224-2227）：
+    /// `x∈[0,256), y∈[0,128), z∈[0,256)`（`LEVEL_WIDTH/DEPTH = 256`、`LEVEL_HEIGHT = 128`）。
+    pub fn in_range(&self, x: i32, y: i32, z: i32) -> bool {
+        (0..LEVEL_WIDTH).contains(&x)
+            && (0..crate::data_layer::LEVEL_HEIGHT).contains(&y)
+            && (0..LEVEL_DEPTH).contains(&z)
+    }
+
+    /// 源 `Level::getSharedSpawnPos()`（Level.cpp:2035-2037）。
+    pub fn shared_spawn_pos(&self) -> (i32, i32, i32) {
+        (self.spawn_x, self.spawn_y, self.spawn_z)
+    }
+
+    /// 源 `Level::setSpawnPos(Pos)`（Level.cpp:2039-2041）→ `LevelData::setSpawn`（LevelData.cpp:304-309）。
+    pub fn set_spawn_pos(&mut self, x: i32, y: i32, z: i32) {
+        self.spawn_x = x;
+        self.spawn_y = y;
+        self.spawn_z = z;
     }
 
     /// 确保区块存在（等价于 ChunkCache 的 load/generate 占位）。

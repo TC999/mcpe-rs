@@ -114,6 +114,13 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         self.handler
             .handle_set_health(level, self.local_player_entity_id, packet);
     }
+
+    /// 源 `ClientSideNetworkHandler::handle(SetSpawnPositionPacket*)`（:796-802）。
+    fn handle_set_spawn_position(&mut self, _source: u64, packet: &SetSpawnPositionPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_set_spawn_position(level, self.local_player_entity_id, packet);
+    }
 }
 
 /// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
@@ -370,6 +377,35 @@ impl ClientSideNetworkHandler {
             return;
         };
         player.hurt_to(packet.health);
+    }
+
+    /// 源 `handle(SetSpawnPositionPacket*)`（ClientSideNetworkHandler.cpp:796-802）：
+    /// `if (!level || !minecraft || !minecraft->player) return;`
+    /// `if (!level->inRange(packet->x, packet->y, packet->z)) return;`
+    /// `minecraft->player->setRespawnPosition(Pos(x, y, z));`
+    /// `level->getLevelData()->setSpawn(x, y, z);`
+    pub fn handle_set_spawn_position(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &SetSpawnPositionPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(local_id) = local_player_entity_id else {
+            return;
+        };
+        // 源 `packet->y` 为 `unsigned char`（SetSpawnPositionPacket.h:11）。
+        let y = packet.y as i32;
+        if !level.in_range(packet.x, y, packet.z) {
+            return;
+        }
+        let Some(player) = Self::local_player_mut(level, Some(local_id)) else {
+            return;
+        };
+        player.set_respawn_position((packet.x, y, packet.z));
+        level.set_spawn_pos(packet.x, y, packet.z);
     }
 
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载区块直接
@@ -1000,5 +1036,97 @@ mod tests {
         assert_eq!(level.entities[0].get_armor(0).aux_value, 2);
         assert_eq!(level.entities[0].mob.health, 9);
         assert!(sink.sent.is_empty(), "三包处理不发送回包");
+    }
+
+    #[test]
+    fn set_spawn_position_requires_level_local_and_in_range() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        let pkt = SetSpawnPositionPacket {
+            entity_id: 0,
+            x: 10,
+            z: 20,
+            y: 70,
+        };
+        // 源 :797 前置 `if (!level || !minecraft || !minecraft->player) return;`
+        h.handle_set_spawn_position(None, Some(50), &pkt);
+        assert_eq!(level.shared_spawn_pos(), (128, 64, 128));
+        assert_eq!(level.entities[0].respawn_position(), (0, -1, 0));
+        h.handle_set_spawn_position(Some(&mut level), None, &pkt);
+        assert_eq!(level.shared_spawn_pos(), (128, 64, 128));
+        assert_eq!(level.entities[0].respawn_position(), (0, -1, 0));
+        // 本机未在 level.entities 中找到 → 无动作
+        h.handle_set_spawn_position(Some(&mut level), Some(99), &pkt);
+        assert_eq!(level.shared_spawn_pos(), (128, 64, 128));
+        // 源 :798 `if (!level->inRange(x, y, z)) return;`
+        for bad in [
+            SetSpawnPositionPacket {
+                entity_id: 0,
+                x: -1,
+                z: 20,
+                y: 70,
+            },
+            SetSpawnPositionPacket {
+                entity_id: 0,
+                x: 10,
+                z: 20,
+                y: 200,
+            },
+            SetSpawnPositionPacket {
+                entity_id: 0,
+                x: 10,
+                z: 256,
+                y: 70,
+            },
+        ] {
+            h.handle_set_spawn_position(Some(&mut level), Some(50), &bad);
+            assert_eq!(level.shared_spawn_pos(), (128, 64, 128));
+            assert_eq!(level.entities[0].respawn_position(), (0, -1, 0));
+        }
+        // 命中：setRespawnPosition + levelData.setSpawn
+        h.handle_set_spawn_position(Some(&mut level), Some(50), &pkt);
+        assert_eq!(level.shared_spawn_pos(), (10, 70, 20));
+        assert_eq!(level.entities[0].respawn_position(), (10, 70, 20));
+        assert!(level.entities[0].has_respawn_position());
+        // 边界 y=0（合法）：has_respawn_position = y >= 0 → true
+        h.handle_set_spawn_position(
+            Some(&mut level),
+            Some(50),
+            &SetSpawnPositionPacket {
+                entity_id: 0,
+                x: 0,
+                z: 0,
+                y: 0,
+            },
+        );
+        assert_eq!(level.shared_spawn_pos(), (0, 0, 0));
+        assert_eq!(level.entities[0].respawn_position(), (0, 0, 0));
+        assert!(level.entities[0].has_respawn_position());
+    }
+
+    #[test]
+    fn client_network_callback_forwards_set_spawn_position() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            cb.handle_set_spawn_position(
+                7,
+                &SetSpawnPositionPacket {
+                    entity_id: 0,
+                    x: 10,
+                    z: 20,
+                    y: 70,
+                },
+            );
+        }
+        assert_eq!(level.shared_spawn_pos(), (10, 70, 20));
+        assert_eq!(level.entities[0].respawn_position(), (10, 70, 20));
+        assert!(sink.sent.is_empty());
     }
 }

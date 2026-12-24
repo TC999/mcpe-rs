@@ -292,3 +292,28 @@ fn chunk_data_layout_roundtrip_via_level() {
     let expect: ChunkData = c.data.clone();
     assert_eq!(expect.blocks[((15 << 11) | (15 << 7) | 127) as usize], 42);
 }
+
+/// 源 `Level::inRange`（Level.cpp:2224-2227；PORT-NET-060）。
+#[test]
+fn level_in_range_boundaries() {
+    let level = Level::new();
+    assert!(level.in_range(0, 0, 0));
+    assert!(level.in_range(255, 127, 255));
+    assert!(!level.in_range(256, 0, 0));
+    assert!(!level.in_range(-1, 0, 0));
+    assert!(!level.in_range(0, 128, 0));
+    assert!(!level.in_range(0, -1, 0));
+    assert!(!level.in_range(0, 0, 256));
+    assert!(!level.in_range(0, 0, -1));
+}
+
+/// 源 `Level::getSharedSpawnPos`（Level.cpp:2035-2037）/`setSpawnPos`（:2039-2041）；
+/// 默认与 `LevelData::new`（LevelData.cpp:3-20）一致：128/64/128。
+#[test]
+fn level_shared_spawn_pos_default_and_set() {
+    let mut level = Level::new();
+    assert_eq!(level.shared_spawn_pos(), (128, 64, 128));
+    level.set_spawn_pos(10, 70, 20);
+    assert_eq!(level.shared_spawn_pos(), (10, 70, 20));
+    assert_eq!((level.spawn_x, level.spawn_y, level.spawn_z), (10, 70, 20));
+}

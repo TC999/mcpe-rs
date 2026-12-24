@@ -314,6 +314,50 @@ impl ServerSideNetworkHandler {
         _sink: &mut dyn ServerPacketSink,
     ) {
     }
+
+    /// 源 `onDisconnect(const RakNetGUID& guid)`（ServerSideNetworkHandler.cpp:142-169）：
+    /// 找到 `owner == guid` 的玩家 → 广播 "name disconnected from the game" →
+    /// `reallyRemoveIfPlayer = true`、`level->removeEntity(player)`（`player->remove()` + 从 players 列表移除）→
+    /// `break`。
+    ///
+    /// Rust `Level.entities` 即源 `level->players` 列表。源在下一 `tickEntities`（:1367-1377）才从 chunk
+    /// 实体段移除并清理 entities/entityIdLookup；Rust 无该 tick 清理分支，本函数内即时移除 chunk 实体段
+    /// （差异登记，时序不同但最终状态一致）。
+    pub fn on_disconnect(
+        &mut self,
+        level: Option<&mut Level>,
+        guid: u64,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        for i in 0..level.entities.len() {
+            if level.entities[i].owner != guid {
+                continue;
+            }
+            // 源 :154-156：displayGameMessage(name + " disconnected from the game")
+            let message = format!("{} disconnected from the game", level.entities[i].name);
+            self.display_game_message(&message, sink);
+            // 源 :160-161：reallyRemoveIfPlayer = true; level->removeEntity(player)→player->remove()
+            let entity = &mut level.entities[i].mob.entity;
+            entity.really_remove_if_player = true;
+            entity.removed = true;
+            let entity_id = entity.entity_id;
+            let (x, y, z) = (entity.x, entity.y, entity.z);
+            // 源 Level::removeEntity（Level.cpp:1067-1072）：reallyRemoveIfPlayer → Util::remove(players, player)。
+            // Rust Level.entities 即 players 列表。
+            level.entities.remove(i);
+            // 源 :1367-1377 在下一 tickEntities 做 chunk 实体段移除（inChunk && hasChunk）；Rust 无该清理，立即做。
+            let chunk_key = ((x as i32) >> 4, (z as i32) >> 4);
+            if let Some(chunk) = level.chunks.get_mut(&chunk_key) {
+                let yc = chunk.entities.y_block(y);
+                chunk.entities.remove_entity(entity_id, yc);
+            }
+            // 源 :166 break
+            break;
+        }
+    }
 }
 
 /// 把 `ServerSideNetworkHandler` 接到 `NetEventCallback` 回调面的适配器（PORT-NET-054）。
@@ -355,6 +399,11 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
         let has_player = self.minecraft_has_player;
         self.handler
             .handle_ready(level, source, packet, &mut *self.sink, has_player);
+    }
+
+    fn on_disconnect(&mut self, guid: u64) {
+        let level = self.level.as_deref_mut();
+        self.handler.on_disconnect(level, guid, &mut *self.sink);
     }
 }
 
@@ -915,5 +964,81 @@ mod tests {
             Some(Packet::AddItemEntity(p)) => assert_eq!(p.item_id, 1),
             other => panic!("expected AddItemEntity, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn on_disconnect_requires_level_and_ignores_unknown_owner() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.add_player(make_player(11, "Alex"));
+        let mut sink = RecordSink::new();
+        // 源 :144 `if (!level) return;`
+        h.on_disconnect(None, 11, &mut sink);
+        assert!(sink.all.is_empty());
+        assert_eq!(level.entities.len(), 1);
+        // 无匹配 owner → 无消息、玩家不变
+        h.on_disconnect(Some(&mut level), 99, &mut sink);
+        assert!(sink.all.is_empty());
+        assert_eq!(level.entities.len(), 1);
+    }
+
+    #[test]
+    fn on_disconnect_broadcasts_and_removes_matching_player() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut alex = make_player(11, "Alex");
+        alex.mob.entity.entity_id = 101;
+        level.add_player(alex);
+        let mut bob = make_player(22, "Bob");
+        bob.mob.entity.entity_id = 102;
+        level.add_player(bob);
+        assert_eq!(
+            level.chunks.get(&(0, 0)).unwrap().entities.count_entities(),
+            2
+        );
+        let mut sink = RecordSink::new();
+        h.on_disconnect(Some(&mut level), 11, &mut sink);
+        // 源 :154-156：广播 `<name> disconnected from the game`
+        assert_eq!(sink.all.len(), 1);
+        match &sink.all[0] {
+            Packet::Message(p) => assert_eq!(p.message, "Alex disconnected from the game"),
+            other => panic!("expected Message, got {other:?}"),
+        }
+        // 源 :160-161 + Level::removeEntity：从 players 列表移除，其它玩家保留
+        assert_eq!(level.entities.len(), 1);
+        assert_eq!(level.entities[0].name, "Bob");
+        // chunk 实体段移除（源在下一 tickEntities；Rust 即时移除，差异登记）
+        let chunk = level.chunks.get(&(0, 0)).unwrap();
+        assert_eq!(chunk.entities.count_entities(), 1);
+        assert!(!chunk
+            .entities
+            .entity_blocks
+            .iter()
+            .flatten()
+            .any(|&id| id == 101));
+        // 重复调用：已移除 → 无新消息
+        h.on_disconnect(Some(&mut level), 11, &mut sink);
+        assert_eq!(sink.all.len(), 1);
+        assert_eq!(level.entities.len(), 1);
+    }
+
+    #[test]
+    fn server_network_callback_forwards_on_disconnect() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut alex = make_player(11, "Alex");
+        alex.mob.entity.entity_id = 101;
+        level.add_player(alex);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            NetEventCallback::on_disconnect(&mut cb, 11);
+        }
+        assert_eq!(sink.all.len(), 1);
+        match &sink.all[0] {
+            Packet::Message(p) => assert_eq!(p.message, "Alex disconnected from the game"),
+            other => panic!("expected Message, got {other:?}"),
+        }
+        assert!(level.entities.is_empty());
     }
 }

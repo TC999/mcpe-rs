@@ -8,6 +8,7 @@ use mc_net::packet::{
     ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket, LoginPacket, LoginStatusPacket,
     Packet, PlayerArmorEquipmentPacket, ReadyPacket, SetTimePacket,
 };
+use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::RakNetInstance;
 use mc_net::server_handler::{ServerNetworkCallback, ServerPacketSink, ServerSideNetworkHandler};
@@ -583,4 +584,73 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
         .iter()
         .any(|p| p.name == "Steve" && p.owner == 2002));
     assert!(server_handler.pending_players.is_empty());
+}
+
+#[test]
+fn connection_lost_triggers_server_disconnect_cleanup() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut b_peer = UdpRakPeer::new(2002);
+    let mut b_inst = RakNetInstance::new();
+    assert!(b_inst.connect("127.0.0.1", port as i32, &mut b_peer));
+
+    // 握手阶段：只驱动 peer 层；服务端事件暂不消费（稍后统一由 run_events 分发）。
+    let mut connected = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        b_peer.update(now as u32);
+        server_peer.update(now as u32);
+        b_inst.run_events(None, &mut b_peer, now);
+        if b_peer.peer.remote_systems[0].connect_mode == ConnectMode::Connected
+            && server_peer.peer.remote_systems[0].connect_mode == ConnectMode::Connected
+        {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(connected, "handshake not complete");
+
+    let mut server_handler = ServerSideNetworkHandler::new();
+    let mut level = Level::new();
+    level.add_player(make_player(2002, "Steve", (1.5, 64.0, 2.5)));
+    let mut server_sink = VecServerSink::default();
+
+    // 服务端向 B 发可靠包；B 不再 update → 永不 ACK → AckTimeout → ID_CONNECTION_LOST(2002)。
+    server_inst.send_to(
+        2002,
+        &Packet::SetTime(SetTimePacket { time: 999 }),
+        &mut server_peer,
+    );
+    let mut hit = false;
+    for tick in 0..200u32 {
+        let now = 100_000 + tick as u64 * 100;
+        server_peer.update(now as u32);
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        if server_sink.all.iter().any(
+            |p| matches!(p, Packet::Message(m) if m.message == "Steve disconnected from the game"),
+        ) {
+            hit = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        hit,
+        "connection lost should broadcast disconnect message: {:?}",
+        server_sink.all
+    );
+    assert!(
+        level.entities.is_empty(),
+        "disconnected player should be removed"
+    );
+    let chunk = level.chunks.get(&(0, 0)).expect("chunk from add_player");
+    assert_eq!(chunk.entities.count_entities(), 0);
 }

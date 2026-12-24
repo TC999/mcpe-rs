@@ -383,6 +383,35 @@ impl ServerSideNetworkHandler {
     ) {
     }
 
+    /// 源 `handle(const RakNetGUID& source, RequestChunkPacket* packet)`（:369-396）：
+    /// `if (!level) return; chunk = level->getChunk(x, z); if (!chunk) return;` →
+    /// 单播 `ChunkDataPacket(chunk->x, chunk->z, chunk)`；随后遍历 chunk tileEntities 发
+    /// `getUpdatePacket()`（Rust TileEntity update packet 未移植，差异登记）。
+    pub fn handle_request_chunk(
+        &mut self,
+        level: Option<&Level>,
+        source: u64,
+        packet: &RequestChunkPacket,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(chunk) = level.chunks.get(&(packet.x, packet.z)) else {
+            return;
+        };
+        // 源 :379-383：ChunkDataPacket(chunk->x, chunk->z, chunk) 单播。
+        let cpacket = ChunkDataPacket::from_chunk(
+            chunk.entities.chunk_x,
+            chunk.entities.chunk_z,
+            &chunk.data,
+            &chunk.update_map,
+        );
+        sink.send_to(source, Packet::ChunkData(cpacket));
+        // 源 :387-395：遍历 chunk->getTileEntityMap() 发送 getUpdatePacket()；
+        // Rust 尚无 TileEntity 运行时包（差异登记）。
+    }
+
     /// 源 `onDisconnect(const RakNetGUID& guid)`（ServerSideNetworkHandler.cpp:142-169）：
     /// 找到 `owner == guid` 的玩家 → 广播 "name disconnected from the game" →
     /// `reallyRemoveIfPlayer = true`、`level->removeEntity(player)`（`player->remove()` + 从 players 列表移除）→
@@ -485,6 +514,12 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
     fn on_disconnect(&mut self, guid: u64) {
         let level = self.level.as_deref_mut();
         self.handler.on_disconnect(level, guid, &mut *self.sink);
+    }
+
+    fn handle_request_chunk(&mut self, source: u64, packet: &RequestChunkPacket) {
+        let level = self.level.as_deref();
+        self.handler
+            .handle_request_chunk(level, source, packet, &mut *self.sink);
     }
 }
 
@@ -1288,5 +1323,96 @@ mod tests {
             other => panic!("expected Message, got {other:?}"),
         }
         assert!(level.entities.is_empty());
+    }
+
+    #[test]
+    fn handle_request_chunk_requires_level_and_existing_chunk() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut sink = RecordSink::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let req = RequestChunkPacket { x: 0, z: 0 };
+        // 源 :371 `if (!level) return;`
+        h.handle_request_chunk(None, 22, &req, &mut sink);
+        assert!(sink.to.is_empty());
+        // 源 :376-377 `if (!chunk) return;`
+        h.handle_request_chunk(
+            Some(&level),
+            22,
+            &RequestChunkPacket { x: 5, z: 5 },
+            &mut sink,
+        );
+        assert!(sink.to.is_empty());
+        // 命中：ChunkData 单播 source
+        h.handle_request_chunk(Some(&level), 22, &req, &mut sink);
+        assert_eq!(sink.to.len(), 1);
+        assert_eq!(sink.to[0].0, 22);
+        let chunk = level.chunks.get(&(0, 0)).unwrap();
+        let expected = ChunkDataPacket::from_chunk(0, 0, &chunk.data, &chunk.update_map);
+        match &sink.to[0].1 {
+            Packet::ChunkData(p) => {
+                assert_eq!(p, &expected);
+                assert_eq!((p.x, p.z), (0, 0));
+            }
+            other => panic!("expected ChunkData, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn handle_request_chunk_encodes_update_map_sections() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(1, 2);
+        // set_tile_and_data 会标记 updateMap 列位（y=20 → set 1）
+        assert!(level.set_tile_and_data(16 + 3, 20, 32 + 5, 1, 2));
+        let mut sink = RecordSink::new();
+        h.handle_request_chunk(
+            Some(&level),
+            22,
+            &RequestChunkPacket { x: 1, z: 2 },
+            &mut sink,
+        );
+        let chunk = level.chunks.get(&(1, 2)).unwrap();
+        let expected = ChunkDataPacket::from_chunk(1, 2, &chunk.data, &chunk.update_map);
+        match &sink.to[0].1 {
+            Packet::ChunkData(p) => {
+                assert_eq!(p, &expected);
+                // 256 字节位图 + 16 字节方块 + 8 字节元数据
+                assert_eq!(p.chunk_data.number_of_bytes_used(), 256 + 24);
+            }
+            other => panic!("expected ChunkData, got {other:?}"),
+        }
+        // 无更新位的 chunk：256 字节全零位图
+        let mut level2 = Level::new();
+        level2.ensure_chunk(0, 0);
+        let mut sink2 = RecordSink::new();
+        h.handle_request_chunk(
+            Some(&level2),
+            22,
+            &RequestChunkPacket { x: 0, z: 0 },
+            &mut sink2,
+        );
+        match &sink2.to[0].1 {
+            Packet::ChunkData(p) => {
+                assert_eq!(p.chunk_data.number_of_bytes_used(), 256);
+                assert!(p.chunk_data.data().iter().all(|&b| b == 0));
+            }
+            other => panic!("expected ChunkData, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn server_network_callback_forwards_request_chunk() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            NetEventCallback::handle_request_chunk(&mut cb, 22, &RequestChunkPacket { x: 0, z: 0 });
+        }
+        assert_eq!(sink.to.len(), 1);
+        assert_eq!(sink.to[0].0, 22);
+        assert!(matches!(sink.to[0].1, Packet::ChunkData(_)));
     }
 }

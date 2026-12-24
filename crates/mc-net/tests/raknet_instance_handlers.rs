@@ -6,9 +6,9 @@ use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, Pa
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     adventure_flags, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
-    AdventureSettingsPacket, HurtArmorPacket, LoginPacket, LoginStatusPacket, Packet,
-    PlayerArmorEquipmentPacket, ReadyPacket, SetHealthPacket, SetSpawnPositionPacket,
-    SetTimePacket, StartGamePacket,
+    AdventureSettingsPacket, ChunkDataPacket, HurtArmorPacket, LoginPacket, LoginStatusPacket,
+    Packet, PlayerArmorEquipmentPacket, ReadyPacket, RequestChunkPacket, SetHealthPacket,
+    SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -1136,4 +1136,125 @@ fn client_adventure_settings_after_login() {
     assert!(!s.no_mvp);
     assert!(!s.immutable_world);
     assert!(s.show_name_tags);
+}
+
+/// `ClientNetworkCallback` + 观察 ChunkDataPacket 的测试包装。
+struct ChunkRecorder<'a> {
+    inner: ClientNetworkCallback<'a>,
+    chunks: &'a mut Vec<ChunkDataPacket>,
+}
+
+impl NetEventCallback for ChunkRecorder<'_> {
+    fn on_connect(&mut self, host_guid: u64) {
+        self.inner.on_connect(host_guid);
+    }
+    fn on_unable_to_connect(&mut self) {
+        self.inner.on_unable_to_connect();
+    }
+    fn on_disconnect(&mut self, guid: u64) {
+        self.inner.on_disconnect(guid);
+    }
+    fn handle_login_status(&mut self, source: u64, packet: &LoginStatusPacket) {
+        self.inner.handle_login_status(source, packet);
+    }
+    fn handle_chunk_data(&mut self, _source: u64, packet: &ChunkDataPacket) {
+        self.chunks.push(packet.clone());
+    }
+}
+
+#[test]
+fn request_chunk_returns_chunk_data_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut chunks: Vec<ChunkDataPacket> = Vec::new();
+
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile_and_data(3, 20, 5, 1, 2));
+    let expected = {
+        let chunk = level.chunks.get(&(0, 0)).unwrap();
+        ChunkDataPacket::from_chunk(0, 0, &chunk.data, &chunk.update_map)
+    };
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ChunkRecorder {
+                inner: ClientNetworkCallback::new(&mut handler, &mut sink, "Me"),
+                chunks: &mut chunks,
+            };
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // 客户端请求 (0,0) 区块
+    client_inst.send(
+        &Packet::RequestChunk(RequestChunkPacket { x: 0, z: 0 }),
+        &mut client_peer,
+    );
+    let mut got = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ChunkRecorder {
+                inner: ClientNetworkCallback::new(&mut handler, &mut sink, "Me"),
+                chunks: &mut chunks,
+            };
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if !chunks.is_empty() {
+            got = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(got, "client should receive ChunkData for requested chunk");
+    assert_eq!(chunks[0], expected);
+    assert_eq!((chunks[0].x, chunks[0].z), (0, 0));
 }

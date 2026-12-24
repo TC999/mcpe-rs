@@ -4,7 +4,8 @@
 //! causeFallDamage/baseTick 扩展/NBT。动画（yBodyRot/animStep）、travel、AI、网络 sent
 //! 系列属 034 卡与客户端层；SynchedEntityData 以占位表达。
 
-use super::{Entity, EntityIdCounter, EntityLevel};
+use super::synched::{DataValue, SynchedEntityData};
+use super::{Entity, EntityIdCounter, EntityLevel, TOTAL_AIR_SUPPLY};
 use mc_core::mth;
 use mc_core::nbt::Tag;
 use mc_core::random::Random;
@@ -83,6 +84,8 @@ impl MobLevel for NoMobLevel {
 #[derive(Debug, Clone)]
 pub struct Mob {
     pub entity: Entity,
+    /// 源 `Mob.h:204` 的 `SynchedEntityData entityData`（`Mob.cpp:70-71` define 两项）。
+    pub entity_data: SynchedEntityData,
     /// 源 Mob::random（实体级 MT19937 状态）。
     pub random: Random,
     pub invulnerable_duration: i32,
@@ -139,8 +142,16 @@ pub struct Mob {
 impl Mob {
     /// 源构造（Mob.cpp:27-85）。随机 yRot 初始化经注入 random。
     pub fn new(counter: &EntityIdCounter, random: &mut Random) -> Self {
+        // 源 Mob.cpp:70-71：共享标志（Byte 0）+ 空气供给（Short TOTAL_AIR_SUPPLY）。
+        let mut entity_data = SynchedEntityData::new();
+        entity_data.define(DATA_SHARED_FLAGS_ID, DataValue::Byte(0));
+        entity_data.define(
+            DATA_AIR_SUPPLY_ID,
+            DataValue::Short(TOTAL_AIR_SUPPLY as i16),
+        );
         let mut mob = Mob {
             entity: Entity::new(counter),
+            entity_data,
             random: random.clone(),
             invulnerable_duration: INVULNERABLE_DURATION,
             health: BASE_MAX_HEALTH,

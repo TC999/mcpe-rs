@@ -1,12 +1,19 @@
 //! ClientSideNetworkHandler 适配器（ClientNetworkCallback）与 RakNetInstance/UdpRakPeer 端到端（PORT-NET-053）。
 
 use mc_core::consts::NETWORK_PROTOCOL_VERSION;
+use mc_core::random::Random;
 use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, PacketSink};
 use mc_net::net_event_callback::NetEventCallback;
-use mc_net::packet::{LoginPacket, LoginStatusPacket, Packet, SetTimePacket};
+use mc_net::packet::{
+    ready, AddPlayerPacket, LoginPacket, LoginStatusPacket, Packet, PlayerArmorEquipmentPacket,
+    ReadyPacket, SetTimePacket,
+};
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::RakNetInstance;
 use mc_net::server_handler::{ServerNetworkCallback, ServerPacketSink, ServerSideNetworkHandler};
+use mc_world::entity::mob::player::Player;
+use mc_world::entity::EntityIdCounter;
+use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
 use std::time::Duration;
 
@@ -138,7 +145,7 @@ fn login_status_closes_loop_and_gates_user_packets() {
 
     let mut server_handler = ServerSideNetworkHandler::new();
     server_handler.allow_incoming_connections(true);
-    let level = Level::new();
+    let mut level = Level::new();
     let mut server_sink = VecServerSink::default();
 
     let mut handler = ClientSideNetworkHandler::new();
@@ -211,7 +218,7 @@ fn login_status_closes_loop_and_gates_user_packets() {
         }
         {
             let mut scb =
-                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&level));
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
             server_inst.run_events(Some(&mut scb), &mut server_peer, now);
         }
         for (guid, packet) in server_sink.to.drain(..) {
@@ -255,4 +262,265 @@ fn login_status_closes_loop_and_gates_user_packets() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(delivered, "登录后非状态包应放行: {set_times:?}");
+}
+
+fn make_player(owner: u64, name: &str, pos: (f32, f32, f32)) -> Player {
+    let mut rng = Random::new(3);
+    let counter = EntityIdCounter::new();
+    let mut p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+    p.owner = owner;
+    p.name = name.to_string();
+    p.mob.entity.x = pos.0;
+    p.mob.entity.y = pos.1;
+    p.mob.entity.z = pos.2;
+    p
+}
+
+/// `ClientNetworkCallback` + 观察 SetTime / AddPlayer / PlayerArmorEquipment 的测试包装。
+struct ReadyRecorder<'a> {
+    inner: ClientNetworkCallback<'a>,
+    set_times: &'a mut Vec<i32>,
+    add_players: &'a mut Vec<AddPlayerPacket>,
+    armor: &'a mut Vec<PlayerArmorEquipmentPacket>,
+}
+
+impl NetEventCallback for ReadyRecorder<'_> {
+    fn on_connect(&mut self, host_guid: u64) {
+        self.inner.on_connect(host_guid);
+    }
+    fn on_unable_to_connect(&mut self) {
+        self.inner.on_unable_to_connect();
+    }
+    fn on_disconnect(&mut self, guid: u64) {
+        self.inner.on_disconnect(guid);
+    }
+    fn handle_login_status(&mut self, source: u64, packet: &LoginStatusPacket) {
+        self.inner.handle_login_status(source, packet);
+    }
+    fn handle_set_time(&mut self, _source: u64, packet: &SetTimePacket) {
+        self.set_times.push(packet.time);
+    }
+    fn handle_add_player(&mut self, _source: u64, packet: &AddPlayerPacket) {
+        self.add_players.push(packet.clone());
+    }
+    fn handle_player_armor_equipment(&mut self, _source: u64, packet: &PlayerArmorEquipmentPacket) {
+        self.armor.push(packet.clone());
+    }
+}
+
+#[test]
+fn ready_client_generation_delivers_time_and_players_over_udp() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut a_peer = UdpRakPeer::new(3003);
+    let mut a_inst = RakNetInstance::new();
+    assert!(a_inst.connect("127.0.0.1", port as i32, &mut a_peer));
+    let mut b_peer = UdpRakPeer::new(2002);
+    let mut b_inst = RakNetInstance::new();
+    assert!(b_inst.connect("127.0.0.1", port as i32, &mut b_peer));
+
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut level = Level::new();
+    level.time = 4321;
+    let mut alex = make_player(3003, "Alex", (5.0, 70.0, 6.0));
+    alex.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+    level.add_player(alex);
+    let mut server_sink = VecServerSink::default();
+
+    let mut a_handler = ClientSideNetworkHandler::new();
+    let mut a_sink = VecSink::default();
+    let mut a_times: Vec<i32> = Vec::new();
+    let mut a_players: Vec<AddPlayerPacket> = Vec::new();
+    let mut a_armor: Vec<PlayerArmorEquipmentPacket> = Vec::new();
+    let mut b_handler = ClientSideNetworkHandler::new();
+    let mut b_sink = VecSink::default();
+    let mut b_times: Vec<i32> = Vec::new();
+    let mut b_players: Vec<AddPlayerPacket> = Vec::new();
+    let mut b_armor: Vec<PlayerArmorEquipmentPacket> = Vec::new();
+
+    // 阶段 1：两个客户端握手（LoginPacket 在 on_connect 发出）。
+    let mut connected = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        a_peer.update(now as u32);
+        b_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut ca = ReadyRecorder {
+                inner: ClientNetworkCallback::new(&mut a_handler, &mut a_sink, "Alex"),
+                set_times: &mut a_times,
+                add_players: &mut a_players,
+                armor: &mut a_armor,
+            };
+            a_inst.run_events(Some(&mut ca), &mut a_peer, now);
+        }
+        {
+            let mut cb = ReadyRecorder {
+                inner: ClientNetworkCallback::new(&mut b_handler, &mut b_sink, "Steve"),
+                set_times: &mut b_times,
+                add_players: &mut b_players,
+                armor: &mut b_armor,
+            };
+            b_inst.run_events(Some(&mut cb), &mut b_peer, now);
+        }
+        for packet in a_sink.sent.drain(..) {
+            a_inst.send(&packet, &mut a_peer);
+        }
+        for packet in b_sink.sent.drain(..) {
+            b_inst.send(&packet, &mut b_peer);
+        }
+        if a_inst.server_guid == 1001 && b_inst.server_guid == 1001 {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(connected, "handshake not complete");
+
+    // 阶段 2：服务端处理两个 LoginPacket → LoginStatus(Success) → 两端登录。
+    let mut both_logged_in = false;
+    for tick in 0..600u32 {
+        let now = 10_000 + tick as u64 * 10;
+        a_peer.update(now as u32);
+        b_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut ca = ReadyRecorder {
+                inner: ClientNetworkCallback::new(&mut a_handler, &mut a_sink, "Alex"),
+                set_times: &mut a_times,
+                add_players: &mut a_players,
+                armor: &mut a_armor,
+            };
+            a_inst.run_events(Some(&mut ca), &mut a_peer, now);
+        }
+        {
+            let mut cb = ReadyRecorder {
+                inner: ClientNetworkCallback::new(&mut b_handler, &mut b_sink, "Steve"),
+                set_times: &mut b_times,
+                add_players: &mut b_players,
+                armor: &mut b_armor,
+            };
+            b_inst.run_events(Some(&mut cb), &mut b_peer, now);
+        }
+        for packet in a_sink.sent.drain(..) {
+            a_inst.send(&packet, &mut a_peer);
+        }
+        for packet in b_sink.sent.drain(..) {
+            b_inst.send(&packet, &mut b_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for (except, packet) in server_sink.except.drain(..) {
+            for guid in [3003u64, 2002u64] {
+                if guid != except {
+                    server_inst.send_to(guid, &packet, &mut server_peer);
+                }
+            }
+        }
+        if a_inst.is_logged_in && b_inst.is_logged_in {
+            both_logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(both_logged_in, "both clients should be logged in");
+
+    // 阶段 3：B 待加入（pending）+ Ready(CLIENTGENERATION) → onReady_ClientGeneration。
+    server_handler
+        .pending_players
+        .push(make_player(2002, "Steve", (1.5, 64.0, 2.5)));
+    b_inst.send(
+        &Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }),
+        &mut b_peer,
+    );
+    let mut delivered = false;
+    for tick in 0..600u32 {
+        let now = 20_000 + tick as u64 * 10;
+        a_peer.update(now as u32);
+        b_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut ca = ReadyRecorder {
+                inner: ClientNetworkCallback::new(&mut a_handler, &mut a_sink, "Alex"),
+                set_times: &mut a_times,
+                add_players: &mut a_players,
+                armor: &mut a_armor,
+            };
+            a_inst.run_events(Some(&mut ca), &mut a_peer, now);
+        }
+        {
+            let mut cb = ReadyRecorder {
+                inner: ClientNetworkCallback::new(&mut b_handler, &mut b_sink, "Steve"),
+                set_times: &mut b_times,
+                add_players: &mut b_players,
+                armor: &mut b_armor,
+            };
+            b_inst.run_events(Some(&mut cb), &mut b_peer, now);
+        }
+        for packet in a_sink.sent.drain(..) {
+            a_inst.send(&packet, &mut a_peer);
+        }
+        for packet in b_sink.sent.drain(..) {
+            b_inst.send(&packet, &mut b_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for (except, packet) in server_sink.except.drain(..) {
+            for guid in [3003u64, 2002u64] {
+                if guid != except {
+                    server_inst.send_to(guid, &packet, &mut server_peer);
+                }
+            }
+        }
+        if b_players.iter().any(|p| p.name == "Alex") && a_players.iter().any(|p| p.name == "Steve")
+        {
+            delivered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        delivered,
+        "B should get AddPlayer(Alex) and A should get AddPlayer(Steve): b={:?} a={:?}",
+        b_players.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        a_players.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+    );
+    assert!(
+        b_times.contains(&4321),
+        "B should receive SetTime(level.time)"
+    );
+    assert!(
+        b_armor
+            .iter()
+            .any(|p| (p.head, p.torso, p.legs, p.feet) == ((310 - 256) as i8, -1, -1, -1)),
+        "B should receive Alex's armor packet"
+    );
+    assert!(
+        !b_players.iter().any(|p| p.name == "Steve"),
+        "source 不收到自己的广播 AddPlayer"
+    );
+    assert_eq!(level.entities.len(), 2);
+    assert!(level
+        .entities
+        .iter()
+        .any(|p| p.name == "Steve" && p.owner == 2002));
+    assert!(server_handler.pending_players.is_empty());
 }

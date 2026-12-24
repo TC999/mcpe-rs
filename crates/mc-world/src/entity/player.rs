@@ -6,9 +6,11 @@
 
 use super::EntityIdCounter;
 use super::{Mob, MobLevel};
+use crate::entity::synched::DataValue;
 use crate::inventory::Inventory;
 use crate::item_instance::ItemInstance;
 use crate::item_table::item;
+use crate::pos::Pos;
 use mc_core::nbt::Tag;
 use mc_core::random::Random;
 use std::collections::BTreeMap;
@@ -21,6 +23,10 @@ pub const PLAYER_HEAD_HEIGHT: f32 = 0.12;
 pub const NUM_ARMOR: usize = 4;
 /// 源 MAX_NAME_LENGTH（Player.h:42）。
 pub const MAX_NAME_LENGTH: usize = 16;
+/// 源 `Player::DATA_PLAYER_FLAGS_ID`（Player.h:37）。
+pub const DATA_PLAYER_FLAGS_ID: i32 = 16;
+/// 源 `Player::DATA_BED_POSITION_ID`（Player.h:38）。
+pub const DATA_BED_POSITION_ID: i32 = 17;
 
 /// 源 Difficulty（Difficulty.h——PEACEFUL/EASY/NORMAL/HARD）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +142,14 @@ impl Player {
         };
         // 源 :42 canRemove = false
         p.mob.entity.can_remove = false;
+        // 源 :64-65：entityData.define(DATA_PLAYER_FLAGS_ID, (TypeChar) 0);
+        // define(DATA_BED_POSITION_ID, Pos())。
+        p.mob
+            .entity_data
+            .define(DATA_PLAYER_FLAGS_ID, DataValue::Byte(0));
+        p.mob
+            .entity_data
+            .define(DATA_BED_POSITION_ID, DataValue::Pos(Pos::default()));
         // 源 :53 heightOffset = 1.62
         p.mob.entity.height_offset = 1.62;
         // 源 :56 moveTo(spawn + 0.5, +1, +0.5, 0, 0)

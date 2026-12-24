@@ -8,6 +8,7 @@
 //!   本实现的 `read()` 因此也是构造 `Self::default()` 后仅在读取成功时赋值。
 
 use crate::bitstream::BitStream;
+use mc_world::entity::mob::player::Player;
 use mc_world::entity::synched::{DataItem, SynchedEntityData};
 
 pub mod registry;
@@ -1573,6 +1574,26 @@ pub struct PlayerArmorEquipmentPacket {
 }
 
 impl PlayerArmorEquipmentPacket {
+    /// 源 `PlayerArmorEquipmentPacket(Player* player)`（PlayerArmorEquipmentPacket.h:22-29 / get :61-67）：
+    /// `getArmor(slot)` 为空（源 NULL）→ -1，否则 `(id - 256) as signed char`。
+    pub fn from_player(p: &Player) -> Self {
+        let get = |slot: usize| -> i8 {
+            let item = p.get_armor(slot);
+            if item.is_null() {
+                -1
+            } else {
+                (item.id - 256) as i8
+            }
+        };
+        PlayerArmorEquipmentPacket {
+            entity_id: p.mob.entity.entity_id,
+            head: get(0),
+            torso: get(1),
+            legs: get(2),
+            feet: get(3),
+        }
+    }
+
     /// 源 `write`。
     pub fn write(&self, bs: &mut BitStream) {
         bs.write_u8(ID_USER_PACKET_ENUM + packet_id::PLAYERARMOREQUIPMENT);
@@ -1742,6 +1763,32 @@ pub struct AddPlayerPacket {
 }
 
 impl AddPlayerPacket {
+    /// 源 `AddPlayerPacket(const Player* p)`（AddPlayerPacket.h:15-32）：
+    /// `y = p->y - p->heightOffset`；carried 字段取 `inventory->getSelected()`（空槽 0/0）；
+    /// `_entityData = p->getEntityData()`。
+    pub fn from_player(p: &Player) -> Self {
+        let e = &p.mob.entity;
+        let mut packet = AddPlayerPacket {
+            owner: p.owner,
+            name: p.name.clone(),
+            entity_id: e.entity_id,
+            x: e.x,
+            y: e.y - e.height_offset,
+            z: e.z,
+            x_rot: e.x_rot,
+            y_rot: e.y_rot,
+            carried_item_id: 0,
+            carried_item_aux_value: 0,
+            entity_data: p.mob.entity_data.clone(),
+            unpack: Vec::new(),
+        };
+        if let Some(item) = p.inventory.get_selected() {
+            packet.carried_item_id = item.id as i16;
+            packet.carried_item_aux_value = item.aux_value as i16;
+        }
+        packet
+    }
+
     /// 源 `write`（AddPlayerPacket.h:56-77）。
     pub fn write(&self, bs: &mut BitStream) {
         bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADDPLAYER);

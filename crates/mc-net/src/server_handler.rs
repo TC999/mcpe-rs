@@ -190,6 +190,77 @@ impl ServerSideNetworkHandler {
         sink.send_to(source, Packet::LoginStatus(LoginStatusPacket { status }));
         Some(status)
     }
+
+    /// 源 `handle(const RakNetGUID& source, ReadyPacket* packet)`（:233-242）：
+    /// `if (!level) return;` 后对 `READY_CLIENTGENERATION` / `READY_REQUESTEDCHUNKS` 两个独立 if。
+    pub fn handle_ready(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &ReadyPacket,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        if packet.type_ == ready::CLIENTGENERATION {
+            self.on_ready_client_generation(&mut *level, source, sink);
+        }
+        if packet.type_ == ready::REQUESTEDCHUNKS {
+            self.on_ready_requested_chunks(&mut *level, source, sink);
+        }
+    }
+
+    /// 源 `onReady_ClientGeneration(const RakNetGUID& source)`（:244-307）的 Player 子集。
+    ///
+    /// `popPendingPlayer` → 单播 `SetTimePacket(level->getTime())` → 对已存在玩家逐个单播
+    /// `AddPlayerPacket(player)`（`getArmorTypeHash() != 0` 时追加 `PlayerArmorEquipmentPacket`）→
+    /// `level->addEntity(newPlayer)` → 广播 `AddPlayerPacket(newPlayer)` 给其余客户端。
+    ///
+    /// 差异：`getAddPacketFromEntity`（遍历 `level->entities` 发非 Player 的加包）与 GUI
+    /// "joined the game" 消息未移植（后续卡）。
+    pub fn on_ready_client_generation(
+        &mut self,
+        level: &mut Level,
+        source: u64,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(new_player) = self.pop_pending_player(Some(level), source) else {
+            return;
+        };
+        // 源 :256-257：SetTimePacket(level->getTime()) 单播给 source。
+        let time = level.time as i32;
+        sink.send_to(source, Packet::SetTime(SetTimePacket { time }));
+        // 源 :259-273：先发已存在玩家（含护甲包条件）。
+        for player in &level.entities {
+            sink.send_to(
+                source,
+                Packet::AddPlayer(AddPlayerPacket::from_player(player)),
+            );
+            if player.armor_type_hash() != 0 {
+                sink.send_to(
+                    source,
+                    Packet::PlayerArmorEquipment(PlayerArmorEquipmentPacket::from_player(player)),
+                );
+            }
+        }
+        // 源 :275：level->addEntity(newPlayer)；广播需要新玩家数据，先构造包再入列。
+        let add_packet = AddPlayerPacket::from_player(&new_player);
+        level.add_player(new_player);
+        // 源 :304-306：AddPlayerPacket(newPlayer) 广播（Send(..., source, true)）。
+        sink.send_except(Packet::AddPlayer(add_packet), source);
+    }
+
+    /// 源 `onReady_RequestedChunks(const RakNetGUID& source)`（:312-326）：
+    /// 向 source 发送所有 `level->tileEntities` 的 `getUpdatePacket()`。Rust Level 的 tileEntities
+    /// 尚未移植 → 等价为空操作（差异登记）。
+    pub fn on_ready_requested_chunks(
+        &mut self,
+        _level: &mut Level,
+        _source: u64,
+        _sink: &mut dyn ServerPacketSink,
+    ) {
+    }
 }
 
 /// 把 `ServerSideNetworkHandler` 接到 `NetEventCallback` 回调面的适配器（PORT-NET-054）。
@@ -199,14 +270,14 @@ impl ServerSideNetworkHandler {
 pub struct ServerNetworkCallback<'a> {
     pub handler: &'a mut ServerSideNetworkHandler,
     pub sink: &'a mut dyn ServerPacketSink,
-    pub level: Option<&'a Level>,
+    pub level: Option<&'a mut Level>,
 }
 
 impl<'a> ServerNetworkCallback<'a> {
     pub fn new(
         handler: &'a mut ServerSideNetworkHandler,
         sink: &'a mut dyn ServerPacketSink,
-        level: Option<&'a Level>,
+        level: Option<&'a mut Level>,
     ) -> Self {
         ServerNetworkCallback {
             handler,
@@ -218,8 +289,15 @@ impl<'a> ServerNetworkCallback<'a> {
 
 impl NetEventCallback for ServerNetworkCallback<'_> {
     fn handle_login(&mut self, source: u64, packet: &LoginPacket) {
+        let level = self.level.as_deref();
         self.handler
-            .handle_login(self.level, source, packet, &mut *self.sink);
+            .handle_login(level, source, packet, &mut *self.sink);
+    }
+
+    fn handle_ready(&mut self, source: u64, packet: &ReadyPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_ready(level, source, packet, &mut *self.sink);
     }
 }
 
@@ -227,7 +305,11 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
 mod tests {
     use super::*;
     use mc_core::random::Random;
+    use mc_world::entity::mob::player::{DATA_BED_POSITION_ID, DATA_PLAYER_FLAGS_ID};
+    use mc_world::entity::mob::{Mob, DATA_AIR_SUPPLY_ID, DATA_SHARED_FLAGS_ID};
     use mc_world::entity::EntityIdCounter;
+    use mc_world::item_instance::ItemInstance;
+    use mc_world::pos::Pos;
 
     struct RecordSink {
         all: Vec<Packet>,
@@ -466,5 +548,200 @@ mod tests {
                 other => panic!("expected LoginStatus, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn mob_and_player_entity_data_defaults() {
+        let mut rng = Random::new(7);
+        let counter = EntityIdCounter::new();
+        // 源 Mob.cpp:70-71
+        let mob = Mob::new(&counter, &mut rng);
+        assert_eq!(mob.entity_data.get_byte(DATA_SHARED_FLAGS_ID), 0);
+        assert_eq!(mob.entity_data.get_short(DATA_AIR_SUPPLY_ID), 300);
+        // 源 Player.cpp:64-65（在 Mob 基础上追加）
+        let player = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        assert_eq!(player.mob.entity_data.get_byte(0), 0);
+        assert_eq!(player.mob.entity_data.get_short(1), 300);
+        assert_eq!(player.mob.entity_data.get_byte(DATA_PLAYER_FLAGS_ID), 0);
+        assert_eq!(
+            player.mob.entity_data.get_pos(DATA_BED_POSITION_ID),
+            Pos::default()
+        );
+    }
+
+    #[test]
+    fn add_player_packet_from_player_uses_source_fields() {
+        let mut rng = Random::new(3);
+        let counter = EntityIdCounter::new();
+        let mut p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        p.owner = 42;
+        p.name = "Steve".to_string();
+        p.mob.entity.x = 1.0;
+        p.mob.entity.y = 66.0;
+        p.mob.entity.z = -2.5;
+        p.mob.entity.x_rot = 15.0;
+        p.mob.entity.y_rot = 90.0;
+        p.inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(264, 3, 0)));
+        assert!(p.inventory.move_to_selected_slot(40, false));
+        let pkt = AddPlayerPacket::from_player(&p);
+        assert_eq!(pkt.owner, 42);
+        assert_eq!(pkt.name, "Steve");
+        assert_eq!(pkt.entity_id, p.mob.entity.entity_id);
+        assert_eq!(pkt.x, 1.0);
+        assert!(
+            (pkt.y - (66.0 - 1.62)).abs() < 1e-6,
+            "y = p->y - heightOffset"
+        );
+        assert_eq!(pkt.z, -2.5);
+        assert_eq!((pkt.x_rot, pkt.y_rot), (15.0, 90.0));
+        assert_eq!((pkt.carried_item_id, pkt.carried_item_aux_value), (264, 0));
+        assert_eq!(pkt.entity_data, p.mob.entity_data);
+        assert!(pkt.unpack.is_empty(), "写侧 unpack 为空");
+    }
+
+    #[test]
+    fn add_player_packet_from_player_with_empty_selection_zeroes_carried() {
+        let mut rng = Random::new(3);
+        let counter = EntityIdCounter::new();
+        let mut p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        let linked = p.inventory.base.linked_slots[0];
+        p.inventory.base.clear_slot(linked);
+        assert!(p.inventory.get_selected().is_none());
+        let pkt = AddPlayerPacket::from_player(&p);
+        assert_eq!((pkt.carried_item_id, pkt.carried_item_aux_value), (0, 0));
+    }
+
+    #[test]
+    fn armor_packet_from_player_maps_slots() {
+        let mut rng = Random::new(3);
+        let counter = EntityIdCounter::new();
+        let mut p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        let empty = PlayerArmorEquipmentPacket::from_player(&p);
+        assert_eq!(
+            (empty.head, empty.torso, empty.legs, empty.feet),
+            (-1, -1, -1, -1)
+        );
+        p.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+        p.set_armor(3, Some(&ItemInstance::new(309, 1, 0)));
+        let pkt = PlayerArmorEquipmentPacket::from_player(&p);
+        assert_eq!(pkt.entity_id, p.mob.entity.entity_id);
+        assert_eq!(
+            (pkt.head, pkt.torso, pkt.legs, pkt.feet),
+            ((310 - 256) as i8, -1, -1, (309 - 256) as i8)
+        );
+    }
+
+    #[test]
+    fn handle_ready_requires_level_and_dispatches_by_type() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut sink = RecordSink::new();
+        let mut level = Level::new();
+        h.pending_players.push(make_player(22, "A"));
+        let gen = ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        };
+        // 源 :235 `if (!level) return;`
+        h.handle_ready(None, 22, &gen, &mut sink);
+        assert!(sink.to.is_empty() && sink.except.is_empty());
+        assert_eq!(h.pending_players.len(), 1);
+        // UNDEFINED：两个 if 都不命中
+        let undef = ReadyPacket {
+            type_: ready::UNDEFINED,
+        };
+        h.handle_ready(Some(&mut level), 22, &undef, &mut sink);
+        assert!(sink.to.is_empty() && sink.except.is_empty());
+        // REQUESTEDCHUNKS：tileEntities 未移植 → 无包、不消费 pending
+        let req = ReadyPacket {
+            type_: ready::REQUESTEDCHUNKS,
+        };
+        h.handle_ready(Some(&mut level), 22, &req, &mut sink);
+        assert!(sink.to.is_empty() && sink.except.is_empty());
+        assert_eq!(h.pending_players.len(), 1);
+    }
+
+    #[test]
+    fn on_ready_client_generation_sends_time_players_armor_and_broadcast() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.time = 1234;
+        let mut alex = make_player(11, "Alex");
+        alex.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+        alex.mob.entity.x = 5.0;
+        alex.mob.entity.y = 70.0;
+        alex.mob.entity.z = 6.0;
+        let alex_id = alex.mob.entity.entity_id;
+        level.add_player(alex);
+        let mut steve = make_player(22, "Steve");
+        steve.mob.entity.x = 1.5;
+        steve.mob.entity.y = 64.0;
+        steve.mob.entity.z = 2.5;
+        h.pending_players.push(steve);
+        let mut sink = RecordSink::new();
+        h.handle_ready(
+            Some(&mut level),
+            22,
+            &ReadyPacket {
+                type_: ready::CLIENTGENERATION,
+            },
+            &mut sink,
+        );
+        // to：SetTime + AddPlayer(Alex) + PlayerArmorEquipment(Alex)
+        assert_eq!(sink.to.len(), 3);
+        assert!(sink.to.iter().all(|(guid, _)| *guid == 22));
+        match &sink.to[0].1 {
+            Packet::SetTime(p) => assert_eq!(p.time, 1234),
+            other => panic!("expected SetTime, got {other:?}"),
+        }
+        match &sink.to[1].1 {
+            Packet::AddPlayer(p) => {
+                assert_eq!(p.name, "Alex");
+                assert_eq!(p.entity_id, alex_id);
+                assert!((p.y - (70.0 - 1.62)).abs() < 1e-6);
+            }
+            other => panic!("expected AddPlayer, got {other:?}"),
+        }
+        match &sink.to[2].1 {
+            Packet::PlayerArmorEquipment(p) => {
+                assert_eq!(p.entity_id, alex_id);
+                assert_eq!(
+                    (p.head, p.torso, p.legs, p.feet),
+                    ((310 - 256) as i8, -1, -1, -1)
+                );
+            }
+            other => panic!("expected PlayerArmorEquipment, got {other:?}"),
+        }
+        // 广播：AddPlayer(Steve) 给除 source(22) 外
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 22);
+        match &sink.except[0].1 {
+            Packet::AddPlayer(p) => {
+                assert_eq!(p.name, "Steve");
+                assert_eq!(p.owner, 22);
+                assert!((p.y - (64.0 - 1.62)).abs() < 1e-6);
+            }
+            other => panic!("expected AddPlayer, got {other:?}"),
+        }
+        assert_eq!(level.entities.len(), 2);
+        assert!(level.entities.iter().any(|p| p.name == "Steve"));
+        assert!(h.pending_players.is_empty());
+    }
+
+    #[test]
+    fn on_ready_client_generation_without_pending_sends_nothing() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut sink = RecordSink::new();
+        h.handle_ready(
+            Some(&mut level),
+            99,
+            &ReadyPacket {
+                type_: ready::CLIENTGENERATION,
+            },
+            &mut sink,
+        );
+        assert!(sink.to.is_empty() && sink.except.is_empty());
+        assert!(level.entities.is_empty());
     }
 }

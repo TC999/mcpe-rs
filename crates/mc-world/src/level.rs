@@ -86,6 +86,8 @@ pub struct Level {
     pub seed: i64,
     /// 源 `levelData.getGeneratorVersion()`（默认 `SharedConstants::GeneratorVersion`）。
     pub generator_version: i32,
+    /// 源 `level->adventureSettings`（Level.h:53-62）。
+    pub adventure_settings: AdventureSettings,
     /// 源 skyDarken（0..11）。
     pub sky_darken: i32,
     pub is_client_side: bool,
@@ -113,6 +115,31 @@ impl Default for Level {
     }
 }
 
+/// 源 `struct AdventureSettings`（Level.h:53-62）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdventureSettings {
+    pub do_tick_time: bool,
+    pub no_pvp: bool,
+    pub no_pvm: bool,
+    pub no_mvp: bool,
+    pub immutable_world: bool,
+    pub show_name_tags: bool,
+}
+
+impl Default for AdventureSettings {
+    /// 源 `AdventureSettings::AdventureSettings()`（Level.cpp:2233-2241）：`doTickTime(true)`，其余 false。
+    fn default() -> Self {
+        AdventureSettings {
+            do_tick_time: true,
+            no_pvp: false,
+            no_pvm: false,
+            no_mvp: false,
+            immutable_world: false,
+            show_name_tags: false,
+        }
+    }
+}
+
 impl Level {
     pub fn new() -> Self {
         Level {
@@ -126,6 +153,7 @@ impl Level {
             spawn_z: 128,
             seed: 0,
             generator_version: mc_core::consts::GENERATOR_VERSION,
+            adventure_settings: AdventureSettings::default(),
             sky_darken: 0,
             is_client_side: false,
             counter: EntityIdCounter::new(),

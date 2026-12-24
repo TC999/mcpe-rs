@@ -121,6 +121,12 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         self.handler
             .handle_set_spawn_position(level, self.local_player_entity_id, packet);
     }
+
+    /// 源 `ClientSideNetworkHandler::handle(AdventureSettingsPacket*)`（:909-915）。
+    fn handle_adventure_settings(&mut self, _source: u64, packet: &AdventureSettingsPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_adventure_settings(level, packet);
+    }
 }
 
 /// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
@@ -406,6 +412,19 @@ impl ClientSideNetworkHandler {
         };
         player.set_respawn_position((packet.x, y, packet.z));
         level.set_spawn_pos(packet.x, y, packet.z);
+    }
+
+    /// 源 `handle(AdventureSettingsPacket*)`（ClientSideNetworkHandler.cpp:909-915）：
+    /// `if (!level) return; packet->fillIn(level->adventureSettings);`
+    pub fn handle_adventure_settings(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &AdventureSettingsPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        packet.fill_in(&mut level.adventure_settings);
     }
 
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载区块直接
@@ -1127,6 +1146,109 @@ mod tests {
         }
         assert_eq!(level.shared_spawn_pos(), (10, 70, 20));
         assert_eq!(level.entities[0].respawn_position(), (10, 70, 20));
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn handle_adventure_settings_fills_level_settings_by_flags() {
+        use crate::packet::adventure_flags;
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        // 源 :910 `if (!level) return;`
+        h.handle_adventure_settings(None, &AdventureSettingsPacket { flags: 63 });
+        assert!(level.adventure_settings.do_tick_time);
+        assert!(!level.adventure_settings.immutable_world);
+
+        // flags=0：全部 false，doTickTime = !isSet(StaticTime) = true
+        h.handle_adventure_settings(Some(&mut level), &AdventureSettingsPacket { flags: 0 });
+        assert!(level.adventure_settings.do_tick_time);
+        assert!(!level.adventure_settings.no_pvp);
+        assert!(!level.adventure_settings.immutable_world);
+        assert!(!level.adventure_settings.show_name_tags);
+
+        // 单标志逐位（AdventureSettingsPacket.h:48-56）
+        h.handle_adventure_settings(
+            Some(&mut level),
+            &AdventureSettingsPacket {
+                flags: adventure_flags::WORLD_IMMUTABLE,
+            },
+        );
+        assert!(level.adventure_settings.immutable_world);
+        assert!(!level.adventure_settings.no_pvp);
+        assert!(!level.adventure_settings.no_pvm);
+        assert!(!level.adventure_settings.no_mvp);
+        assert!(level.adventure_settings.do_tick_time);
+        assert!(!level.adventure_settings.show_name_tags);
+
+        h.handle_adventure_settings(
+            Some(&mut level),
+            &AdventureSettingsPacket {
+                flags: adventure_flags::NO_PVP,
+            },
+        );
+        assert!(level.adventure_settings.no_pvp);
+        assert!(!level.adventure_settings.immutable_world);
+        assert!(level.adventure_settings.do_tick_time);
+
+        h.handle_adventure_settings(
+            Some(&mut level),
+            &AdventureSettingsPacket {
+                flags: adventure_flags::NO_PVM,
+            },
+        );
+        assert!(level.adventure_settings.no_pvm);
+        assert!(!level.adventure_settings.no_pvp);
+
+        h.handle_adventure_settings(
+            Some(&mut level),
+            &AdventureSettingsPacket {
+                flags: adventure_flags::NO_MVP,
+            },
+        );
+        assert!(level.adventure_settings.no_mvp);
+        assert!(!level.adventure_settings.no_pvm);
+
+        h.handle_adventure_settings(
+            Some(&mut level),
+            &AdventureSettingsPacket {
+                flags: adventure_flags::STATIC_TIME,
+            },
+        );
+        assert!(!level.adventure_settings.do_tick_time);
+        assert!(!level.adventure_settings.no_mvp);
+
+        h.handle_adventure_settings(
+            Some(&mut level),
+            &AdventureSettingsPacket {
+                flags: adventure_flags::SHOW_NAME_TAGS,
+            },
+        );
+        assert!(level.adventure_settings.show_name_tags);
+        assert!(level.adventure_settings.do_tick_time);
+
+        // flags=63：全部置位，StaticTime → doTickTime=false
+        h.handle_adventure_settings(Some(&mut level), &AdventureSettingsPacket { flags: 63 });
+        assert!(level.adventure_settings.immutable_world);
+        assert!(level.adventure_settings.no_pvp);
+        assert!(level.adventure_settings.no_pvm);
+        assert!(level.adventure_settings.no_mvp);
+        assert!(!level.adventure_settings.do_tick_time);
+        assert!(level.adventure_settings.show_name_tags);
+    }
+
+    #[test]
+    fn client_network_callback_forwards_adventure_settings() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.handle_adventure_settings(7, &AdventureSettingsPacket { flags: 63 });
+        }
+        assert!(level.adventure_settings.immutable_world);
+        assert!(!level.adventure_settings.do_tick_time);
+        assert!(level.adventure_settings.show_name_tags);
         assert!(sink.sent.is_empty());
     }
 }

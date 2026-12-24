@@ -12,6 +12,7 @@ use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::Player;
 use mc_world::entity::mob::Mob;
 use mc_world::entity::synched::{DataItem, SynchedEntityData};
+use mc_world::level::AdventureSettings;
 
 pub mod registry;
 use mc_world::item_instance::ItemInstance;
@@ -1033,6 +1034,17 @@ impl AdventureSettingsPacket {
     /// 源 `isSet`（:72）。
     pub fn is_set(&self, flag: u32) -> bool {
         (self.flags & flag) != 0
+    }
+
+    /// 源 `fillIn(AdventureSettings&)`（AdventureSettingsPacket.h:48-56）：
+    /// `doTickTime = !isSet(StaticTime)`，其余按对应标志位赋值。
+    pub fn fill_in(&self, adventure_settings: &mut AdventureSettings) {
+        adventure_settings.immutable_world = self.is_set(adventure_flags::WORLD_IMMUTABLE);
+        adventure_settings.no_pvp = self.is_set(adventure_flags::NO_PVP);
+        adventure_settings.no_pvm = self.is_set(adventure_flags::NO_PVM);
+        adventure_settings.no_mvp = self.is_set(adventure_flags::NO_MVP);
+        adventure_settings.do_tick_time = !self.is_set(adventure_flags::STATIC_TIME);
+        adventure_settings.show_name_tags = self.is_set(adventure_flags::SHOW_NAME_TAGS);
     }
 }
 

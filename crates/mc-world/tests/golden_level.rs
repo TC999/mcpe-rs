@@ -366,3 +366,16 @@ fn level_seed_and_generator_version_defaults() {
     assert_eq!(mc_world::level_data::GameType::Survival.as_int(), 1);
     assert_eq!(mc_world::level_data::GameType::Creative.as_int(), 2);
 }
+
+/// 源 `AdventureSettings::AdventureSettings()`（Level.cpp:2233-2241；PORT-NET-062）。
+#[test]
+fn level_adventure_settings_defaults() {
+    let level = Level::new();
+    let s = level.adventure_settings;
+    assert!(s.do_tick_time);
+    assert!(!s.no_pvp);
+    assert!(!s.no_pvm);
+    assert!(!s.no_mvp);
+    assert!(!s.immutable_world);
+    assert!(!s.show_name_tags);
+}

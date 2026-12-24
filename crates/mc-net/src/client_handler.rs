@@ -38,13 +38,18 @@ pub trait PacketSink {
 /// - `on_connect(host_guid)` → `ClientSideNetworkHandler::on_connect(host_guid, user_name, sink)`
 ///   （源 :82-90：记录 serverGuid、clearChunksLoaded、发送 LoginPacket）；
 /// - `on_unable_to_connect()` → 置 `unable_to_connect`（源 :92-95 仅日志）；
-/// - `on_disconnect(guid)` → 置 `disconnected`（源 :97-114 的 level/gui 清理依赖尚未移植的客户端状态，差异登记）。
+/// - `on_disconnect(guid)` → 置 `disconnected`，并调 `ClientSideNetworkHandler::on_disconnect(level, local_player_entity_id)`
+///   （源 :97-114；`level`/本地玩家以字段注入，PORT-NET-058）。
 pub struct ClientNetworkCallback<'a> {
     pub handler: &'a mut ClientSideNetworkHandler,
     pub sink: &'a mut dyn PacketSink,
     pub user_name: String,
     pub unable_to_connect: bool,
     pub disconnected: bool,
+    /// 源 `level`（on_disconnect 清理用；`None` = NULL）。
+    pub level: Option<&'a mut Level>,
+    /// 源 `minecraft->player` 的实体 ID（`None` = NULL，源 onDisconnect 会移除所有玩家）。
+    pub local_player_entity_id: Option<i32>,
 }
 
 impl<'a> ClientNetworkCallback<'a> {
@@ -59,6 +64,8 @@ impl<'a> ClientNetworkCallback<'a> {
             user_name: user_name.into(),
             unable_to_connect: false,
             disconnected: false,
+            level: None,
+            local_player_entity_id: None,
         }
     }
 }
@@ -75,6 +82,9 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
 
     fn on_disconnect(&mut self, _guid: u64) {
         self.disconnected = true;
+        let level = self.level.as_deref_mut();
+        self.handler
+            .on_disconnect(level, self.local_player_entity_id);
     }
 
     /// 源 `ClientSideNetworkHandler::handle(LoginStatusPacket*)`（:116-134）：
@@ -248,6 +258,44 @@ impl ClientSideNetworkHandler {
         false
     }
 
+    /// 源 `onDisconnect(const RakNetGUID& guid)`（ClientSideNetworkHandler.cpp:97-114）：
+    /// 若 level 存在 → `level->isClientSide = false`；逆序遍历 `level->players`，
+    /// `p != minecraft->player`（以 `local_player_entity_id` 表达；`None` = NULL）→
+    /// `reallyRemoveIfPlayer = true; level->removeEntity(p)`。
+    ///
+    /// 差异：GUI `addMessage("Disconnected from server")` 未移植；源 chunk 实体段移除在下一
+    /// `tickEntities`（Level.cpp:1367-1377），Rust Level 无该清理分支，本函数内即时移除（同 PORT-NET-057）。
+    pub fn on_disconnect(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        // 源 :102 `level->isClientSide = false;`
+        level.is_client_side = false;
+        // 源 :103-109 逆序遍历 players，p != minecraft->player → reallyRemoveIfPlayer + removeEntity
+        for i in (0..level.entities.len()).rev() {
+            let entity = &mut level.entities[i].mob.entity;
+            if Some(entity.entity_id) == local_player_entity_id {
+                continue;
+            }
+            let entity_id = entity.entity_id;
+            let (x, y, z) = (entity.x, entity.y, entity.z);
+            entity.really_remove_if_player = true;
+            entity.removed = true;
+            // 源 Level::removeEntity（Level.cpp:1067-1072）：reallyRemoveIfPlayer → Util::remove(players, p)。
+            level.entities.remove(i);
+            // chunk 实体段（源下一 tickEntities；Rust 即时移除，差异登记）。
+            let chunk_key = ((x as i32) >> 4, (z as i32) >> 4);
+            if let Some(chunk) = level.chunks.get_mut(&chunk_key) {
+                let yc = chunk.entities.y_block(y);
+                chunk.entities.remove_entity(entity_id, yc);
+            }
+        }
+    }
+
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载区块直接
     /// `setTileAndData(transformToValidBlockId(blockId, x, y, z), blockData)`；
     /// 否则压入 `bufferedBlockUpdates`（`setData = true`）。
@@ -384,6 +432,9 @@ mod tests {
     use super::*;
     use crate::bitstream::BitStream;
     use crate::packet::encode_chunk_data;
+    use mc_core::random::Random;
+    use mc_world::entity::mob::player::Player;
+    use mc_world::entity::EntityIdCounter;
 
     struct RecordSink {
         sent: Vec<Packet>,
@@ -705,5 +756,84 @@ mod tests {
             cb.handler.disconnection_message.as_deref(),
             Some("Could not connect: Outdated client!")
         );
+    }
+
+    fn make_client_test_player(entity_id: i32, name: &str) -> Player {
+        let mut rng = Random::new(3);
+        let counter = EntityIdCounter::new();
+        let mut p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        p.mob.entity.entity_id = entity_id;
+        p.name = name.to_string();
+        p
+    }
+
+    #[test]
+    fn client_on_disconnect_requires_level_and_keeps_local_player() {
+        let mut h = ClientSideNetworkHandler::new();
+        // 源 :100 `if (level)`：level 缺失时无副作用
+        h.on_disconnect(None, Some(50));
+
+        let mut level = Level::new();
+        level.is_client_side = true;
+        level.add_player(make_client_test_player(50, "Me"));
+        level.add_player(make_client_test_player(51, "Alex"));
+        level.add_player(make_client_test_player(52, "Bob"));
+        assert_eq!(
+            level.chunks.get(&(0, 0)).unwrap().entities.count_entities(),
+            3
+        );
+        h.on_disconnect(Some(&mut level), Some(50));
+        // 源 :102 `level->isClientSide = false;`
+        assert!(!level.is_client_side);
+        // 源 :103-109：p != minecraft->player → 移除；本机保留
+        assert_eq!(level.entities.len(), 1);
+        assert_eq!(level.entities[0].mob.entity.entity_id, 50);
+        let chunk = level.chunks.get(&(0, 0)).unwrap();
+        assert_eq!(chunk.entities.count_entities(), 1);
+        assert!(chunk
+            .entities
+            .entity_blocks
+            .iter()
+            .flatten()
+            .any(|&id| id == 50));
+
+        // 源 minecraft->player == NULL（local None）→ 移除所有玩家
+        let mut level2 = Level::new();
+        level2.is_client_side = true;
+        level2.add_player(make_client_test_player(51, "Alex"));
+        level2.add_player(make_client_test_player(52, "Bob"));
+        h.on_disconnect(Some(&mut level2), None);
+        assert!(!level2.is_client_side);
+        assert!(level2.entities.is_empty());
+        assert_eq!(
+            level2
+                .chunks
+                .get(&(0, 0))
+                .unwrap()
+                .entities
+                .count_entities(),
+            0
+        );
+    }
+
+    #[test]
+    fn client_network_callback_forwards_on_disconnect_and_clears_players() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.is_client_side = true;
+        level.add_player(make_client_test_player(50, "Me"));
+        level.add_player(make_client_test_player(51, "Alex"));
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            cb.on_disconnect(1001);
+            assert!(cb.disconnected);
+        }
+        assert!(!level.is_client_side);
+        assert_eq!(level.entities.len(), 1);
+        assert_eq!(level.entities[0].mob.entity.entity_id, 50);
+        assert!(sink.sent.is_empty(), "on_disconnect 不发送包");
     }
 }

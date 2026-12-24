@@ -654,3 +654,81 @@ fn connection_lost_triggers_server_disconnect_cleanup() {
     let chunk = level.chunks.get(&(0, 0)).expect("chunk from add_player");
     assert_eq!(chunk.entities.count_entities(), 0);
 }
+
+#[test]
+fn client_connection_lost_clears_remote_players_and_flags() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    // 握手：仅驱动 peer 层，客户端事件排空（不消费 server_inst 事件）。
+    let mut connected = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        client_inst.run_events(None, &mut client_peer, now);
+        if client_peer.peer.remote_systems[0].connect_mode == ConnectMode::Connected
+            && server_peer.peer.remote_systems[0].connect_mode == ConnectMode::Connected
+        {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(connected, "handshake not complete");
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    level.is_client_side = true;
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    level.add_player(me);
+    let mut alex = make_player(0, "Alex", (1.5, 65.0, 1.5));
+    alex.mob.entity.entity_id = 51;
+    level.add_player(alex);
+    let mut bob = make_player(0, "Bob", (2.5, 65.0, 2.5));
+    bob.mob.entity.entity_id = 52;
+    level.add_player(bob);
+    assert_eq!(
+        level.chunks.get(&(0, 0)).unwrap().entities.count_entities(),
+        3
+    );
+
+    // 客户端向 server 发可靠包；服务端不再 update → 不 ACK → 客户端 AckTimeout → ID_CONNECTION_LOST(1001)。
+    client_inst.send_to(
+        1001,
+        &Packet::SetTime(SetTimePacket { time: 5 }),
+        &mut client_peer,
+    );
+    let mut dropped = false;
+    for tick in 0..200u32 {
+        let now = 100_000 + tick as u64 * 100;
+        client_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+            dropped = cb.disconnected;
+        }
+        if dropped {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(dropped, "client should observe ID_CONNECTION_LOST");
+    assert!(!level.is_client_side);
+    assert_eq!(level.entities.len(), 1);
+    assert_eq!(level.entities[0].mob.entity.entity_id, 50);
+    assert_eq!(
+        level.chunks.get(&(0, 0)).unwrap().entities.count_entities(),
+        1
+    );
+}

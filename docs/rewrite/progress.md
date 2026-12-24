@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-24（**M5 推进中**：PORT-NET-054 登录闭环 + PORT-NET-055/056 handle_ready/实体加包 + PORT-NET-057 服务端 onDisconnect 清理完成；golden files=203；分支 m4/singleplayer-core-loop）
+> 最后更新：2026-12-24（**M5 推进中**：PORT-NET-054 登录闭环 + PORT-NET-055/056 handle_ready/实体加包 + PORT-NET-057/058 服务端与客户端 onDisconnect 清理完成；golden files=203；分支 m4/singleplayer-core-loop）
 
 ## 总览
 
@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001..057：BitStream + 全部包 codec + createPacket + NetEventCallback + 客户端/服务端处理器子集 + ADR-002（自研 RakNet 子集）+ 阶段 3 UDP/RakNetInstance 接线（握手/可靠性/心跳/广播/登录闭环/Ready→SetTime+AddPlayer/AddMob/AddItemEntity/onDisconnect 清理）；下一步 NET-058 Level tickEntities 清理或客户端 on_disconnect 扩展 |
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001..058：BitStream + 全部包 codec + createPacket + NetEventCallback + 客户端/服务端处理器子集 + ADR-002（自研 RakNet 子集）+ 阶段 3 UDP/RakNetInstance 接线（握手/可靠性/心跳/广播/登录闭环/Ready→SetTime+AddPlayer/AddMob/AddItemEntity/服务端+客户端 onDisconnect 清理）；下一步 NET-059 客户端其余包处理（SetTime/HurtArmor 等）或服务端 handle_login Success 分支 |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-057 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）+ `ClientNetworkCallback` + `ServerNetworkCallback`/`handle_login` + `handle_ready`/`onReady_ClientGeneration`（SetTime/AddPlayer/护甲/广播/getAddPacketFromEntity Mob+ItemEntity）+ 客户端 LoginStatus 闭环 + 服务端 `on_disconnect` 清理；更多包处理待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-058 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）+ `ClientNetworkCallback` + `ServerNetworkCallback`/`handle_login` + `handle_ready`/`onReady_ClientGeneration`（SetTime/AddPlayer/护甲/广播/getAddPacketFromEntity Mob+ItemEntity）+ 客户端 LoginStatus 闭环 + 服务端 `on_disconnect` 清理 + 客户端 `on_disconnect` 清理（is_client_side=false + 移除其它玩家）；更多包处理待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -2041,3 +2041,15 @@
 | 测试 | `mc-net --lib` **182/182**（新增 3）；`raknet_instance_handlers` **4/4**（新增 `connection_lost_triggers_server_disconnect_cleanup`）；`cargo test -p mc-net` 全绿 |
 | 差异 | 源在下一 tickEntities 才移除 chunk 实体段（:1367-1377）；Rust 无该 tick 清理，本卡在 on_disconnect 内即时移除 chunk 实体段（时序差异） |
 | 后续 | PORT-NET-058：Level tickEntities 清理（entityIdLookup/entityRemoved）或客户端 on_disconnect 扩展 |
+
+---
+
+## M5 证据（PORT-NET-058 · 客户端 onDisconnect 清理，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`ClientSideNetworkHandler::on_disconnect`（源 :97-114）+ `ClientNetworkCallback::on_disconnect` 转发（含 level/local_player_entity_id 注入） |
+| 行为 | level 缺失 → 无动作；level 存在 → `is_client_side=false`、逆序遍历移除 `p != local_player_entity_id` 的玩家（含 chunk 实体段）、本机保留；local=None（源 minecraft->player==NULL）→ 移除全部 |
+| 测试 | `mc-net --lib` **184/184**（新增 2）；`raknet_instance_handlers` **5/5**（新增 `client_connection_lost_clears_remote_players_and_flags`：client 可靠包超时→ID_CONNECTION_LOST(1001)→on_disconnect 清理）；`cargo test -p mc-net` 全绿 |
+| 差异 | GUI `addMessage("Disconnected from server")` 未移植；chunk 实体段即时移除（源下一 tickEntities，同 057）；`minecraft->player` 以 `local_player_entity_id` 表达 |
+| 后续 | PORT-NET-059：客户端其余包处理（SetTime/HurtArmor 等）或服务端 handle_login Success 分支（ServerPlayer/pending/StartGame） |

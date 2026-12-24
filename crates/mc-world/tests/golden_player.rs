@@ -359,3 +359,42 @@ impl TravelLevel for EmptyTravelLevel {
         }
     }
 }
+
+/// 源 `LocalPlayer::hurtTo(int newHealth)`（LocalPlayer.cpp:334-350；PORT-NET-059）。
+#[test]
+fn hurt_to_matches_local_player() {
+    // dmg <= 0 → 直接写 health
+    let mut p = player();
+    p.mob.health = 10;
+    p.mob.last_hurt = 3;
+    p.mob.hurt_time = 2;
+    p.hurt_to(15);
+    assert_eq!(p.mob.health, 15);
+    assert_eq!(p.mob.last_hurt, 3, "回血分支不改 lastHurt");
+    assert_eq!(p.mob.hurt_time, 2);
+
+    // dmg > 0 → lastHurt/lastHealth/invulnerableTime/bypassArmor + actuallyHurt + hurtTime=hurtDuration=10
+    let mut p = player();
+    p.mob.health = 20;
+    let duration = p.mob.invulnerable_duration;
+    p.hurt_to(5);
+    assert_eq!(p.mob.health, 5);
+    assert_eq!(p.mob.last_hurt, 15);
+    assert_eq!(p.mob.last_health, 20);
+    assert_eq!(p.mob.invulnerable_time, duration);
+    assert!(!p.mob.bypass_armor, "actuallyHurt 后复位为 false");
+    assert_eq!(p.mob.hurt_time, 10);
+    assert_eq!(p.mob.hurt_duration, 10);
+
+    // bypassArmor=true 期间 actuallyHurt 不做护甲吸收：有护甲也直接 health -= dmg
+    let mut p = player();
+    p.mob.health = 20;
+    p.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+    p.hurt_to(5);
+    assert_eq!(p.mob.health, 5, "bypassArmor 跳过护甲减伤");
+    assert_eq!(
+        p.get_armor(0).aux_value,
+        0,
+        "hurtTo 直接走 actuallyHurt，不经 hurtArmor"
+    );
+}

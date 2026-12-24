@@ -301,6 +301,27 @@ impl Player {
         }
     }
 
+    /// 源 `LocalPlayer::hurtTo(int newHealth)`（LocalPlayer.cpp:334-350）。
+    ///
+    /// Rust 尚无 LocalPlayer 类型，暂以 `Player` 方法承接（差异登记）；
+    /// `LocalPlayer::actuallyHurt` 的 GUI `closeOnPlayerHurt` 关屏分支未移植，仅保留 `Mob::actuallyHurt` 部分。
+    pub fn hurt_to(&mut self, new_health: i32) {
+        let dmg = self.mob.health - new_health;
+        if dmg <= 0 {
+            self.mob.health = new_health;
+        } else {
+            self.mob.last_hurt = dmg;
+            self.mob.last_health = self.mob.health;
+            self.mob.invulnerable_time = self.mob.invulnerable_duration;
+            // 源 :344-346：bypassArmor = true; actuallyHurt(dmg); bypassArmor = false;
+            self.mob.bypass_armor = true;
+            self.mob.actually_hurt(dmg);
+            self.mob.bypass_armor = false;
+            self.mob.hurt_time = 10;
+            self.mob.hurt_duration = 10;
+        }
+    }
+
     /// 源 getArmorValue()（:911-922）。
     pub fn armor_value(&self) -> i32 {
         let mut val = 0;

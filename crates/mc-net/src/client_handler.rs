@@ -16,6 +16,7 @@ use crate::net_event_callback::NetEventCallback;
 use crate::packet::*;
 use mc_core::consts::NETWORK_PROTOCOL_VERSION;
 use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
+use mc_world::entity::mob::player::Player;
 use mc_world::level::Level;
 use mc_world::tile_table::transform_to_valid_block_id;
 
@@ -92,6 +93,26 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
     /// ClientOld/ServerOld → 记录断开屏幕文本（UI 未移植，差异登记）。
     fn handle_login_status(&mut self, _source: u64, packet: &LoginStatusPacket) {
         self.handler.handle_login_status(packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(SetTimePacket*)`（:179-186）。
+    fn handle_set_time(&mut self, _source: u64, packet: &SetTimePacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_set_time(level, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(HurtArmorPacket*)`（:804-810）。
+    fn handle_hurt_armor(&mut self, _source: u64, packet: &HurtArmorPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_hurt_armor(level, self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(SetHealthPacket*)`（:788-794）。
+    fn handle_set_health(&mut self, _source: u64, packet: &SetHealthPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_set_health(level, self.local_player_entity_id, packet);
     }
 }
 
@@ -296,6 +317,61 @@ impl ClientSideNetworkHandler {
         }
     }
 
+    /// 在 `level.entities` 中按实体 ID 查找本机玩家（等价源 `minecraft->player` 指针）。
+    fn local_player_mut(
+        level: &mut Level,
+        local_player_entity_id: Option<i32>,
+    ) -> Option<&mut Player> {
+        let id = local_player_entity_id?;
+        level
+            .entities
+            .iter_mut()
+            .find(|p| p.mob.entity.entity_id == id)
+    }
+
+    /// 源 `handle(SetTimePacket*)`（ClientSideNetworkHandler.cpp:179-186）：
+    /// `if (!level) return; level->setTime(packet->time);`（LevelData::setTime 直赋）。
+    pub fn handle_set_time(&mut self, level: Option<&mut Level>, packet: &SetTimePacket) {
+        let Some(level) = level else {
+            return;
+        };
+        level.time = packet.time as i64;
+    }
+
+    /// 源 `handle(HurtArmorPacket*)`（:804-810）：`if (!level || !minecraft->player) return;`
+    /// `minecraft->player->hurtArmor(packet->dmg);`
+    pub fn handle_hurt_armor(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &HurtArmorPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(player) = Self::local_player_mut(level, local_player_entity_id) else {
+            return;
+        };
+        player.hurt_armor(packet.dmg as i32);
+    }
+
+    /// 源 `handle(SetHealthPacket*)`（:788-794）：`if (!level || !minecraft->player) return;`
+    /// `minecraft->player->hurtTo(packet->health);`
+    pub fn handle_set_health(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &SetHealthPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(player) = Self::local_player_mut(level, local_player_entity_id) else {
+            return;
+        };
+        player.hurt_to(packet.health);
+    }
+
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载区块直接
     /// `setTileAndData(transformToValidBlockId(blockId, x, y, z), blockData)`；
     /// 否则压入 `bufferedBlockUpdates`（`setData = true`）。
@@ -435,6 +511,7 @@ mod tests {
     use mc_core::random::Random;
     use mc_world::entity::mob::player::Player;
     use mc_world::entity::EntityIdCounter;
+    use mc_world::item_instance::ItemInstance;
 
     struct RecordSink {
         sent: Vec<Packet>,
@@ -835,5 +912,93 @@ mod tests {
         assert_eq!(level.entities.len(), 1);
         assert_eq!(level.entities[0].mob.entity.entity_id, 50);
         assert!(sink.sent.is_empty(), "on_disconnect 不发送包");
+    }
+
+    #[test]
+    fn set_time_packet_sets_level_time() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.time = 123;
+        // 源 :181 `if (!level) return;`
+        h.handle_set_time(None, &SetTimePacket { time: 4321 });
+        assert_eq!(level.time, 123);
+        h.handle_set_time(Some(&mut level), &SetTimePacket { time: 4321 });
+        assert_eq!(level.time, 4321);
+        // i32 → i64 符号扩展
+        h.handle_set_time(Some(&mut level), &SetTimePacket { time: -1 });
+        assert_eq!(level.time, -1);
+    }
+
+    #[test]
+    fn hurt_armor_requires_level_and_local_player() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+        level.add_player(me);
+        let pkt = HurtArmorPacket { dmg: 8 };
+        // 源 :805-807 `if (!level || !minecraft->player) return;`
+        h.handle_hurt_armor(None, Some(50), &pkt);
+        assert_eq!(level.entities[0].get_armor(0).aux_value, 0);
+        h.handle_hurt_armor(Some(&mut level), None, &pkt);
+        assert_eq!(level.entities[0].get_armor(0).aux_value, 0);
+        h.handle_hurt_armor(Some(&mut level), Some(99), &pkt);
+        assert_eq!(level.entities[0].get_armor(0).aux_value, 0);
+        // 命中：Player::hurt_armor → hurt(max(1, dmg/4)) = 2
+        h.handle_hurt_armor(Some(&mut level), Some(50), &pkt);
+        assert_eq!(level.entities[0].get_armor(0).aux_value, 2);
+        // dmg=1 → max(1, 0) = 1
+        h.handle_hurt_armor(Some(&mut level), Some(50), &HurtArmorPacket { dmg: 1 });
+        assert_eq!(level.entities[0].get_armor(0).aux_value, 3);
+    }
+
+    #[test]
+    fn set_health_requires_level_and_local_player_and_calls_hurt_to() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        let pkt = SetHealthPacket { health: 7 };
+        // 源 :790-792 前置
+        h.handle_set_health(None, Some(50), &pkt);
+        assert_eq!(level.entities[0].mob.health, 20);
+        h.handle_set_health(Some(&mut level), None, &pkt);
+        assert_eq!(level.entities[0].mob.health, 20);
+        h.handle_set_health(Some(&mut level), Some(99), &pkt);
+        assert_eq!(level.entities[0].mob.health, 20);
+        // 受伤分支（LocalPlayer::hurtTo dmg = 20 - 7 = 13）
+        h.handle_set_health(Some(&mut level), Some(50), &pkt);
+        let p = &level.entities[0];
+        assert_eq!(p.mob.health, 7);
+        assert_eq!(p.mob.last_hurt, 13);
+        assert_eq!(p.mob.last_health, 20);
+        assert_eq!(p.mob.invulnerable_time, p.mob.invulnerable_duration);
+        assert!(!p.mob.bypass_armor);
+        assert_eq!((p.mob.hurt_time, p.mob.hurt_duration), (10, 10));
+        // 回血分支
+        h.handle_set_health(Some(&mut level), Some(50), &SetHealthPacket { health: 14 });
+        assert_eq!(level.entities[0].mob.health, 14);
+        assert_eq!(level.entities[0].mob.last_hurt, 13);
+    }
+
+    #[test]
+    fn client_network_callback_forwards_time_armor_and_health() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+        level.add_player(me);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            cb.handle_set_time(7, &SetTimePacket { time: 4321 });
+            cb.handle_hurt_armor(7, &HurtArmorPacket { dmg: 8 });
+            cb.handle_set_health(7, &SetHealthPacket { health: 9 });
+        }
+        assert_eq!(level.time, 4321);
+        assert_eq!(level.entities[0].get_armor(0).aux_value, 2);
+        assert_eq!(level.entities[0].mob.health, 9);
+        assert!(sink.sent.is_empty(), "三包处理不发送回包");
     }
 }

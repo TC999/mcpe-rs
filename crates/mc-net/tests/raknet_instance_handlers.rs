@@ -5,8 +5,9 @@ use mc_core::random::Random;
 use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, PacketSink};
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
-    ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket, LoginPacket, LoginStatusPacket,
-    Packet, PlayerArmorEquipmentPacket, ReadyPacket, SetTimePacket,
+    ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket, HurtArmorPacket, LoginPacket,
+    LoginStatusPacket, Packet, PlayerArmorEquipmentPacket, ReadyPacket, SetHealthPacket,
+    SetTimePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -730,5 +731,102 @@ fn client_connection_lost_clears_remote_players_and_flags() {
     assert_eq!(
         level.chunks.get(&(0, 0)).unwrap().entities.count_entities(),
         1
+    );
+}
+
+#[test]
+fn client_applies_time_armor_health_packets_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    me.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
+    level.add_player(me);
+
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 阶段 1：登录（on_connect → LoginPacket → handle_login → LoginStatus Success → is_logged_in）
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // 阶段 2：登录后 server 单播 SetTime / HurtArmor / SetHealth
+    server_inst.send_to(
+        2002,
+        &Packet::SetTime(SetTimePacket { time: 4321 }),
+        &mut server_peer,
+    );
+    server_inst.send_to(
+        2002,
+        &Packet::HurtArmor(HurtArmorPacket { dmg: 8 }),
+        &mut server_peer,
+    );
+    server_inst.send_to(
+        2002,
+        &Packet::SetHealth(SetHealthPacket { health: 7 }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if level.time == 4321
+            && level.entities[0].get_armor(0).aux_value == 2
+            && level.entities[0].mob.health == 7
+        {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "client should apply SetTime/HurtArmor/SetHealth: time={} armor_aux={} health={}",
+        level.time,
+        level.entities[0].get_armor(0).aux_value,
+        level.entities[0].mob.health
     );
 }

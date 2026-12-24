@@ -8,7 +8,9 @@
 //!   本实现的 `read()` 因此也是构造 `Self::default()` 后仅在读取成功时赋值。
 
 use crate::bitstream::BitStream;
+use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::Player;
+use mc_world::entity::mob::Mob;
 use mc_world::entity::synched::{DataItem, SynchedEntityData};
 
 pub mod registry;
@@ -1372,6 +1374,24 @@ impl Default for AddItemEntityPacket {
 }
 
 impl AddItemEntityPacket {
+    /// 源 `AddItemEntityPacket(const ItemEntity*)`（AddItemEntityPacket.h:16-28）：
+    /// item 字段做 short/uchar/short 截断；速度量化为 `(xd * 128.0) as signed char`（:24-26）。
+    pub fn from_item_entity(item_entity: &ItemEntity) -> Self {
+        let e = &item_entity.entity;
+        AddItemEntityPacket {
+            id: e.entity_id,
+            item_id: item_entity.item.id as i16,
+            item_count: item_entity.item.count as u8,
+            aux_value: item_entity.item.aux() as i16,
+            x: e.x,
+            y: e.y,
+            z: e.z,
+            xa: (e.xd * 128.0) as i8,
+            ya: (e.yd * 128.0) as i8,
+            za: (e.zd * 128.0) as i8,
+        }
+    }
+
     /// 源 `xa()`（AddItemEntityPacket.h:66）。
     pub fn xa(&self) -> f32 {
         self.xa as f32 / 128.0f32
@@ -1691,6 +1711,22 @@ pub struct AddMobPacket {
 }
 
 impl AddMobPacket {
+    /// 源 `AddMobPacket(const Mob*)`（AddMobPacket.h:21-31）。
+    pub fn from_mob(mob: &Mob) -> Self {
+        let e = &mob.entity;
+        AddMobPacket {
+            entity_id: e.entity_id,
+            type_: e.entity_type,
+            x: e.x,
+            y: e.y,
+            z: e.z,
+            x_rot: e.x_rot,
+            y_rot: e.y_rot,
+            entity_data: mob.entity_data.clone(),
+            unpack: Vec::new(),
+        }
+    }
+
     /// 源 `write`（AddMobPacket.h:37-48）。
     pub fn write(&self, bs: &mut BitStream) {
         bs.write_u8(ID_USER_PACKET_ENUM + packet_id::ADDMOB);

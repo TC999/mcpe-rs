@@ -11,7 +11,9 @@
 use crate::net_event_callback::NetEventCallback;
 use crate::packet::*;
 use mc_core::consts::{NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION, NETWORK_PROTOCOL_VERSION};
+use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::Player;
+use mc_world::entity::mob::Mob;
 use mc_world::level::Level;
 
 /// 源 `RakPeerInterface::Send(..., guid, broadcast)` / `IRakNetInstance::send(Packet&)`
@@ -38,6 +40,13 @@ pub struct ServerSideNetworkHandler {
     pub server_guid: u64,
     /// 源 `_pendingPlayers`（登录待加入的玩家）。
     pub pending_players: Vec<Player>,
+}
+
+/// 源 `Entity*` 的类别输入（Rust Level 按 players / mobs / item_entities 分开存储）。
+pub enum LevelEntity<'a> {
+    Player(&'a Player),
+    Mob(&'a Mob),
+    ItemEntity(&'a ItemEntity),
 }
 
 impl ServerSideNetworkHandler {
@@ -155,6 +164,32 @@ impl ServerSideNetworkHandler {
     /// 源 `onNewClient(const RakNetGUID& clientGuid)`（:137-140）：仅日志。
     pub fn on_new_client(&self, _client_guid: u64) {}
 
+    /// 源 `getAddPacketFromEntity(Entity*)`（:54-92）的 Mob / ItemEntity 子集。
+    ///
+    /// - Player → NULL（:62-63 空分支）；
+    /// - Mob → `AddMobPacket`，仅当源 `minecraft->player` 非空（`minecraft_has_player`，:56-60）；
+    /// - ItemEntity → `AddItemEntityPacket`（源 :65-68 的速度回写由调用方执行）；
+    /// - Painting / 通用 AddEntity 分支未移植（Rust Level 无对应实体，差异登记）。
+    pub fn get_add_packet_from_entity(
+        &self,
+        entity: LevelEntity<'_>,
+        minecraft_has_player: bool,
+    ) -> Option<Packet> {
+        match entity {
+            LevelEntity::Player(_) => None,
+            LevelEntity::Mob(mob) => {
+                if minecraft_has_player {
+                    Some(Packet::AddMob(AddMobPacket::from_mob(mob)))
+                } else {
+                    None
+                }
+            }
+            LevelEntity::ItemEntity(item_entity) => Some(Packet::AddItemEntity(
+                AddItemEntityPacket::from_item_entity(item_entity),
+            )),
+        }
+    }
+
     /// 源 `handle(const RakNetGUID& source, LoginPacket* packet)`（:171-192）的前置检查、
     /// 版本判定与 `LoginStatusPacket` 单播回应子集。
     ///
@@ -199,31 +234,32 @@ impl ServerSideNetworkHandler {
         source: u64,
         packet: &ReadyPacket,
         sink: &mut dyn ServerPacketSink,
+        minecraft_has_player: bool,
     ) {
         let Some(level) = level else {
             return;
         };
         if packet.type_ == ready::CLIENTGENERATION {
-            self.on_ready_client_generation(&mut *level, source, sink);
+            self.on_ready_client_generation(&mut *level, source, sink, minecraft_has_player);
         }
         if packet.type_ == ready::REQUESTEDCHUNKS {
             self.on_ready_requested_chunks(&mut *level, source, sink);
         }
     }
 
-    /// 源 `onReady_ClientGeneration(const RakNetGUID& source)`（:244-307）的 Player 子集。
+    /// 源 `onReady_ClientGeneration(const RakNetGUID& source)`（:244-307）的 Player + 实体加包子集。
     ///
     /// `popPendingPlayer` → 单播 `SetTimePacket(level->getTime())` → 对已存在玩家逐个单播
     /// `AddPlayerPacket(player)`（`getArmorTypeHash() != 0` 时追加 `PlayerArmorEquipmentPacket`）→
-    /// `level->addEntity(newPlayer)` → 广播 `AddPlayerPacket(newPlayer)` 给其余客户端。
+    /// `level->addEntity(newPlayer)` → 遍历实体发 `getAddPacketFromEntity` → 广播 `AddPlayerPacket(newPlayer)`。
     ///
-    /// 差异：`getAddPacketFromEntity`（遍历 `level->entities` 发非 Player 的加包）与 GUI
-    /// "joined the game" 消息未移植（后续卡）。
+    /// 差异：Painting / 通用 AddEntity 分支与 GUI "joined the game" 消息未移植。
     pub fn on_ready_client_generation(
         &mut self,
         level: &mut Level,
         source: u64,
         sink: &mut dyn ServerPacketSink,
+        minecraft_has_player: bool,
     ) {
         let Some(new_player) = self.pop_pending_player(Some(level), source) else {
             return;
@@ -247,6 +283,23 @@ impl ServerSideNetworkHandler {
         // 源 :275：level->addEntity(newPlayer)；广播需要新玩家数据，先构造包再入列。
         let add_packet = AddPlayerPacket::from_player(&new_player);
         level.add_player(new_player);
+        // 源 :282-292：Send all Entities to the new player（getAddPacketFromEntity 子集）。
+        // 源按 level->entities 插入序；Rust 分为 mobs / item_entities 两个集合（差异登记）。
+        for mob in &level.mobs {
+            if let Some(packet) =
+                self.get_add_packet_from_entity(LevelEntity::Mob(mob), minecraft_has_player)
+            {
+                sink.send_to(source, packet);
+            }
+        }
+        for item_entity in &mut level.item_entities {
+            let packet = AddItemEntityPacket::from_item_entity(item_entity);
+            // 源 :65-68：构造后把实体速度回写为量化回读值。
+            item_entity.entity.xd = packet.xa();
+            item_entity.entity.yd = packet.ya();
+            item_entity.entity.zd = packet.za();
+            sink.send_to(source, Packet::AddItemEntity(packet));
+        }
         // 源 :304-306：AddPlayerPacket(newPlayer) 广播（Send(..., source, true)）。
         sink.send_except(Packet::AddPlayer(add_packet), source);
     }
@@ -271,6 +324,8 @@ pub struct ServerNetworkCallback<'a> {
     pub handler: &'a mut ServerSideNetworkHandler,
     pub sink: &'a mut dyn ServerPacketSink,
     pub level: Option<&'a mut Level>,
+    /// 源 `minecraft->player != NULL`（`getAddPacketFromEntity` 的 Mob 分支门控，PORT-NET-056）。
+    pub minecraft_has_player: bool,
 }
 
 impl<'a> ServerNetworkCallback<'a> {
@@ -283,6 +338,7 @@ impl<'a> ServerNetworkCallback<'a> {
             handler,
             sink,
             level,
+            minecraft_has_player: false,
         }
     }
 }
@@ -296,8 +352,9 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
 
     fn handle_ready(&mut self, source: u64, packet: &ReadyPacket) {
         let level = self.level.as_deref_mut();
+        let has_player = self.minecraft_has_player;
         self.handler
-            .handle_ready(level, source, packet, &mut *self.sink);
+            .handle_ready(level, source, packet, &mut *self.sink, has_player);
     }
 }
 
@@ -643,20 +700,20 @@ mod tests {
             type_: ready::CLIENTGENERATION,
         };
         // 源 :235 `if (!level) return;`
-        h.handle_ready(None, 22, &gen, &mut sink);
+        h.handle_ready(None, 22, &gen, &mut sink, false);
         assert!(sink.to.is_empty() && sink.except.is_empty());
         assert_eq!(h.pending_players.len(), 1);
         // UNDEFINED：两个 if 都不命中
         let undef = ReadyPacket {
             type_: ready::UNDEFINED,
         };
-        h.handle_ready(Some(&mut level), 22, &undef, &mut sink);
+        h.handle_ready(Some(&mut level), 22, &undef, &mut sink, false);
         assert!(sink.to.is_empty() && sink.except.is_empty());
         // REQUESTEDCHUNKS：tileEntities 未移植 → 无包、不消费 pending
         let req = ReadyPacket {
             type_: ready::REQUESTEDCHUNKS,
         };
-        h.handle_ready(Some(&mut level), 22, &req, &mut sink);
+        h.handle_ready(Some(&mut level), 22, &req, &mut sink, false);
         assert!(sink.to.is_empty() && sink.except.is_empty());
         assert_eq!(h.pending_players.len(), 1);
     }
@@ -673,6 +730,19 @@ mod tests {
         alex.mob.entity.z = 6.0;
         let alex_id = alex.mob.entity.entity_id;
         level.add_player(alex);
+        // 源 :282-292：Send all Entities（Mob 受 minecraft->player 门控；ItemEntity 总是发送）
+        let mut rng = Random::new(5);
+        let counter = EntityIdCounter::new();
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+        zombie.entity.entity_id = 77;
+        zombie.entity.x = 7.0;
+        zombie.entity.y = 80.0;
+        zombie.entity.z = 8.0;
+        level.add_mob(zombie);
+        let item_idx = level.spawn_item(3.0, 65.0, 4.0, 264, 2, 0, &mut rng);
+        level.item_entities[item_idx].entity.xd = 0.5;
+        level.item_entities[item_idx].entity.yd = 0.2;
+        level.item_entities[item_idx].entity.zd = -0.1;
         let mut steve = make_player(22, "Steve");
         steve.mob.entity.x = 1.5;
         steve.mob.entity.y = 64.0;
@@ -686,9 +756,10 @@ mod tests {
                 type_: ready::CLIENTGENERATION,
             },
             &mut sink,
+            true,
         );
-        // to：SetTime + AddPlayer(Alex) + PlayerArmorEquipment(Alex)
-        assert_eq!(sink.to.len(), 3);
+        // to：SetTime + AddPlayer(Alex) + PlayerArmorEquipment(Alex) + AddMob + AddItemEntity
+        assert_eq!(sink.to.len(), 5);
         assert!(sink.to.iter().all(|(guid, _)| *guid == 22));
         match &sink.to[0].1 {
             Packet::SetTime(p) => assert_eq!(p.time, 1234),
@@ -712,6 +783,26 @@ mod tests {
             }
             other => panic!("expected PlayerArmorEquipment, got {other:?}"),
         }
+        match &sink.to[3].1 {
+            Packet::AddMob(p) => {
+                assert_eq!(p.entity_id, 77);
+                assert_eq!(p.type_, mc_world::entity::mob::kinds::mob_types::ZOMBIE);
+                assert_eq!((p.x, p.y, p.z), (7.0, 80.0, 8.0));
+            }
+            other => panic!("expected AddMob, got {other:?}"),
+        }
+        match &sink.to[4].1 {
+            Packet::AddItemEntity(p) => {
+                assert_eq!(p.item_id, 264);
+                assert_eq!(p.item_count, 2);
+                assert_eq!((p.xa, p.ya, p.za), (64, 25, -12));
+            }
+            other => panic!("expected AddItemEntity, got {other:?}"),
+        }
+        // 源 :65-68：构造后实体速度回写为量化回读值
+        assert_eq!(level.item_entities[item_idx].entity.xd, 64.0 / 128.0);
+        assert_eq!(level.item_entities[item_idx].entity.yd, 25.0 / 128.0);
+        assert_eq!(level.item_entities[item_idx].entity.zd, -12.0 / 128.0);
         // 广播：AddPlayer(Steve) 给除 source(22) 外
         assert_eq!(sink.except.len(), 1);
         assert_eq!(sink.except[0].0, 22);
@@ -740,8 +831,89 @@ mod tests {
                 type_: ready::CLIENTGENERATION,
             },
             &mut sink,
+            false,
         );
         assert!(sink.to.is_empty() && sink.except.is_empty());
         assert!(level.entities.is_empty());
+    }
+
+    #[test]
+    fn add_mob_packet_from_mob_uses_source_fields() {
+        let mut rng = Random::new(5);
+        let counter = EntityIdCounter::new();
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+        zombie.entity.x = 7.0;
+        zombie.entity.y = 80.0;
+        zombie.entity.z = 8.0;
+        zombie.entity.x_rot = 10.0;
+        zombie.entity.y_rot = -45.0;
+        let pkt = AddMobPacket::from_mob(&zombie);
+        assert_eq!(pkt.entity_id, zombie.entity.entity_id);
+        assert_eq!(pkt.type_, mc_world::entity::mob::kinds::mob_types::ZOMBIE);
+        assert_eq!((pkt.x, pkt.y, pkt.z), (7.0, 80.0, 8.0));
+        assert_eq!((pkt.x_rot, pkt.y_rot), (10.0, -45.0));
+        assert_eq!(pkt.entity_data, zombie.entity_data);
+        assert!(pkt.unpack.is_empty());
+    }
+
+    #[test]
+    fn add_item_entity_packet_from_item_entity_uses_source_fields() {
+        let mut rng = Random::new(5);
+        let mut entity = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        entity.entity_id = 88;
+        let item = ItemInstance::new(264, 3, 5);
+        let mut it =
+            mc_world::entity::item::ItemEntity::new_at(entity, 3.0, 65.0, 4.0, item, &mut rng);
+        it.entity.xd = 0.5;
+        it.entity.yd = 0.2;
+        it.entity.zd = -0.1;
+        let pkt = AddItemEntityPacket::from_item_entity(&it);
+        assert_eq!(pkt.id, 88);
+        assert_eq!(pkt.item_id, 264);
+        assert_eq!(pkt.item_count, 3);
+        assert_eq!(pkt.aux_value, 5);
+        assert_eq!((pkt.x, pkt.y, pkt.z), (3.0, 65.0, 4.0));
+        assert_eq!((pkt.xa, pkt.ya, pkt.za), (64, 25, -12));
+        assert_eq!(pkt.xa(), 64.0 / 128.0);
+        assert_eq!(pkt.ya(), 25.0 / 128.0);
+        assert_eq!(pkt.za(), -12.0 / 128.0);
+    }
+
+    #[test]
+    fn get_add_packet_from_entity_matches_source_branches() {
+        let h = ServerSideNetworkHandler::new();
+        let mut rng = Random::new(5);
+        let counter = EntityIdCounter::new();
+        let player = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        assert!(
+            h.get_add_packet_from_entity(LevelEntity::Player(&player), true)
+                .is_none(),
+            "源 :62-63 Player 分支返回 NULL"
+        );
+        let zombie = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+        assert!(
+            h.get_add_packet_from_entity(LevelEntity::Mob(&zombie), false)
+                .is_none(),
+            "源 :56-60 minecraft->player 为 NULL 时不发 AddMob"
+        );
+        match h.get_add_packet_from_entity(LevelEntity::Mob(&zombie), true) {
+            Some(Packet::AddMob(p)) => {
+                assert_eq!(p.type_, mc_world::entity::mob::kinds::mob_types::ZOMBIE)
+            }
+            other => panic!("expected AddMob, got {other:?}"),
+        }
+        let entity = mc_world::entity::Entity::new(&counter);
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            entity,
+            1.0,
+            2.0,
+            3.0,
+            ItemInstance::new(1, 1, 0),
+            &mut rng,
+        );
+        match h.get_add_packet_from_entity(LevelEntity::ItemEntity(&it), false) {
+            Some(Packet::AddItemEntity(p)) => assert_eq!(p.item_id, 1),
+            other => panic!("expected AddItemEntity, got {other:?}"),
+        }
     }
 }

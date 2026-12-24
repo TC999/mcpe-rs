@@ -5,8 +5,8 @@ use mc_core::random::Random;
 use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, PacketSink};
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
-    ready, AddPlayerPacket, LoginPacket, LoginStatusPacket, Packet, PlayerArmorEquipmentPacket,
-    ReadyPacket, SetTimePacket,
+    ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket, LoginPacket, LoginStatusPacket,
+    Packet, PlayerArmorEquipmentPacket, ReadyPacket, SetTimePacket,
 };
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::RakNetInstance;
@@ -219,6 +219,7 @@ fn login_status_closes_loop_and_gates_user_packets() {
         {
             let mut scb =
                 ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            scb.minecraft_has_player = true;
             server_inst.run_events(Some(&mut scb), &mut server_peer, now);
         }
         for (guid, packet) in server_sink.to.drain(..) {
@@ -276,12 +277,14 @@ fn make_player(owner: u64, name: &str, pos: (f32, f32, f32)) -> Player {
     p
 }
 
-/// `ClientNetworkCallback` + 观察 SetTime / AddPlayer / PlayerArmorEquipment 的测试包装。
+/// `ClientNetworkCallback` + 观察 SetTime / AddPlayer / PlayerArmorEquipment / AddMob / AddItemEntity 的测试包装。
 struct ReadyRecorder<'a> {
     inner: ClientNetworkCallback<'a>,
     set_times: &'a mut Vec<i32>,
     add_players: &'a mut Vec<AddPlayerPacket>,
     armor: &'a mut Vec<PlayerArmorEquipmentPacket>,
+    mobs: &'a mut Vec<AddMobPacket>,
+    items: &'a mut Vec<AddItemEntityPacket>,
 }
 
 impl NetEventCallback for ReadyRecorder<'_> {
@@ -306,6 +309,12 @@ impl NetEventCallback for ReadyRecorder<'_> {
     fn handle_player_armor_equipment(&mut self, _source: u64, packet: &PlayerArmorEquipmentPacket) {
         self.armor.push(packet.clone());
     }
+    fn handle_add_mob(&mut self, _source: u64, packet: &AddMobPacket) {
+        self.mobs.push(packet.clone());
+    }
+    fn handle_add_item_entity(&mut self, _source: u64, packet: &AddItemEntityPacket) {
+        self.items.push(packet.clone());
+    }
 }
 
 #[test]
@@ -329,6 +338,19 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
     let mut alex = make_player(3003, "Alex", (5.0, 70.0, 6.0));
     alex.set_armor(0, Some(&ItemInstance::new(310, 1, 0)));
     level.add_player(alex);
+    // 源 :282-292：已有 Mob 与 ItemEntity 也要在 Ready 后发给新玩家。
+    let mut rng = Random::new(5);
+    let counter = EntityIdCounter::new();
+    let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    zombie.entity.entity_id = 77;
+    zombie.entity.x = 7.0;
+    zombie.entity.y = 80.0;
+    zombie.entity.z = 8.0;
+    level.add_mob(zombie);
+    let item_idx = level.spawn_item(3.0, 65.0, 4.0, 264, 2, 0, &mut rng);
+    level.item_entities[item_idx].entity.xd = 0.5;
+    level.item_entities[item_idx].entity.yd = 0.2;
+    level.item_entities[item_idx].entity.zd = -0.1;
     let mut server_sink = VecServerSink::default();
 
     let mut a_handler = ClientSideNetworkHandler::new();
@@ -341,6 +363,10 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
     let mut b_times: Vec<i32> = Vec::new();
     let mut b_players: Vec<AddPlayerPacket> = Vec::new();
     let mut b_armor: Vec<PlayerArmorEquipmentPacket> = Vec::new();
+    let mut a_mobs: Vec<AddMobPacket> = Vec::new();
+    let mut a_items: Vec<AddItemEntityPacket> = Vec::new();
+    let mut b_mobs: Vec<AddMobPacket> = Vec::new();
+    let mut b_items: Vec<AddItemEntityPacket> = Vec::new();
 
     // 阶段 1：两个客户端握手（LoginPacket 在 on_connect 发出）。
     let mut connected = false;
@@ -355,6 +381,8 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
                 set_times: &mut a_times,
                 add_players: &mut a_players,
                 armor: &mut a_armor,
+                mobs: &mut a_mobs,
+                items: &mut a_items,
             };
             a_inst.run_events(Some(&mut ca), &mut a_peer, now);
         }
@@ -364,6 +392,8 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
                 set_times: &mut b_times,
                 add_players: &mut b_players,
                 armor: &mut b_armor,
+                mobs: &mut b_mobs,
+                items: &mut b_items,
             };
             b_inst.run_events(Some(&mut cb), &mut b_peer, now);
         }
@@ -394,6 +424,8 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
                 set_times: &mut a_times,
                 add_players: &mut a_players,
                 armor: &mut a_armor,
+                mobs: &mut a_mobs,
+                items: &mut a_items,
             };
             a_inst.run_events(Some(&mut ca), &mut a_peer, now);
         }
@@ -403,6 +435,8 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
                 set_times: &mut b_times,
                 add_players: &mut b_players,
                 armor: &mut b_armor,
+                mobs: &mut b_mobs,
+                items: &mut b_items,
             };
             b_inst.run_events(Some(&mut cb), &mut b_peer, now);
         }
@@ -415,6 +449,7 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
         {
             let mut scb =
                 ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            scb.minecraft_has_player = true;
             server_inst.run_events(Some(&mut scb), &mut server_peer, now);
         }
         for (guid, packet) in server_sink.to.drain(..) {
@@ -457,6 +492,8 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
                 set_times: &mut a_times,
                 add_players: &mut a_players,
                 armor: &mut a_armor,
+                mobs: &mut a_mobs,
+                items: &mut a_items,
             };
             a_inst.run_events(Some(&mut ca), &mut a_peer, now);
         }
@@ -466,6 +503,8 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
                 set_times: &mut b_times,
                 add_players: &mut b_players,
                 armor: &mut b_armor,
+                mobs: &mut b_mobs,
+                items: &mut b_items,
             };
             b_inst.run_events(Some(&mut cb), &mut b_peer, now);
         }
@@ -478,6 +517,7 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
         {
             let mut scb =
                 ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            scb.minecraft_has_player = true;
             server_inst.run_events(Some(&mut scb), &mut server_peer, now);
         }
         for (guid, packet) in server_sink.to.drain(..) {
@@ -512,6 +552,26 @@ fn ready_client_generation_delivers_time_and_players_over_udp() {
             .iter()
             .any(|p| (p.head, p.torso, p.legs, p.feet) == ((310 - 256) as i8, -1, -1, -1)),
         "B should receive Alex's armor packet"
+    );
+    assert!(
+        b_mobs.iter().any(
+            |m| m.entity_id == 77 && m.type_ == mc_world::entity::mob::kinds::mob_types::ZOMBIE
+        ),
+        "B should receive Zombie AddMob"
+    );
+    assert!(
+        b_items
+            .iter()
+            .any(|i| i.item_id == 264 && i.item_count == 2),
+        "B should receive AddItemEntity"
+    );
+    // 源 :65-68：构造后实体速度被回写为量化值。
+    assert_eq!(level.item_entities[item_idx].entity.xd, 64.0 / 128.0);
+    assert_eq!(level.item_entities[item_idx].entity.yd, 25.0 / 128.0);
+    assert_eq!(level.item_entities[item_idx].entity.zd, -12.0 / 128.0);
+    assert!(
+        a_mobs.is_empty(),
+        "A 不应收到 Mob 加包（只发给新玩家 source）"
     );
     assert!(
         !b_players.iter().any(|p| p.name == "Steve"),

@@ -379,3 +379,39 @@ fn level_adventure_settings_defaults() {
     assert!(!s.immutable_world);
     assert!(!s.show_name_tags);
 }
+
+/// 源 `Level::getEntity(int)`（Level.cpp:1032-1045；PORT-NET-064）。
+#[test]
+fn level_get_entity_mut_finds_players_mobs_and_items() {
+    let mut level = Level::new();
+    let mut rng = Random::new(3);
+    let counter = EntityIdCounter::new();
+    let z = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    let zid = z.entity.entity_id;
+    level.add_mob(z);
+    let item = mc_world::entity::Entity::new(&counter);
+    let iid = item.entity_id;
+    let it = mc_world::entity::item::ItemEntity::new_at(
+        item,
+        0.5,
+        65.0,
+        0.5,
+        mc_world::item_instance::ItemInstance::new(1, 1, 0),
+        &mut rng,
+    );
+    level.item_entities.push(it);
+    let mut p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+    let pid = p.mob.entity.entity_id;
+    p.owner = 7;
+    level.add_player(p);
+    // 按 players → mobs → item_entities 顺序查找
+    assert_eq!(level.get_entity_mut(pid).map(|e| e.entity_id), Some(pid));
+    assert_eq!(level.get_entity_mut(zid).map(|e| e.entity_id), Some(zid));
+    assert_eq!(level.get_entity_mut(iid).map(|e| e.entity_id), Some(iid));
+    assert!(level.get_entity_mut(9999).is_none());
+    // 可变访问
+    if let Some(e) = level.get_entity_mut(pid) {
+        e.y = 70.0;
+    }
+    assert_eq!(level.entities[0].mob.entity.y, 70.0);
+}

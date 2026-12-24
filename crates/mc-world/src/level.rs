@@ -459,6 +459,29 @@ impl Level {
         self.mobs.push(mob);
     }
 
+    /// 源 `Level::getEntity(int entityId)`（Level.cpp:1032-1045，`entityIdLookup`）的 headless 等价。
+    /// Rust Level 按 players → mobs → item_entities 分表存储，按此顺序查找 `entity_id`。
+    pub fn get_entity_mut(&mut self, entity_id: i32) -> Option<&mut crate::entity::Entity> {
+        if let Some(p) = self
+            .entities
+            .iter_mut()
+            .find(|p| p.mob.entity.entity_id == entity_id)
+        {
+            return Some(&mut p.mob.entity);
+        }
+        if let Some(m) = self
+            .mobs
+            .iter_mut()
+            .find(|m| m.entity.entity_id == entity_id)
+        {
+            return Some(&mut m.entity);
+        }
+        self.item_entities
+            .iter_mut()
+            .map(|it| &mut it.entity)
+            .find(|e| e.entity_id == entity_id)
+    }
+
     /// 源 Level::countInstanceOfType（:2159-2165）。
     pub fn count_instance_of_type(&self, type_id: i32) -> i32 {
         self.mobs

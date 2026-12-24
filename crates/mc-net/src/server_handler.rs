@@ -412,6 +412,33 @@ impl ServerSideNetworkHandler {
         // Rust 尚无 TileEntity 运行时包（差异登记）。
     }
 
+    /// 源 `handle(const RakNetGUID& source, MovePlayerPacket* packet)`（ServerSideNetworkHandler.cpp:328-341）：
+    /// `if (!level) return;` → `if (Entity* entity = level->getEntity(packet->entityId))` →
+    /// `entity->xd = entity->yd = entity->zd = 0;` →
+    /// `entity->lerpTo(x, y, z, yRot, xRot, 3)`（源 :764-768 忽略 steps）→ `redistributePacket(packet, source)`。
+    pub fn handle_move_player(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &MovePlayerPacket,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(entity) = level.get_entity_mut(packet.entity_id) else {
+            return;
+        };
+        // 源 :335：xd = yd = zd = 0
+        entity.xd = 0.0;
+        entity.yd = 0.0;
+        entity.zd = 0.0;
+        // 源 :336：lerpTo(packet->x, packet->y, packet->z, packet->yRot, packet->xRot, 3)
+        entity.lerp_to(packet.x, packet.y, packet.z, packet.y_rot, packet.x_rot);
+        // 源 :339：redistributePacket(packet, source) → 广播给除 source 外
+        sink.send_except(Packet::MovePlayer(packet.clone()), source);
+    }
+
     /// 源 `onDisconnect(const RakNetGUID& guid)`（ServerSideNetworkHandler.cpp:142-169）：
     /// 找到 `owner == guid` 的玩家 → 广播 "name disconnected from the game" →
     /// `reallyRemoveIfPlayer = true`、`level->removeEntity(player)`（`player->remove()` + 从 players 列表移除）→
@@ -520,6 +547,12 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
         let level = self.level.as_deref();
         self.handler
             .handle_request_chunk(level, source, packet, &mut *self.sink);
+    }
+
+    fn handle_move_player(&mut self, source: u64, packet: &MovePlayerPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_move_player(level, source, packet, &mut *self.sink);
     }
 }
 
@@ -1414,5 +1447,154 @@ mod tests {
         assert_eq!(sink.to.len(), 1);
         assert_eq!(sink.to[0].0, 22);
         assert!(matches!(sink.to[0].1, Packet::ChunkData(_)));
+    }
+
+    #[test]
+    fn handle_move_player_requires_level_and_known_entity() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut sink = RecordSink::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 101;
+        level.add_player(p);
+        let pkt = MovePlayerPacket {
+            entity_id: 101,
+            x: 10.0,
+            y: 70.0,
+            z: 10.0,
+            x_rot: 15.0,
+            y_rot: 45.0,
+        };
+        // 源 :330 `if (!level) return;`
+        h.handle_move_player(None, 11, &pkt, &mut sink);
+        assert!(sink.except.is_empty());
+        assert_eq!(level.entities[0].mob.entity.x, 0.5);
+        // 源 :333 `level->getEntity(entityId)` 未命中
+        h.handle_move_player(
+            Some(&mut level),
+            11,
+            &MovePlayerPacket {
+                entity_id: 999,
+                ..pkt.clone()
+            },
+            &mut sink,
+        );
+        assert!(sink.except.is_empty());
+        assert_eq!(level.entities[0].mob.entity.x, 0.5);
+        // 命中：速度清零、lerp_to 位置+朝向、广播排除 source
+        level.entities[0].mob.entity.xd = 1.0;
+        level.entities[0].mob.entity.yd = 2.0;
+        level.entities[0].mob.entity.zd = 3.0;
+        h.handle_move_player(Some(&mut level), 11, &pkt, &mut sink);
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.xd, e.yd, e.zd), (0.0, 0.0, 0.0));
+        assert_eq!((e.x, e.y, e.z), (10.0, 70.0, 10.0));
+        assert_eq!((e.y_rot, e.x_rot), (45.0, 15.0));
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 11);
+        match &sink.except[0].1 {
+            Packet::MovePlayer(m) => assert_eq!(m, &pkt),
+            other => panic!("expected MovePlayer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn handle_move_player_finds_mobs_and_item_entities() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut rng = Random::new(5);
+        let counter = EntityIdCounter::new();
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut item_ent = mc_world::entity::Entity::new(&counter);
+        item_ent.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_ent,
+            0.5,
+            65.0,
+            0.5,
+            ItemInstance::new(1, 1, 0),
+            &mut rng,
+        );
+        level.item_entities.push(it);
+        let mut sink = RecordSink::new();
+        h.handle_move_player(
+            Some(&mut level),
+            11,
+            &MovePlayerPacket {
+                entity_id: 201,
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+                x_rot: 4.0,
+                y_rot: 5.0,
+            },
+            &mut sink,
+        );
+        assert_eq!(
+            (
+                level.mobs[0].entity.x,
+                level.mobs[0].entity.y,
+                level.mobs[0].entity.z
+            ),
+            (1.0, 2.0, 3.0)
+        );
+        assert_eq!(
+            (level.mobs[0].entity.y_rot, level.mobs[0].entity.x_rot),
+            (5.0, 4.0)
+        );
+        h.handle_move_player(
+            Some(&mut level),
+            11,
+            &MovePlayerPacket {
+                entity_id: 301,
+                x: 4.0,
+                y: 5.0,
+                z: 6.0,
+                x_rot: 7.0,
+                y_rot: 8.0,
+            },
+            &mut sink,
+        );
+        assert_eq!(
+            (
+                level.item_entities[0].entity.x,
+                level.item_entities[0].entity.z
+            ),
+            (4.0, 6.0)
+        );
+        assert_eq!(sink.except.len(), 2);
+    }
+
+    #[test]
+    fn server_network_callback_forwards_move_player() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 101;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let pkt = MovePlayerPacket {
+            entity_id: 101,
+            x: 10.0,
+            y: 70.0,
+            z: 10.0,
+            x_rot: 15.0,
+            y_rot: 45.0,
+        };
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            NetEventCallback::handle_move_player(&mut cb, 11, &pkt);
+        }
+        assert_eq!(
+            (
+                level.entities[0].mob.entity.x,
+                level.entities[0].mob.entity.y
+            ),
+            (10.0, 70.0)
+        );
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 11);
     }
 }

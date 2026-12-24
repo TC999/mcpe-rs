@@ -7,8 +7,8 @@ use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     adventure_flags, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
     AdventureSettingsPacket, ChunkDataPacket, HurtArmorPacket, LoginPacket, LoginStatusPacket,
-    MovePlayerPacket, Packet, PlayerArmorEquipmentPacket, ReadyPacket, RequestChunkPacket,
-    SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
+    MovePlayerPacket, Packet, PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket,
+    RequestChunkPacket, SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -1396,4 +1396,158 @@ fn move_player_updates_entity_and_redispatches() {
         saw_broadcast,
         "MovePlayer should be redistributed to others except source"
     );
+}
+
+#[test]
+fn equipment_packets_update_player_and_redispatches() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录 + Ready（与 move_player_updates_entity_and_redispatches 同流程）
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+    client_inst.send(
+        &Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }),
+        &mut client_peer,
+    );
+    let mut joined = false;
+    for tick in 0..600u32 {
+        let now = 20_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for _ in server_sink.except.drain(..) {}
+        if !level.entities.is_empty() {
+            joined = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(joined, "player entity should be added after Ready");
+    let eid = level.entities[0].mob.entity.entity_id;
+
+    // client 发 PlayerEquipment + PlayerArmorEquipment
+    let eq = PlayerEquipmentPacket {
+        entity_id: eid,
+        item_id: 264,
+        item_aux_value: 3,
+    };
+    let armor = PlayerArmorEquipmentPacket {
+        entity_id: eid,
+        head: 54,
+        torso: -1,
+        legs: -1,
+        feet: 53,
+    };
+    client_inst.send(&Packet::PlayerEquipment(eq.clone()), &mut client_peer);
+    client_inst.send(
+        &Packet::PlayerArmorEquipment(armor.clone()),
+        &mut client_peer,
+    );
+    let mut applied = false;
+    let mut saw_eq = false;
+    let mut saw_armor = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for (except_guid, packet) in server_sink.except.drain(..) {
+            if except_guid == 2002 && packet == Packet::PlayerEquipment(eq.clone()) {
+                saw_eq = true;
+            }
+            if except_guid == 2002 && packet == Packet::PlayerArmorEquipment(armor.clone()) {
+                saw_armor = true;
+            }
+        }
+        let p = &level.entities[0];
+        if p.inventory.base.get_item(9) == Some(ItemInstance::new(264, 128, 3))
+            && p.get_armor(0) == ItemInstance::new(310, 1, 0)
+            && p.get_armor(3) == ItemInstance::new(309, 1, 0)
+        {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(applied, "server player inventory/armor should be updated");
+    let p = &level.entities[0];
+    assert_eq!(
+        p.inventory.get_selected(),
+        Some(ItemInstance::new(264, 128, 3))
+    );
+    assert_eq!(p.get_armor(0), ItemInstance::new(310, 1, 0));
+    assert!(p.get_armor(1).is_null());
+    assert!(p.get_armor(2).is_null());
+    assert_eq!(p.get_armor(3), ItemInstance::new(309, 1, 0));
+    assert!(saw_eq, "PlayerEquipment should be redistributed");
+    assert!(saw_armor, "PlayerArmorEquipment should be redistributed");
 }

@@ -1626,6 +1626,24 @@ impl PlayerArmorEquipmentPacket {
         }
     }
 
+    /// 源 `fillIn(Player*)`（PlayerArmorEquipmentPacket.h:53-58 + set :69-75）：
+    /// `s < 0` → `setArmor(slot, NULL)`；否则 `ItemInstance(s + 256, 1, 0)`。
+    /// 槽序：head=SLOT_HEAD(0)、torso=SLOT_TORSO(1)、legs=SLOT_LEGS(2)、feet=SLOT_FEET(3)。
+    pub fn fill_in(&self, player: &mut Player) {
+        let set = |player: &mut Player, s: i8, slot: usize| {
+            if s < 0 {
+                player.set_armor(slot, None);
+            } else {
+                let item = ItemInstance::new(s as i32 + 256, 1, 0);
+                player.set_armor(slot, Some(&item));
+            }
+        };
+        set(player, self.head, 0);
+        set(player, self.torso, 1);
+        set(player, self.legs, 2);
+        set(player, self.feet, 3);
+    }
+
     /// 源 `write`。
     pub fn write(&self, bs: &mut BitStream) {
         bs.write_u8(ID_USER_PACKET_ENUM + packet_id::PLAYERARMOREQUIPMENT);

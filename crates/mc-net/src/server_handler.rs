@@ -16,6 +16,7 @@ use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::Player;
 use mc_world::entity::mob::Mob;
 use mc_world::game_mode::GameMode;
+use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
 use mc_world::level_data::GameType;
 use mc_world::travel_support::cubes_at;
@@ -439,6 +440,68 @@ impl ServerSideNetworkHandler {
         sink.send_except(Packet::MovePlayer(packet.clone()), source);
     }
 
+    /// 源 `handle(const RakNetGUID& source, PlayerEquipmentPacket* packet)`（ServerSideNetworkHandler.cpp:414-439）：
+    /// `if (!level) return;` → `player = getPlayer(source)` 未命中 return → `rakPeer->GetMyGUID() == player->owner` return →
+    /// `slot = Inventory::MAX_SELECTION_SIZE(9)`：`itemId == 0` → `clearSlot(slot)`，否则 `ItemInstance(itemId, 128, aux)`
+    /// `replaceSlot` → `inventory->moveToSelectedSlot(slot, true)` → `redistributePacket(packet, source)`。
+    pub fn handle_player_equipment(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &PlayerEquipmentPacket,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level.entities.iter().position(|p| p.owner == source) else {
+            return;
+        };
+        // 源 :420 `if (rakPeer->GetMyGUID() == player->owner) return;`
+        if self.server_guid == level.entities[idx].owner {
+            return;
+        }
+        // 源 :424 `int slot = Inventory::MAX_SELECTION_SIZE;`（9）
+        let slot = mc_world::inventory::MAX_SELECTION_SIZE as i32;
+        // 源 :426-433
+        let player = &mut level.entities[idx];
+        if packet.item_id == 0 {
+            player.inventory.base.clear_slot(slot);
+        } else {
+            let new_item =
+                ItemInstance::new(packet.item_id as i32, 128, packet.item_aux_value as i32);
+            player.inventory.base.replace_slot(slot, Some(new_item));
+        }
+        // 源 :434 `player->inventory->moveToSelectedSlot(slot, true);`
+        player.inventory.move_to_selected_slot(slot, true);
+        // 源 :435 `redistributePacket(packet, source);`
+        sink.send_except(Packet::PlayerEquipment(packet.clone()), source);
+    }
+
+    /// 源 `handle(const RakNetGUID& source, PlayerArmorEquipmentPacket* packet)`（ServerSideNetworkHandler.cpp:441-450）：
+    /// 同前置（:442-446）→ `packet->fillIn(player)` → `redistributePacket(packet, source)`。
+    pub fn handle_player_armor_equipment(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &PlayerArmorEquipmentPacket,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level.entities.iter().position(|p| p.owner == source) else {
+            return;
+        };
+        if self.server_guid == level.entities[idx].owner {
+            return;
+        }
+        // 源 :448 `packet->fillIn(player);`
+        packet.fill_in(&mut level.entities[idx]);
+        // 源 :449 `redistributePacket(packet, source);`
+        sink.send_except(Packet::PlayerArmorEquipment(packet.clone()), source);
+    }
+
     /// 源 `onDisconnect(const RakNetGUID& guid)`（ServerSideNetworkHandler.cpp:142-169）：
     /// 找到 `owner == guid` 的玩家 → 广播 "name disconnected from the game" →
     /// `reallyRemoveIfPlayer = true`、`level->removeEntity(player)`（`player->remove()` + 从 players 列表移除）→
@@ -553,6 +616,18 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler
             .handle_move_player(level, source, packet, &mut *self.sink);
+    }
+
+    fn handle_player_equipment(&mut self, source: u64, packet: &PlayerEquipmentPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_player_equipment(level, source, packet, &mut *self.sink);
+    }
+
+    fn handle_player_armor_equipment(&mut self, source: u64, packet: &PlayerArmorEquipmentPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_player_armor_equipment(level, source, packet, &mut *self.sink);
     }
 }
 
@@ -1596,5 +1671,136 @@ mod tests {
         );
         assert_eq!(sink.except.len(), 1);
         assert_eq!(sink.except[0].0, 11);
+    }
+
+    #[test]
+    fn handle_player_equipment_updates_inventory_and_redispatches() {
+        let mut h = ServerSideNetworkHandler::new();
+        h.server_guid = 0x5555;
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 101;
+        level.add_player(p);
+        // 清空初始选中槽，便于断言前置检查无副作用
+        let linked = level.entities[0].inventory.base.linked_slots[0];
+        level.entities[0].inventory.base.clear_slot(linked);
+        assert!(level.entities[0].inventory.get_selected().is_none());
+        let mut sink = RecordSink::new();
+        let pkt = PlayerEquipmentPacket {
+            entity_id: 101,
+            item_id: 264,
+            item_aux_value: 3,
+        };
+        // 源 :416 `if (!level) return;`
+        h.handle_player_equipment(None, 11, &pkt, &mut sink);
+        assert!(sink.except.is_empty());
+        // 源 :418-419 `getPlayer(source)` 未命中
+        h.handle_player_equipment(Some(&mut level), 99, &pkt, &mut sink);
+        assert!(sink.except.is_empty());
+        // 源 :420 `rakPeer->GetMyGUID() == player->owner`
+        h.server_guid = 11;
+        h.handle_player_equipment(Some(&mut level), 11, &pkt, &mut sink);
+        assert!(sink.except.is_empty());
+        assert!(level.entities[0].inventory.get_selected().is_none());
+        h.server_guid = 0x5555;
+        // 命中：slot=9 replace(ItemInstance(id,128,aux)) + moveToSelectedSlot(9, true) + 转发
+        h.handle_player_equipment(Some(&mut level), 11, &pkt, &mut sink);
+        assert_eq!(
+            level.entities[0].inventory.base.get_item(9),
+            Some(ItemInstance::new(264, 128, 3))
+        );
+        assert_eq!(
+            level.entities[0].inventory.get_selected(),
+            Some(ItemInstance::new(264, 128, 3))
+        );
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 11);
+        assert_eq!(sink.except[0].1, Packet::PlayerEquipment(pkt.clone()));
+        // item_id == 0 → clearSlot(9)，仍 moveToSelectedSlot + 转发
+        let clear = PlayerEquipmentPacket {
+            entity_id: 101,
+            item_id: 0,
+            item_aux_value: 0,
+        };
+        h.handle_player_equipment(Some(&mut level), 11, &clear, &mut sink);
+        assert_eq!(level.entities[0].inventory.base.get_item(9), None);
+        assert!(level.entities[0].inventory.get_selected().is_none());
+        assert_eq!(sink.except.len(), 2);
+    }
+
+    #[test]
+    fn handle_player_armor_equipment_fills_armor_and_redispatches() {
+        let mut h = ServerSideNetworkHandler::new();
+        h.server_guid = 0x5555;
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 101;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let pkt = PlayerArmorEquipmentPacket {
+            entity_id: 101,
+            head: 54,
+            torso: -1,
+            legs: -1,
+            feet: 53,
+        };
+        // 源 :442 `if (!level) return;`
+        h.handle_player_armor_equipment(None, 11, &pkt, &mut sink);
+        assert!(sink.except.is_empty());
+        // 源 :444-445 getPlayer 未命中
+        h.handle_player_armor_equipment(Some(&mut level), 99, &pkt, &mut sink);
+        assert!(sink.except.is_empty());
+        // 源 :446 server owner
+        h.server_guid = 11;
+        h.handle_player_armor_equipment(Some(&mut level), 11, &pkt, &mut sink);
+        assert!(sink.except.is_empty());
+        assert!(level.entities[0].get_armor(0).is_null());
+        h.server_guid = 0x5555;
+        // 命中：fillIn（s>=0 → s+256, 1, 0；s<0 → NULL）+ 转发
+        h.handle_player_armor_equipment(Some(&mut level), 11, &pkt, &mut sink);
+        let p = &level.entities[0];
+        assert_eq!(p.get_armor(0), ItemInstance::new(310, 1, 0));
+        assert!(p.get_armor(1).is_null());
+        assert!(p.get_armor(2).is_null());
+        assert_eq!(p.get_armor(3), ItemInstance::new(309, 1, 0));
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 11);
+        assert_eq!(sink.except[0].1, Packet::PlayerArmorEquipment(pkt.clone()));
+    }
+
+    #[test]
+    fn server_network_callback_forwards_equipment_packets() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 101;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let eq = PlayerEquipmentPacket {
+            entity_id: 101,
+            item_id: 264,
+            item_aux_value: 3,
+        };
+        let armor = PlayerArmorEquipmentPacket {
+            entity_id: 101,
+            head: 54,
+            torso: -1,
+            legs: -1,
+            feet: -1,
+        };
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            NetEventCallback::handle_player_equipment(&mut cb, 11, &eq);
+            NetEventCallback::handle_player_armor_equipment(&mut cb, 11, &armor);
+        }
+        assert_eq!(sink.except.len(), 2);
+        assert_eq!(sink.except[0].0, 11);
+        assert_eq!(sink.except[1].0, 11);
+        let p = &level.entities[0];
+        assert_eq!(p.get_armor(0), ItemInstance::new(310, 1, 0));
+        assert_eq!(
+            p.inventory.base.get_item(9),
+            Some(ItemInstance::new(264, 128, 3))
+        );
     }
 }

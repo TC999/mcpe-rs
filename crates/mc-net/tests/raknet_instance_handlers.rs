@@ -6,11 +6,11 @@ use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, Pa
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     adventure_flags, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
-    AdventureSettingsPacket, ChatPacket, ChunkDataPacket, EntityEventPacket, HurtArmorPacket,
-    LevelEventPacket, LoginPacket, LoginStatusPacket, MessagePacket, MovePlayerPacket, Packet,
-    PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket,
-    RequestChunkPacket, SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket,
-    SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
+    AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket, EntityEventPacket,
+    HurtArmorPacket, LevelEventPacket, LoginPacket, LoginStatusPacket, MessagePacket,
+    MovePlayerPacket, Packet, PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket,
+    RemoveBlockPacket, RequestChunkPacket, SetEntityDataPacket, SetEntityMotionPacket,
+    SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -2540,5 +2540,134 @@ fn server_set_health_applies_hurt_and_heal_after_login() {
     assert_eq!(
         level.entities[0].mob.invulnerable_time,
         level.entities[0].mob.invulnerable_duration / 2
+    );
+}
+#[test]
+fn server_animate_swings_player_and_redispatches_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // Ready(CLIENTGENERATION) → server 将 pending player 加入 level
+    client_inst.send(
+        &Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }),
+        &mut client_peer,
+    );
+    let mut joined = false;
+    for tick in 0..600u32 {
+        let now = 20_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for _ in server_sink.except.drain(..) {}
+        if !level.entities.is_empty() {
+            joined = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(joined, "player entity should be added after Ready");
+    let eid = level.entities[0].mob.entity.entity_id;
+    server_sink.except.clear();
+
+    // client 发 Animate(Swing, eid)；server 无本地 minecraft->player（None）→ 不忽略
+    let pkt = AnimatePacket {
+        entity_id: eid,
+        action: AnimatePacket::SWING,
+    };
+    client_inst.send(&Packet::Animate(pkt.clone()), &mut client_peer);
+    let mut applied = false;
+    let mut saw_except = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for (except_guid, packet) in server_sink.except.drain(..) {
+            if except_guid == 2002 && packet == Packet::Animate(pkt.clone()) {
+                saw_except = true;
+            }
+        }
+        if level.entities[0].mob.swing_time == -1 && level.entities[0].mob.swinging && saw_except {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "server should swing player and redistribute Animate: swing_time={} swinging={} except={}",
+        level.entities[0].mob.swing_time, level.entities[0].mob.swinging, saw_except
     );
 }

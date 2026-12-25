@@ -562,6 +562,47 @@ impl ServerSideNetworkHandler {
         }
     }
 
+    /// 源 `handle(const RakNetGUID& source, AnimatePacket* packet)`（ServerSideNetworkHandler.cpp:473-499）：
+    /// `if (!level) return;` → `if (minecraft->player && minecraft->player->entityId == packet->entityId) return;`
+    /// → `Entity* entity = level->getEntity(packet->entityId); if (!entity || !entity->isPlayer()) return;`
+    /// → `switch (action) { case Swing: player->swing(); break; default: LOGW(...); }` →
+    /// `redistributePacket(packet, source);`。
+    ///
+    /// 差异登记：
+    /// - `minecraft->player` 以 `local_player_entity_id: Option<i32>` 注入（None = NULL）；
+    /// - `getEntity && isPlayer`：Rust 只在 `level.entities`（players）中查找，找不到即等价非玩家/不存在；
+    /// - default 分支仅 `LOGW`（日志非可观测行为）→ no-op 后仍转发。
+    pub fn handle_animate(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &AnimatePacket,
+        sink: &mut dyn ServerPacketSink,
+        local_player_entity_id: Option<i32>,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        // 源 :479-481 `minecraft->player && minecraft->player->entityId == packet->entityId`
+        if local_player_entity_id == Some(packet.entity_id) {
+            return;
+        }
+        // 源 :483-485 `Entity* entity = level->getEntity(...); if (!entity || !entity->isPlayer()) return;`
+        let Some(player) = level
+            .entities
+            .iter_mut()
+            .find(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        // 源 :490-496 switch：仅 Swing 执行 `player->swing()`；default 为 LOGW（日志无行为）。
+        if packet.action == AnimatePacket::SWING {
+            player.mob.swing();
+        }
+        // 源 :497 `redistributePacket(packet, source);`（Send(..., fromPlayer, true) 排除 source）
+        sink.send_except(Packet::Animate(packet.clone()), source);
+    }
+
     /// 源 `handle(const RakNetGUID& source, SetHealthPacket* packet)`（ServerSideNetworkHandler.cpp:630-643）：
     /// 遍历 `level->players` 找 `owner == source`（命中即 break）：
     /// `if (packet->health <= -32) { diff = health - HEALTH_MODIFY_OFFSET(-64);
@@ -799,6 +840,8 @@ pub struct ServerNetworkCallback<'a> {
     pub level: Option<&'a mut Level>,
     /// 源 `minecraft->player != NULL`（`getAddPacketFromEntity` 的 Mob 分支门控，PORT-NET-056）。
     pub minecraft_has_player: bool,
+    /// 源 `minecraft->player` 的实体 ID（None = NULL；Animate 自身过滤，PORT-NET-074）。
+    pub local_player_entity_id: Option<i32>,
     /// 源 `minecraft->isCreativeMode()`（Login Success 的 ServerPlayer 构造与 StartGame.gameType）。
     pub is_creative: bool,
     /// ServerPlayer 构造用随机源（源 `Mth::random()` 全局随机，PORT-NET-061）。
@@ -818,6 +861,7 @@ impl<'a> ServerNetworkCallback<'a> {
             sink,
             level,
             minecraft_has_player: false,
+            local_player_entity_id: None,
             is_creative: false,
             login_random: Random::new(0),
             event_random: Random::new(0),
@@ -873,6 +917,18 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
             &mut *self.sink,
             self.is_creative,
             &mut self.event_random,
+        );
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(AnimatePacket*)`（:473-499）。
+    fn handle_animate(&mut self, source: u64, packet: &AnimatePacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_animate(
+            level,
+            source,
+            packet,
+            &mut *self.sink,
+            self.local_player_entity_id,
         );
     }
 
@@ -2569,5 +2625,97 @@ mod tests {
                 event_id: 2,
             })]
         );
+    }
+
+    #[test]
+    fn handle_animate_validates_level_target_and_local_player() {
+        use crate::packet::AnimatePacket;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut sink = RecordSink::new();
+        let pkt = AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::SWING,
+        };
+        // 源 :475-476 level 缺失 → no-op
+        h.handle_animate(None, 7, &pkt, &mut sink, None);
+        assert!(!level.entities[0].mob.swinging);
+        // 源 :479-481 自身玩家（minecraft->player 命中）→ return，不 swing 不转发
+        h.handle_animate(Some(&mut level), 7, &pkt, &mut sink, Some(50));
+        assert!(!level.entities[0].mob.swinging);
+        assert!(sink.except.is_empty());
+        // 源 :483-485 getEntity 未命中 → return
+        h.handle_animate(
+            Some(&mut level),
+            7,
+            &AnimatePacket {
+                entity_id: 999,
+                action: 1,
+            },
+            &mut sink,
+            None,
+        );
+        assert!(sink.except.is_empty());
+        // 非玩家实体（zombie 201）→ !isPlayer → return
+        h.handle_animate(
+            Some(&mut level),
+            7,
+            &AnimatePacket {
+                entity_id: 201,
+                action: 1,
+            },
+            &mut sink,
+            None,
+        );
+        assert!(sink.except.is_empty());
+        // 命中玩家 Swing：swing() + redistribute(packet, source)
+        h.handle_animate(Some(&mut level), 7, &pkt, &mut sink, None);
+        assert!(level.entities[0].mob.swinging);
+        assert_eq!(level.entities[0].mob.swing_time, -1);
+        assert_eq!(sink.except, vec![(7, Packet::Animate(pkt.clone()))]);
+        // 未知 action（WAKE_UP 在服务端属 default: LOGW）→ 不 swing 但仍转发
+        level.entities[0].mob.swinging = false;
+        level.entities[0].mob.swing_time = 0;
+        sink.except.clear();
+        let wake = AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::WAKE_UP,
+        };
+        h.handle_animate(Some(&mut level), 7, &wake, &mut sink, None);
+        assert!(!level.entities[0].mob.swinging);
+        assert_eq!(sink.except, vec![(7, Packet::Animate(wake))]);
+    }
+
+    #[test]
+    fn server_network_callback_forwards_animate() {
+        use crate::packet::AnimatePacket;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let pkt = AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::SWING,
+        };
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.handle_animate(7, &pkt);
+            cb.local_player_entity_id = Some(50);
+            cb.handle_animate(7, &pkt); // 自身玩家：忽略
+        }
+        assert!(level.entities[0].mob.swinging);
+        assert_eq!(level.entities[0].mob.swing_time, -1);
+        assert_eq!(sink.except, vec![(7, Packet::Animate(pkt))]);
     }
 }

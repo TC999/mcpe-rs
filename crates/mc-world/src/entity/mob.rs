@@ -29,7 +29,6 @@ pub const DATA_SHARED_FLAGS_ID: i32 = 0;
 /// 源 DATA_AIR_SUPPLY_ID（Entity.h:222）。
 pub const DATA_AIR_SUPPLY_ID: i32 = 1;
 
-/// 伤害事件（源 EntityEvent.h 的 HURT/DEATH）。
 #[path = "anim.rs"]
 pub mod anim;
 
@@ -48,9 +47,18 @@ pub mod path_navigation;
 #[path = "player.rs"]
 pub mod player;
 
+/// 源 `EntityEvent`（EntityEvent.h:8-20）。
 pub mod entity_event {
-    pub const HURT: i32 = 32;
+    pub const JUMP: i32 = 1;
+    pub const HURT: i32 = 2;
     pub const DEATH: i32 = 3;
+    pub const START_ATTACKING: i32 = 4;
+    pub const STOP_ATTACKING: i32 = 5;
+    pub const TAMING_FAILED: i32 = 6;
+    pub const TAMING_SUCCEEDED: i32 = 7;
+    pub const SHAKE_WETNESS: i32 = 8;
+    pub const USE_ITEM_COMPLETE: i32 = 9;
+    pub const EAT_GRASS: i32 = 10;
 }
 
 /// 死亡掉落/击杀分/实体生成钩子（源 dropDeathLoot/spawnAtLocation/awardKillScore）。
@@ -77,6 +85,22 @@ impl MobLevel for NoMobLevel {
     fn play_sound(&mut self, _name: &str) {}
     fn is_client_side(&self) -> bool {
         false
+    }
+}
+
+/// 源客户端 `level->isClientSide == true` 的最小 `MobLevel` 适配（PORT-NET-070）。
+///
+/// 源客户端的 `level->playSound` 会触发本地声音监听者，`broadcastEntityEvent` 等仅服务端发送；
+/// headless 网络层未接音频/广播出口 → 全部空实现（差异登记，与既有 `NoMobLevel` 子集互补）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ClientSideMobLevel;
+impl MobLevel for ClientSideMobLevel {
+    fn spawn_at_location(&mut self, _item_id: i32, _count: i32, _aux: i32) {}
+    fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
+    fn broadcast_entity_event(&mut self, _event: i32) {}
+    fn play_sound(&mut self, _name: &str) {}
+    fn is_client_side(&self) -> bool {
+        true
     }
 }
 
@@ -254,6 +278,20 @@ impl Mob {
         AMBIENT_SOUND_INTERVAL
     }
 
+    /// 源 getHurtSound()（Mob.cpp:461-464；子类覆写见 `KindBehavior.hurt_sound`）。
+    pub fn hurt_sound(&self) -> &'static str {
+        kinds::behavior_for(self.entity.entity_type)
+            .map(|b| b.hurt_sound)
+            .unwrap_or("random.hurt")
+    }
+
+    /// 源 getDeathSound()（Mob.cpp:466-469）。
+    pub fn death_sound(&self) -> &'static str {
+        kinds::behavior_for(self.entity.entity_type)
+            .map(|b| b.death_sound)
+            .unwrap_or("random.hurt")
+    }
+
     /// 源 isAlive()（:678-681）：!removed && health > 0。
     pub fn is_alive(&self) -> bool {
         !self.entity.removed && self.health > 0
@@ -423,6 +461,34 @@ impl Mob {
             level.play_sound("random.hurt");
         }
         true
+    }
+
+    /// 源 `Mob::handleEntityEvent(char id)`（Mob.cpp:988-1005）。
+    ///
+    /// - HURT：重置动画字段 → 播受伤音 → `hurt(NULL, 0)`（客户端 `isClientSide` 直接返回；
+    ///   服务端因 `invulnerable_time` 已置满且 `dmg(0) <= last_hurt(0)` 早退）。
+    /// - DEATH：播死亡音 → `health = 0` → `die(NULL)`。
+    /// - 其它：源 `super::handleEntityEvent(id)`（Entity.h:101 基类空）→ 无动作。
+    ///
+    /// 差异：源 `level->playSound(this, name, getSoundVolume(), getVoicePitch())` 的
+    /// volume/pitch 参数与坐标未建模（`MobLevel::play_sound` 仅保留 name，既有简化）。
+    pub fn handle_entity_event(&mut self, id: i32, level: &mut impl MobLevel, random: &mut Random) {
+        if id == entity_event::HURT {
+            self.walk_anim_speed = 1.5;
+            self.invulnerable_time = self.invulnerable_duration;
+            self.hurt_time = 10;
+            self.hurt_duration = 10;
+            self.hurt_dir = 0.0;
+            let sound = self.hurt_sound();
+            level.play_sound(sound);
+            // 源 hurt(NULL, 0)：source == NULL、dmg == 0。
+            self.hurt_base(0, None, level, random);
+        } else if id == entity_event::DEATH {
+            let sound = self.death_sound();
+            level.play_sound(sound);
+            self.health = 0;
+            self.die(false, level);
+        }
     }
 
     /// 源 baseTick() 的 Mob 扩展段（:148-237 中 150-208 行）。

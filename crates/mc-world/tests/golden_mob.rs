@@ -286,3 +286,101 @@ fn mob_death_time_removal() {
     assert_eq!(m.death_time, 21);
     assert!(m.entity.removed, "deathTime>20 移除");
 }
+
+/// 源 `EntityEvent` 常量（EntityEvent.h:8-20；PORT-NET-070 勘误 HURT=2）。
+#[test]
+fn entity_event_constants_match_source() {
+    assert_eq!(entity_event::JUMP, 1);
+    assert_eq!(entity_event::HURT, 2);
+    assert_eq!(entity_event::DEATH, 3);
+    assert_eq!(entity_event::USE_ITEM_COMPLETE, 9);
+    assert_eq!(entity_event::EAT_GRASS, 10);
+}
+
+/// 源 `Mob::getHurtSound()/getDeathSound()` 基类默认与 Zombie 覆写（Mob.cpp:461-469）。
+#[test]
+fn mob_sound_names_follow_kind_behavior() {
+    let (base, _) = mob_with_rng(15);
+    assert_eq!(base.hurt_sound(), "random.hurt");
+    assert_eq!(base.death_sound(), "random.hurt");
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(3);
+    let zombie = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    assert_eq!(zombie.hurt_sound(), "mob.zombiehurt");
+    assert_eq!(zombie.death_sound(), "mob.zombiedeath");
+}
+
+/// 源 `Mob::handleEntityEvent(HURT)`（Mob.cpp:988-997）：字段重置 + 受伤音 + hurt(NULL,0) 早退。
+#[test]
+fn mob_handle_entity_event_hurt_resets_fields_and_keeps_health() {
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(3);
+    let mut m = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    m.walk_anim_speed = 0.0;
+    m.hurt_dir = 4.0;
+    m.invulnerable_time = 0;
+    m.hurt_time = 0;
+    m.hurt_duration = 0;
+    let mut level = RecMobLevel::new();
+    level.client_side = true;
+    let mut ev_rng = Random::new(9);
+    m.handle_entity_event(entity_event::HURT, &mut level, &mut ev_rng);
+    assert_eq!(m.walk_anim_speed, 1.5);
+    assert_eq!(m.invulnerable_time, m.invulnerable_duration);
+    assert_eq!(m.hurt_time, 10);
+    assert_eq!(m.hurt_duration, 10);
+    assert_eq!(m.hurt_dir, 0.0);
+    assert_eq!(level.sounds, vec!["mob.zombiehurt".to_string()]);
+    // 客户端 Mob::hurt 首行直接返回 → health 不变、无广播
+    assert_eq!(m.health, 12);
+    assert!(level.events.is_empty());
+}
+
+/// 源 `Mob::handleEntityEvent(HURT)` 服务端：hurt(NULL,0) 因 invulnerableTime 已置满且
+/// dmg(0) <= lastHurt(0) 早退 → 无广播、无 health 变化（Mob.cpp:400-401）。
+#[test]
+fn mob_handle_entity_event_hurt_server_hurt_early_returns() {
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(3);
+    let mut m = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    let mut level = RecMobLevel::new(); // client_side=false
+    let mut ev_rng = Random::new(9);
+    m.handle_entity_event(entity_event::HURT, &mut level, &mut ev_rng);
+    assert_eq!(m.health, 12);
+    assert_eq!(m.last_hurt, 0);
+    assert_eq!(m.invulnerable_time, m.invulnerable_duration);
+    assert_eq!(level.sounds, vec!["mob.zombiehurt".to_string()]);
+    assert!(level.events.is_empty());
+}
+
+/// 源 `Mob::handleEntityEvent(DEATH)`（Mob.cpp:998-1001）：死亡音 + health=0 + die(NULL)，
+/// 客户端 die 无广播/掉落。
+#[test]
+fn mob_handle_entity_event_death_sets_health_and_client_no_drop() {
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(3);
+    let mut m = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    let mut level = RecMobLevel::new();
+    level.client_side = true;
+    let mut ev_rng = Random::new(9);
+    m.handle_entity_event(entity_event::DEATH, &mut level, &mut ev_rng);
+    assert_eq!(m.health, 0);
+    assert_eq!(level.sounds, vec!["mob.zombiedeath".to_string()]);
+    assert!(level.events.is_empty(), "客户端 die 不广播 DEATH");
+    assert!(level.spawns.is_empty(), "客户端 die 无掉落");
+}
+
+/// 源 `Mob::handleEntityEvent` 其它事件 → Entity 基类空（Entity.h:101）。
+#[test]
+fn mob_handle_entity_event_other_id_is_noop() {
+    let (mut m, _) = mob_with_rng(16);
+    m.walk_anim_speed = 0.25;
+    let mut level = RecMobLevel::new();
+    level.client_side = true;
+    let mut ev_rng = Random::new(9);
+    m.handle_entity_event(entity_event::JUMP, &mut level, &mut ev_rng);
+    assert_eq!(m.walk_anim_speed, 0.25);
+    assert_eq!(m.health, 10);
+    assert!(level.sounds.is_empty());
+    assert!(level.events.is_empty());
+}

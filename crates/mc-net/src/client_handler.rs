@@ -15,8 +15,10 @@
 use crate::net_event_callback::NetEventCallback;
 use crate::packet::*;
 use mc_core::consts::NETWORK_PROTOCOL_VERSION;
+use mc_core::random::Random;
 use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
 use mc_world::entity::mob::player::Player;
+use mc_world::entity::mob::ClientSideMobLevel;
 use mc_world::level::Level;
 use mc_world::tile_table::transform_to_valid_block_id;
 
@@ -53,6 +55,8 @@ pub struct ClientNetworkCallback<'a> {
     pub level: Option<&'a mut Level>,
     /// 源 `minecraft->player` 的实体 ID（`None` = NULL，源 onDisconnect 会移除所有玩家）。
     pub local_player_entity_id: Option<i32>,
+    /// 客户端实体事件处理随机源（源 `Mth::random()` 注入，PORT-NET-070）。
+    pub event_random: Random,
 }
 
 impl<'a> ClientNetworkCallback<'a> {
@@ -69,6 +73,7 @@ impl<'a> ClientNetworkCallback<'a> {
             disconnected: false,
             level: None,
             local_player_entity_id: None,
+            event_random: Random::new(0),
         }
     }
 }
@@ -157,6 +162,13 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler
             .handle_level_event(level, self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(EntityEventPacket*)`（:452-457）。
+    fn handle_entity_event(&mut self, _source: u64, packet: &EntityEventPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_entity_event(level, packet, &mut self.event_random);
     }
 }
 
@@ -519,6 +531,44 @@ impl ClientSideNetworkHandler {
         if let Some(player) = Self::local_player_mut(level, local_player_entity_id) {
             // 源 Player.cpp:171-174：sleepCounter = 0; allPlayersSleeping = true;
             player.set_all_players_sleeping();
+        }
+    }
+
+    /// 源 `handle(EntityEventPacket*)`（ClientSideNetworkHandler.cpp:452-457）：
+    /// `if (!level) return; Entity* e = level->getEntity(packet->entityId); if (e) e->handleEntityEvent(packet->eventId);`
+    ///
+    /// 虚分派映射：Rust Level 按 players → mobs 分表查找（与 `get_entity_mut` 同序），
+    /// 命中 Player/Mob 时分别调用对应 `handle_entity_event`；命中 item_entities 时
+    /// 源 `Entity::handleEntityEvent` 基类为空（Entity.h:101）→ 无动作。
+    /// 源客户端 `level->isClientSide == true` → 以 `ClientSideMobLevel` 承接（空副作用，差异登记）。
+    pub fn handle_entity_event(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &EntityEventPacket,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let event_id = packet.event_id as i32;
+        if let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        {
+            let mut player = level.entities[idx].clone();
+            player.handle_entity_event(event_id, &mut ClientSideMobLevel, random);
+            level.entities[idx] = player;
+            return;
+        }
+        if let Some(idx) = level
+            .mobs
+            .iter()
+            .position(|m| m.entity.entity_id == packet.entity_id)
+        {
+            let mut mob = level.mobs[idx].clone();
+            mob.handle_entity_event(event_id, &mut ClientSideMobLevel, random);
+            level.mobs[idx] = mob;
         }
     }
 
@@ -1701,6 +1751,112 @@ mod tests {
         }
         assert!(level.entities[0].all_players_sleeping);
         assert_eq!(level.entities[0].sleep_counter, 0);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn handle_entity_event_dispatches_player_mob_and_ignores_item_and_unknown() {
+        use mc_world::entity::mob::entity_event;
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.mob.walk_anim_speed = 0.0;
+        me.mob.hurt_time = 0;
+        level.add_player(me);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            0.5,
+            65.0,
+            0.5,
+            ItemInstance::new(1, 1, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        let mut rng = Random::new(0);
+        let hurt = EntityEventPacket {
+            entity_id: 50,
+            event_id: entity_event::HURT as u8,
+        };
+        // 源 :453 `if (!level) return;`
+        h.handle_entity_event(None, &hurt, &mut rng);
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 0.0);
+        // 源 :455-456 未命中实体 → 无动作
+        h.handle_entity_event(
+            Some(&mut level),
+            &EntityEventPacket {
+                entity_id: 999,
+                event_id: entity_event::HURT as u8,
+            },
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 0.0);
+        // 命中玩家 HURT：客户端 hurt(NULL,0) 直接返回，字段重置
+        h.handle_entity_event(Some(&mut level), &hurt, &mut rng);
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 1.5);
+        assert_eq!(level.entities[0].mob.hurt_time, 10);
+        assert_eq!(level.entities[0].mob.hurt_duration, 10);
+        assert_eq!(level.entities[0].mob.health, 20);
+        // 命中 Mob DEATH
+        h.handle_entity_event(
+            Some(&mut level),
+            &EntityEventPacket {
+                entity_id: 201,
+                event_id: entity_event::DEATH as u8,
+            },
+            &mut rng,
+        );
+        assert_eq!(level.mobs[0].health, 0);
+        // 命中 ItemEntity：Entity 基类 handleEntityEvent 空 → 无动作
+        let before = (
+            level.item_entities[0].entity.x,
+            level.item_entities[0].entity.y,
+            level.item_entities[0].entity.z,
+        );
+        h.handle_entity_event(
+            Some(&mut level),
+            &EntityEventPacket {
+                entity_id: 301,
+                event_id: entity_event::HURT as u8,
+            },
+            &mut rng,
+        );
+        assert_eq!(
+            (
+                level.item_entities[0].entity.x,
+                level.item_entities[0].entity.y,
+                level.item_entities[0].entity.z
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn client_network_callback_forwards_entity_event() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.handle_entity_event(
+                7,
+                &EntityEventPacket {
+                    entity_id: 50,
+                    event_id: 2,
+                },
+            );
+        }
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 1.5);
+        assert_eq!(level.entities[0].mob.hurt_time, 10);
         assert!(sink.sent.is_empty());
     }
 }

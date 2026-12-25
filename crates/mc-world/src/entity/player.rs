@@ -199,6 +199,28 @@ impl Player {
         self.all_players_sleeping = true;
     }
 
+    /// 源 `Player::handleEntityEvent(char id)`（Player.cpp:825-831）：
+    /// `USE_ITEM_COMPLETE` → `completeUsingItem()`；否则走 `Mob::handleEntityEvent`。
+    pub fn handle_entity_event(&mut self, id: i32, level: &mut impl MobLevel, random: &mut Random) {
+        if id == super::entity_event::USE_ITEM_COMPLETE {
+            self.complete_using_item();
+        } else {
+            self.mob.handle_entity_event(id, level, random);
+        }
+    }
+
+    /// 源 `Player::completeUsingItem()`（Player.cpp:319-351）的可移植子集。
+    ///
+    /// 差异登记：`startUsingItem` / `ItemInstance::useTimeDepleted` / `spawnEatParticles`
+    /// 尚未移植，Rust `use_item` 恒为空 → 源 `if (!useItem.isNull())` 为假，等价 no-op；
+    /// 非空 `useItem` 的完成链待物品使用系统任务卡。
+    pub fn complete_using_item(&mut self) {
+        // 当前 Rust 的 `use_item` 恒为空 → 源 `if (!useItem.isNull())` 为假（无动作）。
+        if !self.use_item.is_null() {
+            // 差异登记：非空 useItem 的完成链待物品使用系统任务卡。
+        }
+    }
+
     /// 源 `Player::resetPos(bool clearMore)`（Player.cpp:388-404）。
     /// 未睡眠时复位高度/尺寸并走 `Entity::resetPos`；`clearMore` 补满血、清死亡计时与睡眠。
     pub fn reset_pos<L: crate::collision::CollisionLevel>(&mut self, level: &L, clear_more: bool) {

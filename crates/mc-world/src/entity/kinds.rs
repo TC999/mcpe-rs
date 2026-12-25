@@ -505,3 +505,19 @@ pub fn roll_death_loot(
         }
     }
 }
+
+/// 按 `entity_type` 返回子类行为数据（源虚方法表的快照，PORT-NET-070）。
+/// `None` = 未登记/基类（调用方使用 Mob 基类默认）。
+pub fn behavior_for(entity_type: i32) -> Option<&'static KindBehavior> {
+    match entity_type {
+        mob_types::ZOMBIE => Some(&ZOMBIE_BEHAVIOR),
+        mob_types::PIG => Some(&PIG_BEHAVIOR),
+        mob_types::SKELETON => Some(&SKELETON_BEHAVIOR),
+        mob_types::SPIDER => Some(&SPIDER_BEHAVIOR),
+        mob_types::PIG_ZOMBIE => Some(&PIG_ZOMBIE_BEHAVIOR),
+        mob_types::COW => Some(&COW_BEHAVIOR),
+        mob_types::CHICKEN => Some(&CHICKEN_BEHAVIOR),
+        mob_types::SHEEP => Some(&SHEEP_BEHAVIOR),
+        _ => None,
+    }
+}

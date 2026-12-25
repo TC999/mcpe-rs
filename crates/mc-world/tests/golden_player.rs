@@ -411,3 +411,29 @@ fn player_set_all_players_sleeping_resets_counter_and_sets_flag() {
     assert_eq!(p.sleep_counter, 0);
     assert!(p.all_players_sleeping);
 }
+
+/// 源 `Player::handleEntityEvent`（Player.cpp:825-831；PORT-NET-070）。
+#[test]
+fn player_handle_entity_event_use_item_complete_and_mob_delegate() {
+    use mc_world::entity::mob::entity_event;
+    let mut p = player();
+    let mut level = RecLevel::default();
+    let mut rng = Random::new(0);
+    // use_item 为空：completeUsingItem 的 `if (!useItem.isNull())` 为假 → 无动作
+    p.handle_entity_event(entity_event::USE_ITEM_COMPLETE, &mut level, &mut rng);
+    assert_eq!(p.mob.walk_anim_speed, 0.0);
+    assert!(level.sounds.is_empty());
+    assert!(level.events.is_empty());
+    // 其它事件 → Mob::handleEntityEvent：HURT 置动画字段并播受伤音；hurt(NULL,0) 早退
+    p.handle_entity_event(entity_event::HURT, &mut level, &mut rng);
+    assert_eq!(p.mob.walk_anim_speed, 1.5);
+    assert_eq!(p.mob.hurt_time, 10);
+    assert_eq!(p.mob.hurt_duration, 10);
+    assert_eq!(p.mob.invulnerable_time, p.mob.invulnerable_duration);
+    assert_eq!(level.sounds, vec!["random.hurt".to_string()]);
+    assert!(
+        level.events.is_empty(),
+        "服务端 hurt 早退（dmg 0 <= lastHurt 0）"
+    );
+    assert_eq!(p.mob.health, 20);
+}

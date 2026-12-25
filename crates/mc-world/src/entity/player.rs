@@ -204,6 +204,51 @@ impl Player {
         self.all_players_sleeping = true;
     }
 
+    /// 源 `getCarriedItem()->setAuxValue(aux)` 的可变等价（源 getCarriedItem 返回 inventory 内指针，:751-753）。
+    pub fn set_carried_aux_value(&mut self, aux: i32) {
+        let selected = self.inventory.selected;
+        if let Some(&inv_slot) = self.inventory.base.linked_slots.get(selected as usize) {
+            if inv_slot >= 0 {
+                if let Some(Some(item)) = self.inventory.base.items.get_mut(inv_slot as usize) {
+                    item.aux_value = aux;
+                }
+            }
+        }
+    }
+
+    /// 源 `Player::stopUsingItem()`（Player.cpp:302-310）：
+    /// 携带物品与 useItem 同 id 时恢复 aux → useItem=null → duration=0 →
+    /// `!level->isClientSide` 时 `setSharedFlag(FLAG_USINGITEM, false)`。
+    ///
+    /// 差异登记：`setSharedFlag` 经 `SynchedEntityData::clear_flag(DATA_SHARED_FLAGS_ID=0, FLAG_USINGITEM=4)`
+    /// 实现（源 Mob::setSharedFlag → entityData.clearFlag；PORT-NET-077 标志位）。
+    pub fn stop_using_item(&mut self, is_client_side: bool) {
+        if let Some(carried) = self.inventory.get_selected() {
+            if self.use_item.id == carried.id {
+                self.set_carried_aux_value(self.use_item.aux_value);
+            }
+        }
+        self.use_item.set_null();
+        self.use_item_duration = 0;
+        if !is_client_side {
+            self.mob
+                .entity_data
+                .clear_flag(super::DATA_SHARED_FLAGS_ID, super::FLAG_USINGITEM);
+        }
+    }
+
+    /// 源 `Player::releaseUsingItem()`（Player.cpp:312-317）：
+    /// `if (!useItem.isNull()) useItem.releaseUsing(level, this, useItemDuration); stopUsingItem();`
+    ///
+    /// 差异登记：`ItemInstance::releaseUsing` → `Item::releaseUsing` 的物品特定行为（BowItem 拉弓放箭等）
+    /// 未移植；当前 Rust `use_item` 恒为空（无 startUsingItem 调用链），`!useItem.isNull()` 分支不可达。
+    pub fn release_using_item(&mut self, is_client_side: bool) {
+        if !self.use_item.is_null() {
+            // 差异登记：Item::releaseUsing 未移植（BowItem 等）。
+        }
+        self.stop_using_item(is_client_side);
+    }
+
     /// 源 `Player::stopSleepInBed(bool forcefulWakeUp, bool updateLevelList, bool saveRespawnPoint)`
     /// （Player.cpp:135-166）：睡醒起身、清床占用位、找站立位置、复位重生点与睡眠标志。
     ///

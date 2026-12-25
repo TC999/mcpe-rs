@@ -584,3 +584,55 @@ fn player_stop_sleep_in_bed_clears_bed_and_finds_stand_up_position() {
     assert_eq!(p.sleep_counter, 0);
     assert!(!p.player_is_sleeping);
 }
+#[test]
+fn player_release_and_stop_using_item() {
+    use mc_world::entity::mob::{DATA_SHARED_FLAGS_ID, FLAG_USINGITEM};
+    let mut p = player();
+    p.inventory
+        .base
+        .set_item(40, Some(&ItemInstance::new(50, 1, 0)));
+    assert!(p.inventory.move_to_selected_slot(40, false));
+    assert_eq!(p.inventory.get_selected().unwrap().id, 50);
+    p.mob
+        .entity_data
+        .set_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM);
+    assert!(p
+        .mob
+        .entity_data
+        .get_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM));
+    p.use_item = ItemInstance::new(50, 1, 7);
+    p.use_item_duration = 25;
+    p.release_using_item(false);
+    // carried id == useItem id -> aux 恢复为 useItem.aux
+    assert_eq!(p.inventory.get_selected().unwrap().aux_value, 7);
+    assert!(p.use_item.is_null());
+    assert_eq!(p.use_item_duration, 0);
+    assert!(!p
+        .mob
+        .entity_data
+        .get_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM));
+    // 客户端：不清理共享标志（源 !isClientSide 才 setSharedFlag(false)）
+    p.mob
+        .entity_data
+        .set_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM);
+    p.release_using_item(true);
+    assert!(p
+        .mob
+        .entity_data
+        .get_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM));
+    // 携带物品 id 不同 -> 不写 aux
+    let mut q = player();
+    q.inventory
+        .base
+        .set_item(40, Some(&ItemInstance::new(60, 1, 4)));
+    assert!(q.inventory.move_to_selected_slot(40, false));
+    q.use_item = ItemInstance::new(61, 1, 9);
+    q.use_item_duration = 5;
+    q.release_using_item(false);
+    assert_eq!(
+        q.inventory.get_selected().unwrap().aux_value,
+        4,
+        "different id -> keep aux"
+    );
+    assert!(q.use_item.is_null());
+}

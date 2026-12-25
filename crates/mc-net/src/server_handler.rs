@@ -626,6 +626,68 @@ impl ServerSideNetworkHandler {
         sink.send_except(Packet::Animate(packet.clone()), source);
     }
 
+    /// 源 `handle(const RakNetGUID& source, PlayerActionPacket* packet)`（ServerSideNetworkHandler.cpp:541-556）：
+    /// `if (!level) return;` → `Entity* entity = level->getEntity(packet->entityId); if (entity && entity->isPlayer()) {
+    ///   if (packet->action == RELEASE_USE_ITEM) { minecraft->gameMode->releaseUsingItem(player); return; }
+    ///   else if (packet->action == STOP_SLEEPING) { player->stopSleepInBed(true, true, true); } }`
+    ///
+    /// 映射：
+    /// - `gameMode->releaseUsingItem(player)`：服务端（`level->isClientSide==false`）→ `Player::release_using_item`；
+    ///   创造模式（CreativeMode/CreatorMode）先记 carried item id/aux（源 `getAuxData()` → Entity 基类 0，
+    ///   Player 未覆写 → 0），release 后若 carried 仍同 id → setAuxValue(oldAux)；
+    /// - `stopSleepInBed(true, true, true)`：复用 `Player::stop_sleep_in_bed`（forceful → sleepCounter=0）。
+    ///
+    /// 差异登记：
+    /// - 源忽略 `source`（无 owner 校验）；Rust 同（不校验 owner）；
+    /// - `getEntity && isPlayer` 统一表 → Rust 仅 players 表按 entity_id 查找；
+    /// - `Item::releaseUsing` 未移植（`use_item` 恒空 → 分支不可达；差异）；
+    /// - `stopSleepInBed` 内 `level->updateSleepingPlayerList()`（ServerLevel 汇总/ALL_PLAYERS_SLEEPING 广播）
+    ///   未建模 → `update_level_list=true` 无效果（PORT-NET-077 已登记）；
+    /// - 日志 LOGI 不建模。
+    pub fn handle_player_action(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &PlayerActionPacket,
+        is_creative: bool,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        if packet.action == player_action::RELEASE_USE_ITEM {
+            let is_client_side = level.is_client_side;
+            if is_creative {
+                // 源 CreativeMode/CreatorMode::releaseUsingItem
+                let old_item_id = level.entities[idx].inventory.get_selected().map(|i| i.id);
+                // 源 `player->getAuxData()` → Entity::getAuxData() 基类返回 0（Player 未覆写）
+                let old_aux = 0;
+                level.entities[idx].release_using_item(is_client_side);
+                if let Some(old_id) = old_item_id {
+                    if let Some(carried) = level.entities[idx].inventory.get_selected() {
+                        if carried.id == old_id {
+                            level.entities[idx].set_carried_aux_value(old_aux);
+                        }
+                    }
+                }
+            } else {
+                // 源 GameMode::releaseUsingItem（服务端不发送 PlayerActionPacket）
+                level.entities[idx].release_using_item(is_client_side);
+            }
+            return;
+        }
+        if packet.action == player_action::STOP_SLEEPING {
+            let mut player = level.entities[idx].clone();
+            player.stop_sleep_in_bed(level, true, true, true);
+            level.entities[idx] = player;
+        }
+    }
+
     /// 源 `handle(const RakNetGUID& source, SetHealthPacket* packet)`（ServerSideNetworkHandler.cpp:630-643）：
     /// 遍历 `level->players` 找 `owner == source`（命中即 break）：
     /// `if (packet->health <= -32) { diff = health - HEALTH_MODIFY_OFFSET(-64);
@@ -960,6 +1022,13 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
             &mut *self.sink,
             self.local_player_entity_id,
         );
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(PlayerActionPacket*)`（:541-556）。
+    fn handle_player_action(&mut self, _source: u64, packet: &PlayerActionPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_player_action(level, packet, self.is_creative);
     }
 
     /// 源 `ServerSideNetworkHandler::handle(SetHealthPacket*)`（:630-643）。
@@ -2824,5 +2893,177 @@ mod tests {
         let e = &level.entities[0].mob.entity;
         assert_eq!((e.x, e.y, e.z), (1.0, 2.0, 3.0));
         assert_eq!(sink.except, vec![(11, Packet::Respawn(pkt))]);
+    }
+
+    #[test]
+    fn handle_player_action_stop_sleeping_wakes_player() {
+        use crate::packet::player_action;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        level.set_tile_and_data(4, 64, 4, 26, 4); // bed + occupied, dir 0
+        level.set_tile(3, 63, 3, 1);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.player_is_sleeping = true;
+        p.bed_position = (4, 64, 4);
+        p.all_players_sleeping = true;
+        p.sleep_counter = 0;
+        // PLAYER_SLEEP_FLAG=1 -> bit 1 (value 2)
+        p.mob
+            .entity_data
+            .set(16, mc_world::entity::synched::DataValue::Byte(2));
+        level.add_player(p);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let pkt = PlayerActionPacket {
+            action: player_action::STOP_SLEEPING,
+            entity_id: 50,
+            ..Default::default()
+        };
+        // 源 :543 level 缺失 -> no-op
+        h.handle_player_action(None, &pkt, false);
+        assert!(level.entities[0].player_is_sleeping);
+        // 未命中 entity_id -> no-op
+        h.handle_player_action(
+            Some(&mut level),
+            &PlayerActionPacket {
+                entity_id: 999,
+                action: player_action::STOP_SLEEPING,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(level.entities[0].player_is_sleeping);
+        // 非玩家实体（zombie 201）-> isPlayer false -> no-op
+        h.handle_player_action(
+            Some(&mut level),
+            &PlayerActionPacket {
+                entity_id: 201,
+                action: player_action::STOP_SLEEPING,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(level.entities[0].player_is_sleeping);
+        // 命中：stopSleepInBed(true, true, true) -> forceful sleepCounter=0
+        h.handle_player_action(Some(&mut level), &pkt, false);
+        let p = &level.entities[0];
+        assert!(!p.player_is_sleeping);
+        assert!(!p.all_players_sleeping);
+        assert_eq!(p.sleep_counter, 0);
+        assert_eq!(level.get_data(4, 64, 4), 0);
+        let e = &p.mob.entity;
+        assert_eq!((e.x, e.y, e.z), (3.5, 64.0 + 1.62 + 0.1, 3.5));
+        assert_eq!(p.respawn_position(), (3, 64, 3));
+        assert!(!p.mob.entity_data.get_flag(16, 1));
+    }
+
+    #[test]
+    fn handle_player_action_release_use_item_restores_aux_and_flags() {
+        use crate::packet::player_action;
+        use mc_world::entity::mob::{DATA_SHARED_FLAGS_ID, FLAG_USINGITEM};
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(50, 1, 0)));
+        assert!(p.inventory.move_to_selected_slot(40, false));
+        p.use_item = ItemInstance::new(50, 1, 7);
+        p.use_item_duration = 25;
+        p.mob
+            .entity_data
+            .set_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM);
+        level.add_player(p);
+        let pkt = PlayerActionPacket {
+            action: player_action::RELEASE_USE_ITEM,
+            entity_id: 50,
+            ..Default::default()
+        };
+        h.handle_player_action(Some(&mut level), &pkt, false);
+        let p = &level.entities[0];
+        assert_eq!(p.inventory.get_selected().unwrap().aux_value, 7);
+        assert!(p.use_item.is_null());
+        assert_eq!(p.use_item_duration, 0);
+        assert!(!p
+            .mob
+            .entity_data
+            .get_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM));
+
+        // creative：oldItemId 保存 -> release 后同 id 恢复 oldAux（Entity::getAuxData()=0）
+        let mut q = make_player(12, "Bob");
+        q.mob.entity.entity_id = 51;
+        q.inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(60, 1, 5)));
+        assert!(q.inventory.move_to_selected_slot(40, false));
+        q.use_item = ItemInstance::new(61, 1, 2);
+        q.use_item_duration = 9;
+        q.mob
+            .entity_data
+            .set_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM);
+        level.add_player(q);
+        h.handle_player_action(
+            Some(&mut level),
+            &PlayerActionPacket {
+                action: player_action::RELEASE_USE_ITEM,
+                entity_id: 51,
+                ..Default::default()
+            },
+            true,
+        );
+        let q = &level.entities[1];
+        assert_eq!(
+            q.inventory.get_selected().unwrap().aux_value,
+            0,
+            "creative restores oldAux=0"
+        );
+        assert!(q.use_item.is_null());
+        assert!(!q
+            .mob
+            .entity_data
+            .get_flag(DATA_SHARED_FLAGS_ID, FLAG_USINGITEM));
+    }
+
+    #[test]
+    fn server_network_callback_forwards_player_action() {
+        use crate::packet::player_action;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(60, 1, 5)));
+        assert!(p.inventory.move_to_selected_slot(40, false));
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.is_creative = true;
+            cb.handle_player_action(
+                7,
+                &PlayerActionPacket {
+                    action: player_action::RELEASE_USE_ITEM,
+                    entity_id: 50,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(
+            level.entities[0]
+                .inventory
+                .get_selected()
+                .unwrap()
+                .aux_value,
+            0
+        );
+        assert!(sink.all.is_empty() && sink.except.is_empty() && sink.to.is_empty());
     }
 }

@@ -26,6 +26,8 @@ pub const DEATH_TIME_REMOVE: i32 = 20;
 
 /// 源 SharedFlagsInformation::DATA_SHARED_FLAGS_ID（Mob.cpp:70）。
 pub const DATA_SHARED_FLAGS_ID: i32 = 0;
+/// 源 SharedFlagsInformation::FLAG_USINGITEM（SharedFlags.h:11）。
+pub const FLAG_USINGITEM: i32 = 4;
 /// 源 DATA_AIR_SUPPLY_ID（Entity.h:222）。
 pub const DATA_AIR_SUPPLY_ID: i32 = 1;
 

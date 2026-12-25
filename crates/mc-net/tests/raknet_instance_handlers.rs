@@ -8,9 +8,9 @@ use mc_net::packet::{
     adventure_flags, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
     AdventureSettingsPacket, ChatPacket, ChunkDataPacket, EntityEventPacket, HurtArmorPacket,
     LevelEventPacket, LoginPacket, LoginStatusPacket, MessagePacket, MovePlayerPacket, Packet,
-    PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RequestChunkPacket,
-    SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket,
-    SetTimePacket, StartGamePacket,
+    PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket,
+    RequestChunkPacket, SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket,
+    SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -2210,4 +2210,154 @@ fn server_entity_event_updates_player_and_broadcasts_death() {
         "server should apply DEATH and broadcast EntityEventPacket: health={} broadcast={}",
         level.entities[0].mob.health, broadcast
     );
+}
+#[test]
+fn server_remove_block_clears_tile_drops_and_broadcasts_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // Ready(CLIENTGENERATION) → server 将 pending player 加入 level
+    client_inst.send(
+        &Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }),
+        &mut client_peer,
+    );
+    let mut joined = false;
+    for tick in 0..600u32 {
+        let now = 20_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for _ in server_sink.except.drain(..) {}
+        if !level.entities.is_empty() {
+            joined = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(joined, "player entity should be added after Ready");
+
+    // 服务端世界放 dirt(3) @ (4,64,4)；玩家空手 + DIRT always_destroyable → 会掉落
+    level.ensure_chunk(0, 0);
+    level.set_tile_and_data(4, 64, 4, 3, 0);
+    server_sink.all.clear();
+
+    client_inst.send(
+        &Packet::RemoveBlock(RemoveBlockPacket {
+            entity_id: 0,
+            x: 4,
+            y: 64,
+            z: 4,
+        }),
+        &mut client_peer,
+    );
+    let mut removed = false;
+    let mut saw_update = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for _ in server_sink.except.drain(..) {}
+        for packet in server_sink.all.drain(..) {
+            if let Packet::UpdateBlock(u) = packet {
+                if u.x == 4 && u.y == 64 && u.z == 4 && u.block_id == 0 {
+                    saw_update = true;
+                }
+            }
+        }
+        if level.get_tile(4, 64, 4) == 0 && level.item_entities.len() == 1 && saw_update {
+            removed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        removed,
+        "server should remove block, drop item and broadcast UpdateBlock: tile={} items={} update={}",
+        level.get_tile(4, 64, 4),
+        level.item_entities.len(),
+        saw_update
+    );
+    assert_eq!(
+        (
+            level.item_entities[0].item.id,
+            level.item_entities[0].item.count,
+            level.item_entities[0].throw_time
+        ),
+        (3, 1, 10)
+    );
+    assert_eq!(level.entities[0].mob.swing_time, -1);
+    assert!(level.entities[0].mob.swinging);
 }

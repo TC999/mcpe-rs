@@ -29,6 +29,7 @@ pub mod recipes;
 pub mod recipes_table;
 pub mod storage;
 pub mod synth;
+pub mod tile_drop;
 pub mod tile_entity;
 pub mod tile_table;
 pub mod travel_support;

@@ -19,6 +19,8 @@ use mc_world::game_mode::GameMode;
 use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
 use mc_world::level_data::GameType;
+use mc_world::tile_drop;
+use mc_world::tile_table;
 use mc_world::travel_support::cubes_at;
 
 /// 源 `RakPeerInterface::Send(..., guid, broadcast)` / `IRakNetInstance::send(Packet&)`
@@ -487,6 +489,79 @@ impl ServerSideNetworkHandler {
         sink.send_except(Packet::MovePlayer(packet.clone()), source);
     }
 
+    /// 源 `handle(const RakNetGUID& source, RemoveBlockPacket* packet)`（ServerSideNetworkHandler.cpp:343-367）：
+    /// `if (!level) return;` → `player = getPlayer(source)`（未命中 return）→ `player->swing();` →
+    /// `oldId = level->getTile; data = level->getData; oldTile = Tile::tiles[oldId];` →
+    /// `changed = level->setTile(x, y, z, 0);` → `if (oldTile != NULL && changed) { playSound(...);
+    /// if (survival && player->canDestroy(oldTile)) oldTile->playerDestroy(...); oldTile->destroy(...); }`。
+    ///
+    /// 差异登记：
+    /// - `level->playSound(x+0.5, ..., oldTile->soundType->getBreakSound(), ...)`：服务端
+    ///   `LevelListener::playSound` 默认空（ServerSideNetworkHandler 未覆写），且 `SoundType` 表未移植 → no-op；
+    /// - `oldTile->destroy`：基类空；TntTile 的 `data & EXPLODE_BIT` 引燃分支（PrimedTnt）未移植 → 差异；
+    /// - `setTile` 的 `tileChanged` 监听回调：Rust Level 无监听者机制，改为 `set_tile` 成功后显式调用
+    ///   `self.tile_changed(level, x, y, z, sink)` 广播 `UpdateBlockPacket`（源 :43-52 等价）；
+    /// - `isSurvivalType()`：Rust 以 `!is_creative` 表达（现有 GameMode 仅 creative 布尔）；
+    /// - `popResource` 的 `levelData.gameType == Creative` 守卫：Rust Level 无 levelData.game_type，
+    ///   该路径只在生存分支被调用（`isSurvivalType` 已排除创造）→ 等价；
+    /// - `player->swing()` 走 `Mob::swing`（Player 无该覆写）。
+    pub fn handle_remove_block(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &RemoveBlockPacket,
+        sink: &mut dyn ServerPacketSink,
+        is_creative: bool,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(player_idx) = level.entities.iter().position(|p| p.owner == source) else {
+            return;
+        };
+        // 源 :349 `player->swing();`
+        level.entities[player_idx].mob.swing();
+        let x = packet.x;
+        let y = packet.y as i32;
+        let z = packet.z;
+        // 源 :354-356（code copied from GameMode.cpp）
+        let old_id = level.get_tile(x, y, z);
+        let data = level.get_data(x, y, z);
+        let old_tile = tile_table::tile(old_id as u8);
+        let changed = level.set_tile(x, y, z, 0);
+        if changed {
+            // 源 Level::setTile → tileUpdated → ServerSideNetworkHandler::tileChanged（:43-52）。
+            self.tile_changed(level, x, y, z, sink);
+        }
+        if old_tile.is_some() && changed {
+            // 源 :359 level->playSound(...)：服务端无监听者 → no-op（差异登记）。
+            // 源 :361 `minecraft->gameMode->isSurvivalType() && player->canDestroy(oldTile)`
+            let can_destroy = level.entities[player_idx]
+                .inventory
+                .can_destroy(old_id as u8);
+            if !is_creative && can_destroy {
+                // 源 :363 `oldTile->playerDestroy(level, player, x, y, z, data);`
+                // 源 `Player::getSelectedItem()` → `inventory->getSelected()`（shears 分支用）。
+                let selected_item_id = level.entities[player_idx]
+                    .inventory
+                    .get_selected()
+                    .map(|i| i.id);
+                tile_drop::player_destroy(
+                    level,
+                    old_id as u8,
+                    x,
+                    y,
+                    z,
+                    data,
+                    selected_item_id,
+                    random,
+                );
+            }
+            // 源 :365 oldTile->destroy(level, x, y, z, data)：基类空（TntTile 引燃分支差异登记）。
+        }
+    }
+
     /// 源 `handle(const RakNetGUID& source, PlayerEquipmentPacket* packet)`（ServerSideNetworkHandler.cpp:414-439）：
     /// `if (!level) return;` → `player = getPlayer(source)` 未命中 return → `rakPeer->GetMyGUID() == player->owner` return →
     /// `slot = Inventory::MAX_SELECTION_SIZE(9)`：`itemId == 0` → `clearSlot(slot)`，否则 `ItemInstance(itemId, 128, aux)`
@@ -728,6 +803,19 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler
             .handle_move_player(level, source, packet, &mut *self.sink);
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(RemoveBlockPacket*)`（:343-367）。
+    fn handle_remove_block(&mut self, source: u64, packet: &RemoveBlockPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_remove_block(
+            level,
+            source,
+            packet,
+            &mut *self.sink,
+            self.is_creative,
+            &mut self.event_random,
+        );
     }
 
     fn handle_player_equipment(&mut self, source: u64, packet: &PlayerEquipmentPacket) {
@@ -2104,5 +2192,166 @@ mod tests {
                 event_id: entity_event::DEATH as u8,
             })]
         );
+    }
+
+    #[test]
+    fn handle_remove_block_swings_sets_air_broadcasts_and_drops() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        // DIRT 材质 always_destroyable → 空手也能 canDestroy；用 dirt(3) 验证掉落路径
+        level.set_tile_and_data(4, 64, 4, 3, 0);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(7);
+        let pkt = RemoveBlockPacket {
+            entity_id: 0,
+            x: 4,
+            y: 64,
+            z: 4,
+        };
+        // 源 :344 `if (!level) return;`
+        h.handle_remove_block(None, 11, &pkt, &mut sink, false, &mut rng);
+        assert_eq!(level.get_tile(4, 64, 4), 3);
+        // 源 :346-347 player 未命中 → return（swing 不执行）
+        h.handle_remove_block(Some(&mut level), 99, &pkt, &mut sink, false, &mut rng);
+        assert_eq!(level.get_tile(4, 64, 4), 3);
+        assert!(!level.entities[0].mob.swinging);
+        assert!(sink.all.is_empty());
+        // 命中：swing → setTile(0) → UpdateBlock 广播 → playerDestroy 掉落
+        h.handle_remove_block(Some(&mut level), 11, &pkt, &mut sink, false, &mut rng);
+        assert_eq!(level.get_tile(4, 64, 4), 0);
+        assert_eq!(level.get_data(4, 64, 4), 0);
+        assert!(level.entities[0].mob.swinging);
+        assert_eq!(level.entities[0].mob.swing_time, -1);
+        assert_eq!(
+            sink.all,
+            vec![Packet::UpdateBlock(UpdateBlockPacket {
+                x: 4,
+                z: 4,
+                y: 64,
+                block_id: 0,
+                block_data: 0,
+            })]
+        );
+        assert_eq!(level.item_entities.len(), 1);
+        assert_eq!(
+            (
+                level.item_entities[0].item.id,
+                level.item_entities[0].item.count,
+                level.item_entities[0].item.aux_value
+            ),
+            (3, 1, 0)
+        );
+        assert_eq!(level.item_entities[0].throw_time, 10);
+        // 再发同一个包（方块已空）：changed=false → 无广播、无新掉落；仍 swing
+        sink.all.clear();
+        h.handle_remove_block(Some(&mut level), 11, &pkt, &mut sink, false, &mut rng);
+        assert!(sink.all.is_empty());
+        assert_eq!(level.item_entities.len(), 1);
+        // 创造模式：isSurvivalType=false → 只清方块/广播，不掉落
+        level.set_tile_and_data(5, 64, 5, 3, 0);
+        sink.all.clear();
+        h.handle_remove_block(
+            Some(&mut level),
+            11,
+            &RemoveBlockPacket {
+                entity_id: 0,
+                x: 5,
+                y: 64,
+                z: 5,
+            },
+            &mut sink,
+            true,
+            &mut rng,
+        );
+        assert_eq!(level.get_tile(5, 64, 5), 0);
+        assert_eq!(level.item_entities.len(), 1, "creative skips playerDestroy");
+        assert_eq!(
+            sink.all,
+            vec![Packet::UpdateBlock(UpdateBlockPacket {
+                x: 5,
+                z: 5,
+                y: 64,
+                block_id: 0,
+                block_data: 0,
+            })]
+        );
+    }
+
+    #[test]
+    fn handle_remove_block_can_destroy_gate_blocks_drop() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let p = make_player(11, "Alex");
+        level.add_player(p);
+        // STONE 材质 always_destroyable=false，空手 canDestroy=false → 不掉落
+        level.set_tile_and_data(4, 64, 4, 1, 0);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(7);
+        h.handle_remove_block(
+            Some(&mut level),
+            11,
+            &RemoveBlockPacket {
+                entity_id: 0,
+                x: 4,
+                y: 64,
+                z: 4,
+            },
+            &mut sink,
+            false,
+            &mut rng,
+        );
+        assert_eq!(level.get_tile(4, 64, 4), 0, "block still removed");
+        assert!(level.item_entities.is_empty(), "canDestroy=false → no drop");
+        assert_eq!(sink.all.len(), 1, "tile update broadcast still happens");
+    }
+
+    #[test]
+    fn server_network_callback_forwards_remove_block() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let p = make_player(11, "Alex");
+        level.add_player(p);
+        level.set_tile_and_data(4, 64, 4, 3, 0);
+        level.set_tile_and_data(5, 64, 5, 3, 0);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.handle_remove_block(
+                11,
+                &RemoveBlockPacket {
+                    entity_id: 0,
+                    x: 4,
+                    y: 64,
+                    z: 4,
+                },
+            );
+            // is_creative=true → 跳 playerDestroy
+            cb.is_creative = true;
+            cb.handle_remove_block(
+                11,
+                &RemoveBlockPacket {
+                    entity_id: 0,
+                    x: 5,
+                    y: 64,
+                    z: 5,
+                },
+            );
+        }
+        assert_eq!(level.get_tile(4, 64, 4), 0);
+        assert_eq!(level.get_tile(5, 64, 5), 0);
+        assert_eq!(
+            level.item_entities.len(),
+            1,
+            "survival drop then creative no-drop"
+        );
+        assert_eq!(sink.all.len(), 2);
+        assert!(matches!(&sink.all[0], Packet::UpdateBlock(u) if u.x == 4 && u.block_id == 0));
+        assert!(matches!(&sink.all[1], Packet::UpdateBlock(u) if u.x == 5 && u.block_id == 0));
     }
 }

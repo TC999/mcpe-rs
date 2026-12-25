@@ -12,7 +12,7 @@
 //!
 //! 其余包处理（实体/容器/聊天/脚本等）依赖尚待移植的客户端 `Minecraft` 状态，留到后续卡。
 
-use crate::net_event_callback::NetEventCallback;
+use crate::net_event_callback::{handle_respawn_common, NetEventCallback};
 use crate::packet::*;
 use mc_core::consts::NETWORK_PROTOCOL_VERSION;
 use mc_core::random::Random;
@@ -167,6 +167,12 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
     fn handle_move_entity(&mut self, _source: u64, packet: &MoveEntityPacket) {
         let level = self.level.as_deref_mut();
         self.handler.handle_move_entity(level, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(RespawnPacket*)`（:812-818）。
+    fn handle_respawn(&mut self, source: u64, packet: &RespawnPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_respawn(level, source, packet);
     }
 
     /// 源 `ClientSideNetworkHandler::handle(LevelEventPacket*)`（:437-445）。
@@ -560,6 +566,24 @@ impl ClientSideNetworkHandler {
             entity.y_rot
         };
         entity.lerp_to(packet.x, packet.y, packet.z, y_rot, x_rot);
+    }
+
+    /// 源 `handle(RespawnPacket*)`（ClientSideNetworkHandler.cpp:812-818）：
+    /// `if (level) { NetEventCallback::handle(level, source, packet); }`（客户端不转发）。
+    ///
+    /// 与 `net_event_callback::handle_respawn_common` 共享：按 `packet->entityId` 找玩家 →
+    /// `moveTo(x, y, z, p->yRot, p->xRot); reset(); resetPos(true);`。
+    /// 差异：统一 entityIdLookup → players 表查找（PORT-NET-053 既有）。
+    pub fn handle_respawn(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &RespawnPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        handle_respawn_common(level, source, packet);
     }
 
     /// 源 `handle(LevelEventPacket*)`（ClientSideNetworkHandler.cpp:437-445）：
@@ -2097,6 +2121,75 @@ mod tests {
             (25.0, 5.0),
             "has_rot=false keeps rotation from MovePlayer"
         );
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn handle_respawn_moves_and_resets_client_player() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.mob.health = 5;
+        me.mob.entity.x = 0.5;
+        me.mob.entity.y = 65.0;
+        me.mob.entity.z = 0.5;
+        me.mob.entity.y_rot = 30.0;
+        me.mob.entity.x_rot = 40.0;
+        me.mob.entity.xd = 1.0;
+        level.add_player(me);
+        let pkt = RespawnPacket {
+            entity_id: 50,
+            x: 10.0,
+            y: 70.0,
+            z: 20.0,
+        };
+        // 源 :814 `if (level)`：level 缺失 → no-op
+        h.handle_respawn(None, 7, &pkt);
+        assert_eq!(level.entities[0].mob.health, 5);
+        // 未命中 entity_id → 玩家不变
+        h.handle_respawn(
+            Some(&mut level),
+            7,
+            &RespawnPacket {
+                entity_id: 999,
+                ..pkt.clone()
+            },
+        );
+        assert_eq!(level.entities[0].mob.health, 5);
+        // 命中 → common：moveTo(x,y,z,yRot,xRot) → reset() → resetPos(true)
+        h.handle_respawn(Some(&mut level), 7, &pkt);
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.x, e.y, e.z), (10.0, 70.0, 20.0));
+        assert_eq!(e.y_rot, 30.0, "moveTo uses old yRot");
+        assert_eq!(e.x_rot, 0.0, "Entity::resetPos sets xRot=0");
+        assert_eq!((e.xd, e.yd, e.zd), (0.0, 0.0, 0.0));
+        assert_eq!(level.entities[0].mob.health, 20, "resetPos(true) full heal");
+    }
+
+    #[test]
+    fn client_network_callback_forwards_respawn() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.mob.health = 5;
+        level.add_player(me);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.handle_respawn(
+                7,
+                &RespawnPacket {
+                    entity_id: 50,
+                    x: 4.0,
+                    y: 65.0,
+                    z: 6.0,
+                },
+            );
+        }
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.x, e.y, e.z), (4.0, 65.0, 6.0));
+        assert_eq!(level.entities[0].mob.health, 20);
         assert!(sink.sent.is_empty());
     }
 }

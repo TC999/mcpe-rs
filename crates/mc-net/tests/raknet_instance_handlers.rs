@@ -9,8 +9,9 @@ use mc_net::packet::{
     AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket, EntityEventPacket,
     HurtArmorPacket, LevelEventPacket, LoginPacket, LoginStatusPacket, MessagePacket,
     MoveEntityPacketPosRot, MovePlayerPacket, Packet, PlayerArmorEquipmentPacket,
-    PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket, RequestChunkPacket, SetEntityDataPacket,
-    SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
+    PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket, RequestChunkPacket, RespawnPacket,
+    SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket,
+    SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -2795,4 +2796,237 @@ fn client_move_packets_update_entities_after_login() {
     assert!(moved2, "client should apply MoveEntity_PosRot");
     let e = &client_level.entities[0].mob.entity;
     assert_eq!((e.y_rot, e.x_rot), (60.0, 30.0));
+}
+#[test]
+fn server_respawn_moves_player_and_redispatches_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // Ready(CLIENTGENERATION) → server 将 pending player 加入 level
+    client_inst.send(
+        &Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }),
+        &mut client_peer,
+    );
+    let mut joined = false;
+    for tick in 0..600u32 {
+        let now = 20_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for _ in server_sink.except.drain(..) {}
+        if !level.entities.is_empty() {
+            joined = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(joined, "player entity should be added after Ready");
+    let eid = level.entities[0].mob.entity.entity_id;
+    level.entities[0].mob.health = 5;
+    server_sink.except.clear();
+
+    // client 发 Respawn(eid) → server 公共重生逻辑 + 转发
+    let pkt = RespawnPacket {
+        entity_id: eid,
+        x: 10.0,
+        y: 70.0,
+        z: 20.0,
+    };
+    client_inst.send(&Packet::Respawn(pkt.clone()), &mut client_peer);
+    let mut applied = false;
+    let mut saw_except = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for (except_guid, packet) in server_sink.except.drain(..) {
+            if except_guid == 2002 && packet == Packet::Respawn(pkt.clone()) {
+                saw_except = true;
+            }
+        }
+        let e = &level.entities[0].mob.entity;
+        if (e.x, e.y, e.z) == (10.0, 70.0, 20.0) && level.entities[0].mob.health == 20 && saw_except
+        {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "server should respawn player and redistribute: pos=({},{},{}) health={} except={}",
+        level.entities[0].mob.entity.x,
+        level.entities[0].mob.entity.y,
+        level.entities[0].mob.entity.z,
+        level.entities[0].mob.health,
+        saw_except
+    );
+}
+
+#[test]
+fn client_respawn_moves_and_heals_player_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧玩家（id 50，受伤）
+    let mut client_level = Level::new();
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    me.mob.health = 5;
+    client_level.add_player(me);
+
+    // 登录后 server 单播 Respawn(id=50)
+    server_inst.send_to(
+        2002,
+        &Packet::Respawn(RespawnPacket {
+            entity_id: 50,
+            x: 8.0,
+            y: 66.0,
+            z: 9.0,
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        let e = &client_level.entities[0].mob.entity;
+        if (e.x, e.y, e.z) == (8.0, 66.0, 9.0) && client_level.entities[0].mob.health == 20 {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "client should apply Respawn: pos=({},{},{}) health={}",
+        client_level.entities[0].mob.entity.x,
+        client_level.entities[0].mob.entity.y,
+        client_level.entities[0].mob.entity.z,
+        client_level.entities[0].mob.health
+    );
 }

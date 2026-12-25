@@ -8,7 +8,7 @@
 //! 其余处理（`handle(Login/Ready/...)`、`getAddPacketFromEntity`、`entityAdded/Removed`、
 //! `onDisconnect` 的等级移除流程）依赖尚未移植的服务端实体与菜单系统，留到后续卡。
 
-use crate::net_event_callback::NetEventCallback;
+use crate::net_event_callback::{handle_respawn_common, NetEventCallback};
 use crate::packet::*;
 use mc_core::consts::{NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION, NETWORK_PROTOCOL_VERSION};
 use mc_core::random::Random;
@@ -562,6 +562,29 @@ impl ServerSideNetworkHandler {
         }
     }
 
+    /// 源 `handle(const RakNetGUID& source, RespawnPacket* packet)`（ServerSideNetworkHandler.cpp:558-564）：
+    /// `if (!level) return; NetEventCallback::handle(level, source, packet); redistributePacket(packet, source);`
+    ///
+    /// `NetEventCallback::handle(level, source, RespawnPacket*)`（NetEventCallback.cpp:59-67）→
+    /// Rust `handle_respawn_common`：按 `packet->entityId` 找玩家（忽略 source）→
+    /// `moveTo(x, y, z, p->yRot, p->xRot); reset(); resetPos(true);`；随后转发 `RespawnPacket`（排除 source）。
+    ///
+    /// 差异登记：Rust `Level` 无统一 entityIdLookup → `handle_respawn_common` 在 players 表查找
+    /// （PORT-NET-053 既有差异）；`resetPos` 的睡眠分支按 Rust `Player::reset_pos` 现状（睡眠系统差异）。
+    pub fn handle_respawn(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &RespawnPacket,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        handle_respawn_common(level, source, packet);
+        sink.send_except(Packet::Respawn(packet.clone()), source);
+    }
+
     /// 源 `handle(const RakNetGUID& source, AnimatePacket* packet)`（ServerSideNetworkHandler.cpp:473-499）：
     /// `if (!level) return;` → `if (minecraft->player && minecraft->player->entityId == packet->entityId) return;`
     /// → `Entity* entity = level->getEntity(packet->entityId); if (!entity || !entity->isPlayer()) return;`
@@ -918,6 +941,13 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
             self.is_creative,
             &mut self.event_random,
         );
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(RespawnPacket*)`（:558-564）。
+    fn handle_respawn(&mut self, source: u64, packet: &RespawnPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_respawn(level, source, packet, &mut *self.sink);
     }
 
     /// 源 `ServerSideNetworkHandler::handle(AnimatePacket*)`（:473-499）。
@@ -2717,5 +2747,82 @@ mod tests {
         assert!(level.entities[0].mob.swinging);
         assert_eq!(level.entities[0].mob.swing_time, -1);
         assert_eq!(sink.except, vec![(7, Packet::Animate(pkt))]);
+    }
+
+    #[test]
+    fn handle_respawn_moves_resets_and_redispatches() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.mob.health = 5;
+        p.mob.death_time = 7;
+        p.mob.entity.x = 0.5;
+        p.mob.entity.y = 65.0;
+        p.mob.entity.z = 0.5;
+        p.mob.entity.y_rot = 33.0;
+        p.mob.entity.x_rot = 44.0;
+        p.mob.entity.xd = 1.5;
+        p.score = 9;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let pkt = RespawnPacket {
+            entity_id: 50,
+            x: 10.0,
+            y: 70.0,
+            z: 20.0,
+        };
+        // 源 :560 `if (!level) return;`
+        h.handle_respawn(None, 11, &pkt, &mut sink);
+        assert_eq!(level.entities[0].mob.health, 5);
+        assert!(sink.except.is_empty());
+        // entity_id 未命中 → 玩家不变，但 redistributePacket 仍执行（源 :563）
+        h.handle_respawn(
+            Some(&mut level),
+            11,
+            &RespawnPacket {
+                entity_id: 999,
+                ..pkt.clone()
+            },
+            &mut sink,
+        );
+        assert_eq!(level.entities[0].mob.health, 5);
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 11);
+        // 命中：moveTo(x,y,z,yRot,xRot) → reset() → resetPos(true) → 转发
+        sink.except.clear();
+        h.handle_respawn(Some(&mut level), 11, &pkt, &mut sink);
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.x, e.y, e.z), (10.0, 70.0, 20.0));
+        assert_eq!(e.y_rot, 33.0, "moveTo uses old yRot");
+        assert_eq!(e.x_rot, 0.0, "Entity::resetPos sets xRot=0");
+        assert_eq!((e.xd, e.yd, e.zd), (0.0, 0.0, 0.0));
+        assert_eq!(level.entities[0].mob.health, 20, "resetPos(true) full heal");
+        assert_eq!(level.entities[0].mob.death_time, 0);
+        assert_eq!(level.entities[0].score, 0);
+        assert_eq!(sink.except, vec![(11, Packet::Respawn(pkt))]);
+    }
+
+    #[test]
+    fn server_network_callback_forwards_respawn() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let pkt = RespawnPacket {
+            entity_id: 50,
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.handle_respawn(11, &pkt);
+        }
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.x, e.y, e.z), (1.0, 2.0, 3.0));
+        assert_eq!(sink.except, vec![(11, Packet::Respawn(pkt))]);
     }
 }

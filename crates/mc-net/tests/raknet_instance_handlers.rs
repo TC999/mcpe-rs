@@ -8,9 +8,9 @@ use mc_net::packet::{
     adventure_flags, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
     AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket, EntityEventPacket,
     HurtArmorPacket, LevelEventPacket, LoginPacket, LoginStatusPacket, MessagePacket,
-    MovePlayerPacket, Packet, PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket,
-    RemoveBlockPacket, RequestChunkPacket, SetEntityDataPacket, SetEntityMotionPacket,
-    SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
+    MoveEntityPacketPosRot, MovePlayerPacket, Packet, PlayerArmorEquipmentPacket,
+    PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket, RequestChunkPacket, SetEntityDataPacket,
+    SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -2670,4 +2670,129 @@ fn server_animate_swings_player_and_redispatches_after_login() {
         "server should swing player and redistribute Animate: swing_time={} swinging={} except={}",
         level.entities[0].mob.swing_time, level.entities[0].mob.swinging, saw_except
     );
+}
+#[test]
+fn client_move_packets_update_entities_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧实体（玩家 id 50）
+    let mut client_level = Level::new();
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    client_level.add_player(me);
+
+    // 登录后 server 单播 MovePlayer(id=50)
+    server_inst.send_to(
+        2002,
+        &Packet::MovePlayer(MovePlayerPacket {
+            entity_id: 50,
+            x: 10.0,
+            y: 70.0,
+            z: -4.0,
+            x_rot: 15.0,
+            y_rot: 45.0,
+        }),
+        &mut server_peer,
+    );
+    let mut moved = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        let e = &client_level.entities[0].mob.entity;
+        if (e.x, e.y, e.z) == (10.0, 70.0, -4.0) {
+            moved = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(moved, "client should apply MovePlayer");
+    let e = &client_level.entities[0].mob.entity;
+    assert_eq!((e.y_rot, e.x_rot), (45.0, 15.0));
+
+    // 登录后 server 单播 MoveEntity_PosRot(id=50)
+    server_inst.send_to(
+        2002,
+        &Packet::MoveEntityPosRot(MoveEntityPacketPosRot {
+            entity_id: 50,
+            x: 12.0,
+            y: 71.0,
+            z: 12.0,
+            x_rot: 30.0,
+            y_rot: 60.0,
+            has_rot: true,
+        }),
+        &mut server_peer,
+    );
+    let mut moved2 = false;
+    for tick in 0..400u32 {
+        let now = 40_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        let e = &client_level.entities[0].mob.entity;
+        if (e.x, e.y, e.z) == (12.0, 71.0, 12.0) {
+            moved2 = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(moved2, "client should apply MoveEntity_PosRot");
+    let e = &client_level.entities[0].mob.entity;
+    assert_eq!((e.y_rot, e.x_rot), (60.0, 30.0));
 }

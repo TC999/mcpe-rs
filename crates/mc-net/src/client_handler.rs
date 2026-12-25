@@ -157,6 +157,18 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         self.handler.handle_set_entity_motion(level, packet);
     }
 
+    /// 源 `ClientSideNetworkHandler::handle(MovePlayerPacket*)`（:375-386）。
+    fn handle_move_player(&mut self, _source: u64, packet: &MovePlayerPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_move_player(level, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(MoveEntityPacket*)`（:388-401）。
+    fn handle_move_entity(&mut self, _source: u64, packet: &MoveEntityPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_move_entity(level, packet);
+    }
+
     /// 源 `ClientSideNetworkHandler::handle(LevelEventPacket*)`（:437-445）。
     fn handle_level_event(&mut self, _source: u64, packet: &LevelEventPacket) {
         let level = self.level.as_deref_mut();
@@ -506,6 +518,48 @@ impl ClientSideNetworkHandler {
         };
         // 源 Entity.cpp:775-780：xd/yd/zd 直接赋值
         entity.lerp_motion(packet.xd, packet.yd, packet.zd);
+    }
+
+    /// 源 `handle(MovePlayerPacket*)`（ClientSideNetworkHandler.cpp:375-386）：
+    /// `if (!level) return; Entity* e = level->getEntity(packet->entityId);
+    /// if (e) e->lerpTo(x, y, z, yRot, xRot, 3);`
+    ///
+    /// 差异：源 `lerpTo` 的 steps 参数实现中未使用（PORT-NET-064 已登记）。
+    pub fn handle_move_player(&mut self, level: Option<&mut Level>, packet: &MovePlayerPacket) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(entity) = level.get_entity_mut(packet.entity_id) else {
+            return;
+        };
+        entity.lerp_to(packet.x, packet.y, packet.z, packet.y_rot, packet.x_rot);
+    }
+
+    /// 源 `handle(MoveEntityPacket*)`（ClientSideNetworkHandler.cpp:388-401）：
+    /// `if (!level) return; Entity* e = level->getEntity(packet->entityId); if (e) {
+    /// xRot = hasRot ? packet->xRot : e->xRot; yRot = hasRot ? packet->yRot : e->yRot;
+    /// e->lerpTo(x, y, z, yRot, xRot, 3); }`
+    ///
+    /// 差异：源 `lerpTo` 的 steps 参数未使用（PORT-NET-064）；`MoveEntityPacket_PosRot` 经
+    /// registry 转为基类 `MoveEntityPacket`（has_rot=true）后进入本方法（PORT-NET-007 已接线）。
+    pub fn handle_move_entity(&mut self, level: Option<&mut Level>, packet: &MoveEntityPacket) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(entity) = level.get_entity_mut(packet.entity_id) else {
+            return;
+        };
+        let x_rot = if packet.has_rot {
+            packet.x_rot
+        } else {
+            entity.x_rot
+        };
+        let y_rot = if packet.has_rot {
+            packet.y_rot
+        } else {
+            entity.y_rot
+        };
+        entity.lerp_to(packet.x, packet.y, packet.z, y_rot, x_rot);
     }
 
     /// 源 `handle(LevelEventPacket*)`（ClientSideNetworkHandler.cpp:437-445）：
@@ -1857,6 +1911,192 @@ mod tests {
         }
         assert_eq!(level.entities[0].mob.walk_anim_speed, 1.5);
         assert_eq!(level.entities[0].mob.hurt_time, 10);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn handle_move_player_and_move_entity_lerp_known_entities() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.mob.entity.x = 1.0;
+        me.mob.entity.y = 2.0;
+        me.mob.entity.z = 3.0;
+        me.mob.entity.x_rot = 10.0;
+        me.mob.entity.y_rot = 20.0;
+        level.add_player(me);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        zombie.entity.x_rot = 5.0;
+        zombie.entity.y_rot = 6.0;
+        level.add_mob(zombie);
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            0.5,
+            65.0,
+            0.5,
+            ItemInstance::new(1, 1, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        // 源 :377-378 / :390-391 level 缺失 → no-op
+        h.handle_move_player(
+            None,
+            &MovePlayerPacket {
+                entity_id: 50,
+                x: 10.0,
+                y: 70.0,
+                z: 10.0,
+                x_rot: 15.0,
+                y_rot: 45.0,
+            },
+        );
+        h.handle_move_entity(
+            None,
+            &MoveEntityPacket {
+                entity_id: 201,
+                x: 1.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (
+                level.entities[0].mob.entity.x,
+                level.entities[0].mob.entity.y,
+                level.entities[0].mob.entity.z
+            ),
+            (1.0, 2.0, 3.0)
+        );
+        // MovePlayer 未命中 → no-op（源 :381-385）
+        h.handle_move_player(
+            Some(&mut level),
+            &MovePlayerPacket {
+                entity_id: 999,
+                x: 9.0,
+                y: 9.0,
+                z: 9.0,
+                x_rot: 9.0,
+                y_rot: 9.0,
+            },
+        );
+        assert_eq!(level.entities[0].mob.entity.x, 1.0);
+        // MovePlayer 命中玩家：lerpTo(x, y, z, yRot, xRot, 3)（steps 未使用）
+        h.handle_move_player(
+            Some(&mut level),
+            &MovePlayerPacket {
+                entity_id: 50,
+                x: 10.0,
+                y: 70.0,
+                z: -4.0,
+                x_rot: 15.0,
+                y_rot: 45.0,
+            },
+        );
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.x, e.y, e.z), (10.0, 70.0, -4.0));
+        assert_eq!((e.y_rot, e.x_rot), (45.0, 15.0));
+        // MoveEntity has_rot=false：保留目标当前旋转
+        h.handle_move_entity(
+            Some(&mut level),
+            &MoveEntityPacket {
+                entity_id: 201,
+                x: 7.0,
+                y: 80.0,
+                z: 8.0,
+                x_rot: 100.0,
+                y_rot: 200.0,
+                has_rot: false,
+            },
+        );
+        let e = &level.mobs[0].entity;
+        assert_eq!((e.x, e.y, e.z), (7.0, 80.0, 8.0));
+        assert_eq!(
+            (e.y_rot, e.x_rot),
+            (6.0, 5.0),
+            "has_rot=false keeps rotation"
+        );
+        // MoveEntity has_rot=true：采用包内旋转
+        h.handle_move_entity(
+            Some(&mut level),
+            &MoveEntityPacket {
+                entity_id: 201,
+                x: 9.0,
+                y: 81.0,
+                z: 9.0,
+                x_rot: 100.0,
+                y_rot: 200.0,
+                has_rot: true,
+            },
+        );
+        let e = &level.mobs[0].entity;
+        assert_eq!((e.y_rot, e.x_rot), (200.0, 100.0));
+        // 命中 ItemEntity（统一 getEntity 查找）
+        let before_rot = (
+            level.item_entities[0].entity.y_rot,
+            level.item_entities[0].entity.x_rot,
+        );
+        h.handle_move_entity(
+            Some(&mut level),
+            &MoveEntityPacket {
+                entity_id: 301,
+                x: 2.5,
+                y: 66.0,
+                z: 3.5,
+                x_rot: 1.0,
+                y_rot: 2.0,
+                has_rot: false,
+            },
+        );
+        let e = &level.item_entities[0].entity;
+        assert_eq!((e.x, e.y, e.z), (2.5, 66.0, 3.5));
+        assert_eq!((e.y_rot, e.x_rot), before_rot);
+    }
+
+    #[test]
+    fn client_network_callback_forwards_move_packets() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.handle_move_player(
+                7,
+                &MovePlayerPacket {
+                    entity_id: 50,
+                    x: 3.0,
+                    y: 64.0,
+                    z: 5.0,
+                    x_rot: 5.0,
+                    y_rot: 25.0,
+                },
+            );
+            cb.handle_move_entity(
+                7,
+                &MoveEntityPacket {
+                    entity_id: 50,
+                    x: 4.0,
+                    y: 64.0,
+                    z: 6.0,
+                    x_rot: 6.0,
+                    y_rot: 30.0,
+                    has_rot: false,
+                },
+            );
+        }
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.x, e.y, e.z), (4.0, 64.0, 6.0));
+        assert_eq!(
+            (e.y_rot, e.x_rot),
+            (25.0, 5.0),
+            "has_rot=false keeps rotation from MovePlayer"
+        );
         assert!(sink.sent.is_empty());
     }
 }

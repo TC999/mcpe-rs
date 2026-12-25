@@ -342,6 +342,28 @@ impl Level {
         }
     }
 
+    /// 源 `Level::setData(int x, int y, int z, int data)`（Level.cpp:607-622）：
+    /// `if (setDataNoUpdate(x, y, z, data)) tileUpdated(x, y, z, getTile(x, y, z));`
+    /// `setDataNoUpdate`（:624-641）只写元数据（LevelChunk::setData :373-377 不标记 unsaved/updateMap）。
+    ///
+    /// 差异：Rust Level 无 `_listeners`（tileChanged 广播由网络层显式处理）；`updateNeighborsAt`
+    /// 未建模（数据变化不改光效，与 set_tile 的 on_block_changed 不同）。返回是否实际变化。
+    pub fn set_data(&mut self, x: i32, y: i32, z: i32, data: i32) -> bool {
+        if !(0..LEVEL_HEIGHT).contains(&y) {
+            return false;
+        }
+        let Some(chunk) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
+            return false;
+        };
+        let lx = x & 15;
+        let lz = z & 15;
+        if chunk.data.data.get_at(lx, y, lz) as i32 == data {
+            return false;
+        }
+        chunk.data.data.set_at(lx, y, lz, data);
+        true
+    }
+
     /// 源 Level::setTileAndData。
     pub fn set_tile_and_data(&mut self, x: i32, y: i32, z: i32, tile: i32, data: i32) -> bool {
         if !(0..LEVEL_HEIGHT).contains(&y) {

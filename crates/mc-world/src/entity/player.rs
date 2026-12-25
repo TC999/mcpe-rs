@@ -10,6 +10,7 @@ use crate::entity::synched::DataValue;
 use crate::inventory::Inventory;
 use crate::item_instance::ItemInstance;
 use crate::item_table::item;
+use crate::level::Level;
 use crate::pos::Pos;
 use mc_core::nbt::Tag;
 use mc_core::random::Random;
@@ -27,6 +28,10 @@ pub const MAX_NAME_LENGTH: usize = 16;
 pub const DATA_PLAYER_FLAGS_ID: i32 = 16;
 /// 源 `Player::DATA_BED_POSITION_ID`（Player.h:38）。
 pub const DATA_BED_POSITION_ID: i32 = 17;
+/// 源 `Player::PLAYER_SLEEP_FLAG`（Player.h:39）。
+pub const PLAYER_SLEEP_FLAG: i32 = 1;
+/// 源 `Player::SLEEP_DURATION`（Player.h:46）。
+pub const SLEEP_DURATION: i32 = 100;
 
 /// 源 Difficulty（Difficulty.h——PEACEFUL/EASY/NORMAL/HARD）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +202,63 @@ impl Player {
     pub fn set_all_players_sleeping(&mut self) {
         self.sleep_counter = 0;
         self.all_players_sleeping = true;
+    }
+
+    /// 源 `Player::stopSleepInBed(bool forcefulWakeUp, bool updateLevelList, bool saveRespawnPoint)`
+    /// （Player.cpp:135-166）：睡醒起身、清床占用位、找站立位置、复位重生点与睡眠标志。
+    ///
+    /// 差异登记：
+    /// - `level->updateSleepingPlayerList()`（ServerLevel.cpp:12-28 汇总名单并发 ALL_PLAYERS_SLEEPING）：
+    ///   Rust Level 未建模该名单/LevelEvent → `update_level_list` 无效果（客户端调用点为 false；
+    ///   服务端 STOP_SLEEPING 待后续卡接线）；
+    /// - `BedTile::setOccupied/findStandUpPosition` 复用 `crate::bed`；
+    /// - `entityData.clearFlag(DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG)` 由
+    ///   `SynchedEntityData::clear_flag` 实现（PORT-NET-077）；
+    /// - 源 `if (true || saveRespawnPoint)` 恒真 → 总是 `set_respawn_position`（保留源行为）。
+    pub fn stop_sleep_in_bed(
+        &mut self,
+        level: &mut Level,
+        forceful_wake_up: bool,
+        update_level_list: bool,
+        save_respawn_point: bool,
+    ) {
+        if !self.is_sleeping() {
+            return;
+        }
+        self.mob.entity.set_size(0.6, 1.8);
+        // 源 setDefaultHeadHeight()
+        self.mob.entity.height_offset = 1.62;
+        let (bx, by, bz) = self.bed_position;
+        let mut stand_up = (bx, by, bz);
+        if level.get_tile(bx, by, bz) == crate::bed::BED_TILE_ID as i32 {
+            crate::bed::set_occupied(level, bx, by, bz, false);
+            if let Some(pos) = crate::bed::find_stand_up_position(level, bx, by, bz, 0) {
+                stand_up = pos;
+            }
+            let h = self.mob.entity.height_offset;
+            self.mob.entity.set_pos(
+                stand_up.0 as f32 + 0.5,
+                stand_up.1 as f32 + h + 0.1,
+                stand_up.2 as f32 + 0.5,
+            );
+        }
+        self.player_is_sleeping = false;
+        // 源 `if (!level->isClientSide && updateLevelList) level->updateSleepingPlayerList();`
+        let _ = update_level_list;
+        if forceful_wake_up {
+            self.sleep_counter = 0;
+        } else {
+            self.sleep_counter = SLEEP_DURATION as i16;
+        }
+        // 源 `if (true || saveRespawnPoint)` 恒真；未找到站位时 newRespawnPos 为默认 (0,0,0)。
+        let _ = save_respawn_point;
+        let new_respawn =
+            crate::bed::find_stand_up_position(level, bx, by, bz, 0).unwrap_or((0, 0, 0));
+        self.set_respawn_position(new_respawn);
+        self.mob
+            .entity_data
+            .clear_flag(DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG);
+        self.all_players_sleeping = false;
     }
 
     /// 源 `Player::handleEntityEvent(char id)`（Player.cpp:825-831）：

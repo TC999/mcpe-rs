@@ -3030,3 +3030,136 @@ fn client_respawn_moves_and_heals_player_after_login() {
         client_level.entities[0].mob.health
     );
 }
+#[test]
+fn client_animate_swing_and_wake_up_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧睡眠玩家（id 50）+ 床（4,64,4）与石头地面
+    let mut client_level = Level::new();
+    client_level.ensure_chunk(0, 0);
+    client_level.set_tile_and_data(4, 64, 4, 26, 4);
+    client_level.set_tile(3, 63, 3, 1);
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    me.player_is_sleeping = true;
+    me.bed_position = (4, 64, 4);
+    me.all_players_sleeping = true;
+    // PLAYER_SLEEP_FLAG=1 → bit 1（值 2）
+    me.mob
+        .entity_data
+        .set(16, mc_world::entity::synched::DataValue::Byte(2));
+    client_level.add_player(me);
+
+    // server 单播 Animate(id=50, Swing=1)
+    server_inst.send_to(
+        2002,
+        &Packet::Animate(AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::SWING,
+        }),
+        &mut server_peer,
+    );
+    let mut swung = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.entities[0].mob.swinging && client_level.entities[0].mob.swing_time == -1 {
+            swung = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(swung, "client should apply Animate(Swing)");
+    assert!(client_level.entities[0].player_is_sleeping);
+
+    // server 单播 Animate(id=50, WAKE_UP=3) → stopSleepInBed(false,false,false)
+    server_inst.send_to(
+        2002,
+        &Packet::Animate(AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::WAKE_UP,
+        }),
+        &mut server_peer,
+    );
+    let mut woke = false;
+    for tick in 0..400u32 {
+        let now = 40_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if !client_level.entities[0].player_is_sleeping
+            && client_level.entities[0].sleep_counter == 100
+            && client_level.get_data(4, 64, 4) == 0
+        {
+            woke = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        woke,
+        "client should wake via Animate(WAKE_UP): sleeping={} counter={} bed_data={}",
+        client_level.entities[0].player_is_sleeping,
+        client_level.entities[0].sleep_counter,
+        client_level.get_data(4, 64, 4)
+    );
+    let e = &client_level.entities[0].mob.entity;
+    assert_eq!((e.x, e.y, e.z), (3.5, 64.0 + 1.62 + 0.1, 3.5));
+    assert!(!client_level.entities[0].all_players_sleeping);
+}

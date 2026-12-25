@@ -175,6 +175,13 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         self.handler.handle_respawn(level, source, packet);
     }
 
+    /// 源 `ClientSideNetworkHandler::handle(AnimatePacket*)`（:755-782）。
+    fn handle_animate(&mut self, _source: u64, packet: &AnimatePacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_animate(level, packet, self.local_player_entity_id);
+    }
+
     /// 源 `ClientSideNetworkHandler::handle(LevelEventPacket*)`（:437-445）。
     fn handle_level_event(&mut self, _source: u64, packet: &LevelEventPacket) {
         let level = self.level.as_deref_mut();
@@ -584,6 +591,54 @@ impl ClientSideNetworkHandler {
             return;
         };
         handle_respawn_common(level, source, packet);
+    }
+
+    /// 源 `handle(AnimatePacket*)`（ClientSideNetworkHandler.cpp:755-782）：
+    /// `if (!level) return;` → `if (minecraft->player->entityId == packet->entityId) { if (action == Swing) return; }`
+    /// → `Entity* entity = level->getEntity(packet->entityId); if (!entity || !entity->isPlayer()) return;`
+    /// → switch：`Swing` → `player->swing()`；`WAKE_UP` → `player->stopSleepInBed(false, false, false)`；
+    /// else → LOGW（无行为）。
+    ///
+    /// 差异登记：
+    /// - 源 `minecraft->player` 直接解引用（NULL 为 UB）；Rust 以 `local_player_entity_id: Option<i32>`
+    ///   注入，缺失时跳过自身玩家过滤；
+    /// - `getEntity && isPlayer`：Rust 只在 `level.entities`（players）查找（未命中/非玩家 → return）；
+    /// - default 分支 LOGW 为日志（非可观测行为）→ 无动作；
+    /// - `stopSleepInBed(false,false,false)`：`updateLevelList=false`，Rust 未建模 sleeping list（见
+    ///   `Player::stop_sleep_in_bed` 差异）。
+    pub fn handle_animate(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &AnimatePacket,
+        local_player_entity_id: Option<i32>,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        // 源 :761-763 自身玩家 + Swing → return（WAKE_UP 不在此过滤）
+        if local_player_entity_id == Some(packet.entity_id) && packet.action == AnimatePacket::SWING
+        {
+            return;
+        }
+        let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        match packet.action {
+            // 源 :772-774 `case Swing: player->swing();`
+            AnimatePacket::SWING => level.entities[idx].mob.swing(),
+            // 源 :775-777 `case WAKE_UP: player->stopSleepInBed(false, false, false);`
+            AnimatePacket::WAKE_UP => {
+                let mut player = level.entities[idx].clone();
+                player.stop_sleep_in_bed(level, false, false, false);
+                level.entities[idx] = player;
+            }
+            // 源 default: LOGW("Unknown Animate action: %d\n", ...) → 无行为。
+            _ => {}
+        }
     }
 
     /// 源 `handle(LevelEventPacket*)`（ClientSideNetworkHandler.cpp:437-445）：
@@ -2190,6 +2245,125 @@ mod tests {
         let e = &level.entities[0].mob.entity;
         assert_eq!((e.x, e.y, e.z), (4.0, 65.0, 6.0));
         assert_eq!(level.entities[0].mob.health, 20);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn handle_animate_swing_and_wake_up() {
+        use mc_world::entity::mob::player::SLEEP_DURATION;
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        level.set_tile_and_data(4, 64, 4, 26, 4); // bed + OCCUPIED, dir 0
+        level.set_tile(3, 63, 3, 1);
+        let mut me = make_client_test_player(50, "Me");
+        me.player_is_sleeping = true;
+        me.bed_position = (4, 64, 4);
+        me.all_players_sleeping = true;
+        me.sleep_counter = 0;
+        // PLAYER_SLEEP_FLAG=1 → bit 1（值 2）
+        me.mob
+            .entity_data
+            .set(16, mc_world::entity::synched::DataValue::Byte(2));
+        level.add_player(me);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let swing = AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::SWING,
+        };
+        // 源 :757-758 level 缺失 → no-op
+        h.handle_animate(None, &swing, None);
+        assert!(!level.entities[0].mob.swinging);
+        // 源 :761-763 自身玩家 + Swing → return
+        h.handle_animate(Some(&mut level), &swing, Some(50));
+        assert!(!level.entities[0].mob.swinging);
+        // 源 :765-767 非玩家 / 未命中 → return
+        h.handle_animate(
+            Some(&mut level),
+            &AnimatePacket {
+                entity_id: 201,
+                action: 1,
+            },
+            None,
+        );
+        h.handle_animate(
+            Some(&mut level),
+            &AnimatePacket {
+                entity_id: 999,
+                action: 1,
+            },
+            None,
+        );
+        assert!(!level.entities[0].mob.swinging);
+        // 命中玩家 Swing：swing()（不唤醒）
+        h.handle_animate(Some(&mut level), &swing, None);
+        assert!(level.entities[0].mob.swinging);
+        assert_eq!(level.entities[0].mob.swing_time, -1);
+        assert!(level.entities[0].player_is_sleeping, "Swing does not wake");
+        // 命中玩家 WAKE_UP：即使 local_player_entity_id==Some(50) 也执行（仅 Swing 过滤）
+        level.entities[0].mob.swinging = false;
+        let wake = AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::WAKE_UP,
+        };
+        h.handle_animate(Some(&mut level), &wake, Some(50));
+        assert!(!level.entities[0].player_is_sleeping);
+        assert!(!level.entities[0].all_players_sleeping);
+        assert_eq!(level.entities[0].sleep_counter, SLEEP_DURATION as i16);
+        assert_eq!(level.get_data(4, 64, 4), 0, "bed occupied bit cleared");
+        assert_eq!(
+            (
+                level.entities[0].mob.entity.x,
+                level.entities[0].mob.entity.y,
+                level.entities[0].mob.entity.z
+            ),
+            (3.5, 64.0 + 1.62 + 0.1, 3.5)
+        );
+        // 未知 action → 无动作
+        level.entities[0].player_is_sleeping = true;
+        let counter = level.entities[0].sleep_counter;
+        h.handle_animate(
+            Some(&mut level),
+            &AnimatePacket {
+                entity_id: 50,
+                action: 99,
+            },
+            None,
+        );
+        assert!(level.entities[0].player_is_sleeping);
+        assert_eq!(level.entities[0].sleep_counter, counter);
+    }
+
+    #[test]
+    fn client_network_callback_forwards_animate() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        let swing = AnimatePacket {
+            entity_id: 50,
+            action: AnimatePacket::SWING,
+        };
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            cb.handle_animate(7, &swing);
+        }
+        // 自身玩家 Swing 被过滤
+        assert!(!level.entities[0].mob.swinging);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.handle_animate(7, &swing);
+        }
+        assert!(level.entities[0].mob.swinging);
+        assert_eq!(level.entities[0].mob.swing_time, -1);
         assert!(sink.sent.is_empty());
     }
 }

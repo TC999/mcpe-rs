@@ -8,6 +8,7 @@ use mc_world::entity::mob::MobLevel;
 use mc_world::entity::{EntityIdCounter, EntityLevel};
 use mc_world::entity_move::{EntityState, MoveResult};
 use mc_world::item_instance::ItemInstance;
+use mc_world::level::Level;
 use mc_world::phys::aabb::AABB;
 
 /// 记录型 MobLevel。
@@ -436,4 +437,150 @@ fn player_handle_entity_event_use_item_complete_and_mob_delegate() {
         "服务端 hurt 早退（dmg 0 <= lastHurt 0）"
     );
     assert_eq!(p.mob.health, 20);
+}
+#[test]
+fn bed_helpers_occupancy_direction_and_stand_up_search() {
+    use mc_world::bed;
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    level.set_tile_and_data(4, 64, 4, 26, 4); // occupied bed, direction 0
+    assert_eq!(bed::direction(level.get_data(4, 64, 4)), 0);
+    assert!(bed::is_occupied(level.get_data(4, 64, 4)));
+    assert_eq!(bed::find_stand_up_position(&level, 4, 64, 4, 0), None);
+    level.set_tile(3, 63, 3, 1);
+    level.set_tile(4, 63, 3, 1);
+    assert_eq!(
+        bed::find_stand_up_position(&level, 4, 64, 4, 0),
+        Some((3, 64, 3))
+    );
+    assert_eq!(
+        bed::find_stand_up_position(&level, 4, 64, 4, 1),
+        Some((4, 64, 3))
+    );
+    level.set_tile(3, 64, 3, 1);
+    assert_eq!(
+        bed::find_stand_up_position(&level, 4, 64, 4, 0),
+        Some((4, 64, 3)),
+        "blocked y-layer candidate is skipped"
+    );
+    bed::set_occupied(&mut level, 4, 64, 4, false);
+    assert_eq!(level.get_data(4, 64, 4), 0);
+    assert!(!bed::is_occupied(level.get_data(4, 64, 4)));
+    bed::set_occupied(&mut level, 4, 64, 4, true);
+    assert_eq!(level.get_data(4, 64, 4), 4);
+    // direction bits preserved while toggling occupancy
+    level.set_tile_and_data(5, 64, 5, 26, 2);
+    bed::set_occupied(&mut level, 5, 64, 5, true);
+    assert_eq!(level.get_data(5, 64, 5), 6);
+    bed::set_occupied(&mut level, 5, 64, 5, false);
+    assert_eq!(level.get_data(5, 64, 5), 2);
+}
+
+#[test]
+fn level_set_data_updates_metadata_only() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    level.set_tile_and_data(4, 64, 4, 26, 0);
+    assert!(level.set_data(4, 64, 4, 4));
+    assert_eq!(level.get_data(4, 64, 4), 4);
+    assert_eq!(level.get_tile(4, 64, 4), 26, "tile id unchanged");
+    assert!(!level.set_data(4, 64, 4, 4), "same value -> false");
+    assert!(!level.set_data(4, 200, 4, 4), "y out of range -> false");
+    assert!(!level.set_data(100, 64, 100, 4), "missing chunk -> false");
+}
+
+#[test]
+fn synched_flag_helpers_set_get_clear_and_dirty() {
+    use mc_world::entity::synched::{DataValue, SynchedEntityData};
+    let mut d = SynchedEntityData::new();
+    assert!(d.define(16, DataValue::Byte(0)));
+    let _ = d.pack_dirty();
+    assert!(!d.is_dirty());
+    assert!(!d.get_flag(16, 1));
+    d.set_flag(16, 1);
+    assert!(d.get_flag(16, 1));
+    assert_eq!(d.get_byte(16), 2, "flag 1 -> bit 1 (1 << 1)");
+    assert!(d.is_dirty());
+    let _ = d.pack_dirty();
+    assert!(!d.is_dirty());
+    d.set_flag(16, 1);
+    assert!(!d.is_dirty(), "already set -> no dirty");
+    d.clear_flag(16, 1);
+    assert!(!d.get_flag(16, 1));
+    assert_eq!(d.get_byte(16), 0);
+    assert!(d.is_dirty());
+    let _ = d.pack_dirty();
+    d.clear_flag(16, 1);
+    assert!(!d.is_dirty(), "already clear -> no dirty");
+    // out-of-range flag / missing id / non-integer item are ignored
+    d.set_flag(99, 1);
+    d.set_flag(16, 8);
+    assert!(!d.get_flag(16, 8));
+    assert!(d.define(5, DataValue::String("x".into())));
+    d.set_flag(5, 1);
+    assert!(!d.get_flag(5, 1));
+    // Short / Int items
+    assert!(d.define(1, DataValue::Short(0)));
+    d.set_flag(1, 3);
+    assert_eq!(d.get_short(1), 8);
+    assert!(d.get_flag(1, 3));
+    assert!(d.define(2, DataValue::Int(0)));
+    d.set_flag(2, 5);
+    assert_eq!(d.get_int(2), 32);
+    assert!(d.get_flag(2, 5));
+}
+
+#[test]
+fn player_stop_sleep_in_bed_clears_bed_and_finds_stand_up_position() {
+    use mc_world::entity::mob::player::{DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG, SLEEP_DURATION};
+    use mc_world::entity::synched::DataValue;
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    level.set_tile_and_data(4, 64, 4, 26, 4); // bed + OCCUPIED, direction 0
+    level.set_tile(3, 63, 3, 1); // solid ground at first stand-up candidate
+    let mut p = player();
+    p.player_is_sleeping = true;
+    p.bed_position = (4, 64, 4);
+    p.sleep_counter = 0;
+    p.all_players_sleeping = true;
+    // PLAYER_SLEEP_FLAG=1 → setFlag 置 bit 1（值 2）
+    p.mob.entity_data.set(
+        DATA_PLAYER_FLAGS_ID,
+        DataValue::Byte(1i8 << PLAYER_SLEEP_FLAG),
+    );
+    p.mob.entity.set_size(0.2, 0.2);
+    p.mob.entity.height_offset = 0.1;
+    // not sleeping -> no-op (bed data untouched)
+    let mut q = player();
+    q.stop_sleep_in_bed(&mut level, false, false, false);
+    assert_eq!(level.get_data(4, 64, 4), 4);
+    // wake: forceful=false, updateLevelList=false, saveRespawnPoint=false
+    p.stop_sleep_in_bed(&mut level, false, false, false);
+    assert!(!p.player_is_sleeping);
+    assert!(!p.all_players_sleeping);
+    assert_eq!(p.sleep_counter, SLEEP_DURATION as i16);
+    assert_eq!(
+        level.get_data(4, 64, 4),
+        0,
+        "setOccupied(false) clears bit 4"
+    );
+    let e = &p.mob.entity;
+    assert_eq!((e.x, e.y, e.z), (3.5, 64.0 + 1.62 + 0.1, 3.5));
+    assert_eq!(e.height_offset, 1.62);
+    assert_eq!((e.bb_width, e.bb_height), (0.6, 1.8));
+    assert_eq!(p.respawn_position(), (3, 64, 3));
+    assert!(p.has_respawn_position());
+    let flags = p.mob.entity_data.get_byte(DATA_PLAYER_FLAGS_ID);
+    assert_eq!(
+        flags & (PLAYER_SLEEP_FLAG as i8),
+        0,
+        "PLAYER_SLEEP_FLAG cleared"
+    );
+    // forceful=true -> sleepCounter = 0
+    p.player_is_sleeping = true;
+    p.bed_position = (4, 64, 4);
+    p.sleep_counter = 50;
+    p.stop_sleep_in_bed(&mut level, true, false, false);
+    assert_eq!(p.sleep_counter, 0);
+    assert!(!p.player_is_sleeping);
 }

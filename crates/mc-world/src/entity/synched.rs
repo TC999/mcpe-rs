@@ -13,7 +13,8 @@
 //! - 源 `set` 用 `itemsById[id]`（`map::operator[]`）会插入空指针项，后续 `packAll` 会解引用空指针；
 //!   Rust 对不存在的 id 直接忽略；
 //! - 源 `unpack` 遇到未知 type 会把 NULL 压入列表，`assignValues` 解引用会崩；Rust 在此停止解析；
-//! - 源 `setFlag/clearFlag/getFlag` 依赖 C++ 模板强转，本卡只移植 codec 与 define/get/set。
+//! - 源 `setFlag/clearFlag/getFlag` 依赖 C++ 模板强转；Rust 仅对 Byte/Short/Int 项生效，
+//!   其它类型/越界位忽略（安全等价，PORT-NET-077 补移植）。
 
 use crate::item_instance::ItemInstance;
 use crate::pos::Pos;
@@ -225,6 +226,90 @@ impl SynchedEntityData {
         };
         if item.data.type_id() == value.type_id() && item.data != value {
             item.data = value;
+            item.dirty = true;
+            self.is_dirty = true;
+        }
+    }
+
+    /// 源 `SynchedEntityData::setFlag(id, flag)`（SynchedEntityData.h:193-202）：
+    /// 置位后若 flag 位变化则标记对应项与整体为脏（PORT-NET-077）。
+    /// 差异：源为模板 `<T>` 位运算；Rust 只对 Byte/Short/Int 项生效，其它类型/越界位忽略。
+    pub fn set_flag(&mut self, id: i32, flag: i32) {
+        self.write_flag(id, flag, true);
+    }
+
+    /// 源 `SynchedEntityData::clearFlag(id, flag)`（SynchedEntityData.h:203-212）。
+    pub fn clear_flag(&mut self, id: i32, flag: i32) {
+        self.write_flag(id, flag, false);
+    }
+
+    /// 源 `SynchedEntityData::getFlag(id, flag)`（SynchedEntityData.h:213-218）。
+    pub fn get_flag(&self, id: i32, flag: i32) -> bool {
+        match self.items.get(&id) {
+            Some(DataItem {
+                data: DataValue::Byte(v),
+                ..
+            }) => (0..8).contains(&flag) && (*v & (1i8 << flag)) != 0,
+            Some(DataItem {
+                data: DataValue::Short(v),
+                ..
+            }) => (0..16).contains(&flag) && (*v & (1i16 << flag)) != 0,
+            Some(DataItem {
+                data: DataValue::Int(v),
+                ..
+            }) => (0..32).contains(&flag) && (*v & (1i32 << flag)) != 0,
+            _ => false,
+        }
+    }
+
+    /// 源 `setFlag/clearFlag` 共用：值变化才标脏（源 :199-201 / :209-211）。
+    fn write_flag(&mut self, id: i32, flag: i32, value: bool) {
+        let Some(item) = self.items.get_mut(&id) else {
+            return;
+        };
+        let changed = match &mut item.data {
+            DataValue::Byte(v) => {
+                if !(0..8).contains(&flag) {
+                    return;
+                }
+                let mask = 1i8 << flag;
+                let old = (*v & mask) != 0;
+                if value {
+                    *v |= mask;
+                } else {
+                    *v &= !mask;
+                }
+                old != value
+            }
+            DataValue::Short(v) => {
+                if !(0..16).contains(&flag) {
+                    return;
+                }
+                let mask = 1i16 << flag;
+                let old = (*v & mask) != 0;
+                if value {
+                    *v |= mask;
+                } else {
+                    *v &= !mask;
+                }
+                old != value
+            }
+            DataValue::Int(v) => {
+                if !(0..32).contains(&flag) {
+                    return;
+                }
+                let mask = 1i32 << flag;
+                let old = (*v & mask) != 0;
+                if value {
+                    *v |= mask;
+                } else {
+                    *v &= !mask;
+                }
+                old != value
+            }
+            _ => false,
+        };
+        if changed {
             item.dirty = true;
             self.is_dirty = true;
         }

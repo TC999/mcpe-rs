@@ -2,7 +2,7 @@
 
 > 本文件是项目**唯一可信进度源**；更新规则见 [05-workflow.md](05-workflow.md) §4。
 > 状态图例：⬜ 未开始 / 🟡 进行中 / 🔵 待评审 / ✅ 已验收 / ⛔ 阻塞
-> 最后更新：2026-12-25（**M5 推进中**：PORT-NET-054 登录闭环 + PORT-NET-055/056 handle_ready/实体加包 + PORT-NET-057/058 服务端与客户端 onDisconnect 清理 + PORT-NET-059 客户端 SetTime/HurtArmor/SetHealth + PORT-NET-060 SetSpawnPosition/Level spawn + PORT-NET-061 服务端登录 Success（ServerPlayer/pending/StartGame）+ PORT-NET-062 客户端 AdventureSettings + PORT-NET-063 服务端 RequestChunk/ChunkData + PORT-NET-064 服务端 MovePlayer + PORT-NET-065 服务端 PlayerEquipment/PlayerArmorEquipment 完成；golden files=203；分支 m4/singleplayer-core-loop）
+> 最后更新：2026-12-25（**M5 推进中**：PORT-NET-054 登录闭环 + PORT-NET-055/056 handle_ready/实体加包 + PORT-NET-057/058 服务端与客户端 onDisconnect 清理 + PORT-NET-059 客户端 SetTime/HurtArmor/SetHealth + PORT-NET-060 SetSpawnPosition/Level spawn + PORT-NET-061 服务端登录 Success（ServerPlayer/pending/StartGame）+ PORT-NET-062 客户端 AdventureSettings + PORT-NET-063 服务端 RequestChunk/ChunkData + PORT-NET-064 服务端 MovePlayer + PORT-NET-065 服务端 PlayerEquipment/PlayerArmorEquipment + PORT-NET-066 客户端 Message/Chat 消息队列完成；golden files=203；分支 m4/singleplayer-core-loop）
 
 ## 总览
 
@@ -13,7 +13,7 @@
 | M2 | 世界生成 + 基础方块 + 物理 | 🔵 待评审 | Feature 层 12/12 + AABB/Vec3 几何层完成 |
 | M3 | 渲染管线 + 单机可走可放方块 | 🟡 进行中 | **可对拍逻辑全部完成**：渲染 001~020 + CLIENT-001~103（GUI 全栈 + 容器屏全套 + 配方 + 实体/模型/分块剔除 + 方块几何全链路 + AO/UV + 雾色/日循环 + 区块脏标记/排序/范围）；剩余仅**平台层窗口（winit）+ 触摸事件泵**——新增依赖需按 AGENTS.md §4 请示，AI 不自主引入 |
 | M4 | 单人核心循环 | 🟡 进行中 | PORT-WORLD-025 物品核心完成（95 普通 + 8 特殊 TileItem + 81 默认补全 = 184 项注册表 + 657 behavior 用例全对拍）；下一步 026 ItemInstance / 027 FillingContainer |
-| M5 | 联机 | 🟡 进行中 | PORT-NET-001..065：BitStream + 全部包 codec + createPacket + NetEventCallback + 客户端/服务端处理器子集 + ADR-002（自研 RakNet 子集）+ 阶段 3 UDP/RakNetInstance 接线（握手/可靠性/心跳/广播/登录闭环 + 登录 Success ServerPlayer/pending/StartGame + RequestChunk→ChunkData + MovePlayer 更新/转发 + PlayerEquipment/PlayerArmorEquipment 更新/转发 + Ready→SetTime+AddPlayer/AddMob/AddItemEntity/服务端+客户端 onDisconnect 清理/SetTime+HurtArmor+SetHealth/SetSpawnPosition/AdventureSettings）；下一步 NET-066 服务端 RemoveBlock 或客户端 Message/Chat 记录 |
+| M5 | 联机 | 🟡 进行中 | PORT-NET-001..066：BitStream + 全部包 codec + createPacket + NetEventCallback + 客户端/服务端处理器子集 + ADR-002（自研 RakNet 子集）+ 阶段 3 UDP/RakNetInstance 接线（握手/可靠性/心跳/广播/登录闭环 + 登录 Success ServerPlayer/pending/StartGame + RequestChunk→ChunkData + MovePlayer 更新/转发 + PlayerEquipment/PlayerArmorEquipment 更新/转发 + Message/Chat 消息队列 + Ready→SetTime+AddPlayer/AddMob/AddItemEntity/服务端+客户端 onDisconnect 清理/SetTime+HurtArmor+SetHealth/SetSpawnPosition/AdventureSettings）；下一步 NET-067 服务端 RemoveBlock 或客户端 LevelEvent/TileEvent |
 | M6 | 平台铺开 + 性能达标 | ⬜ 未开始 | 章程 S4/S5 |
 
 ## 模块进度
@@ -31,7 +31,7 @@
 | 实体/AI | mc-world | ⬜ | - | - | - | slotmap 模型 |
 | 实体/AI | mc-world | 🟡 | PORT-WORLD-033 | - | 18+14 | **Entity 基座 + Mob 战斗核心完成**（033：health/hurt 完整链/无敌帧差值结算/knockback/heal/die/causeFallDamage/baseTick 扩展/airSupply 水下/NBT）；034 动画/travel/AI、Player/怪物/动物/存档待开 |
 | 存档读写 | mc-world | ⬜ | - | - | - | L0 round-trip |
-| RakNet 传输 | mc-net | 🟡 | PORT-NET-065 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）+ `ClientNetworkCallback` + `ServerNetworkCallback`/`handle_login`（版本校验 + LoginStatus + Success: ServerPlayer/pending/抬升/moveTo/StartGame）+ `handle_ready`/`onReady_ClientGeneration`（SetTime/AddPlayer/护甲/广播/getAddPacketFromEntity Mob+ItemEntity）+ 服务端 RequestChunk→ChunkData + MovePlayer（Level::get_entity_mut + lerp_to + 清零速度 + send_except）+ PlayerEquipment/PlayerArmorEquipment（库存槽 9 + fill_in 护甲 + send_except）+ 客户端 LoginStatus 闭环 + 服务端 `on_disconnect` 清理 + 客户端 `on_disconnect` 清理 + 客户端 SetTime/HurtArmor/SetHealth（含 Player::hurt_to）+ 客户端 SetSpawnPosition（Level spawn_x/y/z + in_range）+ 客户端 AdventureSettings（Level.adventure_settings + fill_in）；更多包处理待接 |
+| RakNet 传输 | mc-net | 🟡 | PORT-NET-066 | - | - | ADR-002 阶段 1/2 完成（34 组 golden）；阶段 3 接线中：`UdpTransport` + `UdpRakPeer`（握手 + 可靠性最小状态机 + 用户数据 + 分片/重组 + NAK 收发 + per-remote 多连接 + Update 心跳/握手超时/ping 调度 + CONNECTED_PING/PONG + 多消息打包 + AckTimeout/IsDeadConnection → CONNECTION_LOST）+ `RakNetInstance` 端到端（host/connect/announce/run_events + ReadyPacket 单播/广播）+ `ClientNetworkCallback` + `ServerNetworkCallback`/`handle_login`（版本校验 + LoginStatus + Success: ServerPlayer/pending/抬升/moveTo/StartGame）+ `handle_ready`/`onReady_ClientGeneration`（SetTime/AddPlayer/护甲/广播/getAddPacketFromEntity Mob+ItemEntity）+ 服务端 RequestChunk→ChunkData + MovePlayer（Level::get_entity_mut + lerp_to + 清零速度 + send_except）+ PlayerEquipment/PlayerArmorEquipment（库存槽 9 + fill_in 护甲 + send_except）+ 客户端 Message/Chat 消息队列（新在前、30 上限、Client message 前缀）+ 客户端 LoginStatus 闭环 + 服务端 `on_disconnect` 清理 + 客户端 `on_disconnect` 清理 + 客户端 SetTime/HurtArmor/SetHealth（含 Player::hurt_to）+ 客户端 SetSpawnPosition（Level spawn_x/y/z + in_range）+ 客户端 AdventureSettings（Level.adventure_settings + fill_in）；更多包处理待接 |
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
@@ -2137,3 +2137,15 @@
 | 测试 | `mc-net --lib` **204/204**（新增 3）；`raknet_instance_handlers` **12/12**（新增 `equipment_packets_update_player_and_redispatches`）；`cargo test -p mc-net` 全绿 |
 | 差异 | `getPlayer` 以 `level.entities` 遍历表达（同既有 get_player）；日志/LOGW 不建模；库存 clearSlot/replaceSlot 经 `inventory.base`（FillingContainer） |
 | 后续 | PORT-NET-066：客户端 Message/Chat 记录或服务端 RemoveBlock 处理 |
+
+---
+
+## M5 证据（PORT-NET-066 · 客户端 Message / Chat 消息队列，L1 集成测试）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | ADR-002 阶段 3：`ClientSideNetworkHandler::handle_message`（源 :171-177）/ `handle_chat`（源 :885-890）+ `Gui::addMessage` 队列部分（Gui.cpp:234-254）+ `displayClientMessage` 前缀（Gui.cpp:262-266）+ `ClientNetworkCallback` 转发 |
+| 行为 | Message → `messages.insert(0, msg)`；Chat → 插入 `"Client message: " + msg`；`while len > 30 { pop() }`（丢最旧）；两个 handler 均无 level 依赖 |
+| 测试 | `mc-net --lib` **207/207**（新增 3）；`raknet_instance_handlers` **13/13**（新增 `client_message_and_chat_after_login`）；`cargo test -p mc-net` 全绿 |
+| 差异 | 字体宽度折行、`if (!minecraft->font) return;` 守卫、`GuiMessage.ticks` 未建模（mc-net 无 font；mc-client `hud::add_message` 已有独立折行实现） |
+| 后续 | PORT-NET-067：服务端 RemoveBlock 处理或客户端 LevelEvent/TileEvent |

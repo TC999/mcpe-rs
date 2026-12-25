@@ -127,6 +127,16 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler.handle_adventure_settings(level, packet);
     }
+
+    /// 源 `ClientSideNetworkHandler::handle(MessagePacket*)`（:171-177）。
+    fn handle_message(&mut self, _source: u64, packet: &MessagePacket) {
+        self.handler.handle_message(packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(ChatPacket*)`（:885-890）。
+    fn handle_chat(&mut self, _source: u64, packet: &ChatPacket) {
+        self.handler.handle_chat(packet);
+    }
 }
 
 /// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
@@ -165,6 +175,9 @@ pub struct ClientSideNetworkHandler {
     /// 源 `minecraft->setScreen(new DisconnectionScreen(text))`（:122-133）的文本侧记录：
     /// 仅 LoginStatus 失败时写入；UI 未移植（差异登记）。
     pub disconnection_message: Option<String>,
+    /// 源 `Gui::guiMessages`（Gui.cpp:234-254）：新消息在索引 0，最多 30 条。
+    /// MessagePacket（`gui.addMessage`）与 ChatPacket（`gui.displayClientMessage` → `"Client message: "` 前缀）共用。
+    pub messages: Vec<String>,
 }
 
 impl Default for ClientSideNetworkHandler {
@@ -185,6 +198,7 @@ impl ClientSideNetworkHandler {
             request_next_chunk_index_list: Vec::new(),
             chunks_loaded: Vec::new(),
             disconnection_message: None,
+            messages: Vec::new(),
         };
         h.clear_chunks_loaded();
         h
@@ -425,6 +439,26 @@ impl ClientSideNetworkHandler {
             return;
         };
         packet.fill_in(&mut level.adventure_settings);
+    }
+
+    /// 源 `Gui::addMessage`（Gui.cpp:234-254）的队列部分：新消息插入最前，超过 30 条丢弃最旧（`pop_back`）。
+    /// 差异：字体宽度折行、`if (!minecraft->font) return;` 守卫、`GuiMessage.ticks` 未建模（GUI 层职责）。
+    fn push_gui_message(&mut self, message: String) {
+        self.messages.insert(0, message);
+        while self.messages.len() > 30 {
+            self.messages.pop();
+        }
+    }
+
+    /// 源 `handle(MessagePacket*)`（ClientSideNetworkHandler.cpp:171-177）：`minecraft->gui.addMessage(packet->message)`。
+    pub fn handle_message(&mut self, packet: &MessagePacket) {
+        self.push_gui_message(packet.message.clone());
+    }
+
+    /// 源 `handle(ChatPacket*)`（:885-890）：`minecraft->gui.displayClientMessage(packet->message)` →
+    /// `addMessage("Client message: " + message)`（Gui.cpp:262-266）。
+    pub fn handle_chat(&mut self, packet: &ChatPacket) {
+        self.push_gui_message(format!("Client message: {}", packet.message));
     }
 
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载区块直接
@@ -1249,6 +1283,72 @@ mod tests {
         assert!(level.adventure_settings.immutable_world);
         assert!(!level.adventure_settings.do_tick_time);
         assert!(level.adventure_settings.show_name_tags);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn message_and_chat_append_to_gui_queue_newest_first() {
+        let mut h = ClientSideNetworkHandler::new();
+        h.handle_message(&MessagePacket {
+            message: "Hello".to_string(),
+        });
+        assert_eq!(h.messages, vec!["Hello".to_string()]);
+        h.handle_message(&MessagePacket {
+            message: "joined".to_string(),
+        });
+        h.handle_chat(&ChatPacket {
+            message: "world".to_string(),
+            is_system: false,
+        });
+        // 新消息在索引 0；Chat 带 "Client message: " 前缀
+        assert_eq!(
+            h.messages,
+            vec![
+                "Client message: world".to_string(),
+                "joined".to_string(),
+                "Hello".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn message_queue_caps_at_thirty_dropping_oldest() {
+        let mut h = ClientSideNetworkHandler::new();
+        for i in 0..31 {
+            h.handle_message(&MessagePacket {
+                message: format!("m{i}"),
+            });
+        }
+        assert_eq!(h.messages.len(), 30);
+        assert_eq!(h.messages[0], "m30");
+        assert_eq!(h.messages[29], "m1");
+        assert!(!h.messages.iter().any(|s| s == "m0"), "最旧的 m0 被丢弃");
+    }
+
+    #[test]
+    fn client_network_callback_forwards_message_and_chat() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.handle_message(
+                7,
+                &MessagePacket {
+                    message: "Hi".to_string(),
+                },
+            );
+            cb.handle_chat(
+                7,
+                &ChatPacket {
+                    message: "yo".to_string(),
+                    is_system: false,
+                },
+            );
+        }
+        assert_eq!(
+            handler.messages,
+            vec!["Client message: yo".to_string(), "Hi".to_string()]
+        );
         assert!(sink.sent.is_empty());
     }
 }

@@ -13,7 +13,7 @@ use crate::packet::*;
 use mc_core::consts::{NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION, NETWORK_PROTOCOL_VERSION};
 use mc_core::random::Random;
 use mc_world::entity::item::ItemEntity;
-use mc_world::entity::mob::player::Player;
+use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::mob::{Mob, MobLevel};
 use mc_world::game_mode::GameMode;
 use mc_world::item_instance::ItemInstance;
@@ -562,6 +562,64 @@ impl ServerSideNetworkHandler {
         }
     }
 
+    /// 源 `handle(const RakNetGUID& source, SetHealthPacket* packet)`（ServerSideNetworkHandler.cpp:630-643）：
+    /// 遍历 `level->players` 找 `owner == source`（命中即 break）：
+    /// `if (packet->health <= -32) { diff = health - HEALTH_MODIFY_OFFSET(-64);
+    ///   if (diff > 0) p->hurt(NULL, diff); else if (diff < 0) p->heal(-diff); }`
+    ///
+    /// 映射：
+    /// - `p->hurt(NULL, diff)`：source == NULL → 非敌对（无难度调整）→ Rust
+    ///   `Player::hurt(diff, false, Difficulty::Normal, &mut ServerMobLevel, random)`；
+    ///   服务端 hurt 链的广播经 `ServerMobLevel` → `send_all(EntityEventPacket)`；
+    /// - `p->heal(-diff)`：源继承 `Mob::heal` → Rust `mob.heal(-diff)`；
+    /// - `spawn_at_location`：收集后按玩家坐标 `spawn_item` 落盘并设 `throw_time = 10`
+    ///   （当前 `death_loot()` 恒 0 → 实际无掉落，差异同 PORT-WORLD-039）。
+    ///
+    /// 差异登记：
+    /// - 源未检查 `level` 为空（直接循环 `level->players`，NULL 为 UB）；Rust `level?` 安全 no-op；
+    /// - 源 `Player::hurt` 在 `isSleeping() && !isClientSide` 时 `stopSleepInBed(true,true,false)`
+    ///   未移植（睡眠系统差异，PORT-WORLD-036 登记）；
+    /// - source == NULL 时不进入难度调整分支（Rust is_hostile=false）。
+    pub fn handle_set_health(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &SetHealthPacket,
+        sink: &mut dyn ServerPacketSink,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level.entities.iter().position(|p| p.owner == source) else {
+            return;
+        };
+        if packet.health > -32 {
+            return;
+        }
+        let diff = packet.health - SetHealthPacket::HEALTH_MODIFY_OFFSET;
+        if diff > 0 {
+            let entity_id = level.entities[idx].mob.entity.entity_id;
+            let pos = (
+                level.entities[idx].mob.entity.x,
+                level.entities[idx].mob.entity.y,
+                level.entities[idx].mob.entity.z,
+            );
+            let spawns = {
+                let mut mob_level = ServerMobLevel::new(sink, entity_id);
+                level.entities[idx].hurt(diff, false, Difficulty::Normal, &mut mob_level, random);
+                mob_level.spawns
+            };
+            for (item_id, count, aux) in spawns {
+                let item_idx = level.spawn_item(pos.0, pos.1, pos.2, item_id, count, aux, random);
+                level.item_entities[item_idx].throw_time = 10;
+            }
+        } else if diff < 0 {
+            // 源 `p->heal(-diff)`（Player 继承 Mob::heal）
+            level.entities[idx].mob.heal(-diff);
+        }
+    }
+
     /// 源 `handle(const RakNetGUID& source, PlayerEquipmentPacket* packet)`（ServerSideNetworkHandler.cpp:414-439）：
     /// `if (!level) return;` → `player = getPlayer(source)` 未命中 return → `rakPeer->GetMyGUID() == player->owner` return →
     /// `slot = Inventory::MAX_SELECTION_SIZE(9)`：`itemId == 0` → `clearSlot(slot)`，否则 `ItemInstance(itemId, 128, aux)`
@@ -814,6 +872,18 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
             packet,
             &mut *self.sink,
             self.is_creative,
+            &mut self.event_random,
+        );
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(SetHealthPacket*)`（:630-643）。
+    fn handle_set_health(&mut self, source: u64, packet: &SetHealthPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_set_health(
+            level,
+            source,
+            packet,
+            &mut *self.sink,
             &mut self.event_random,
         );
     }
@@ -2353,5 +2423,151 @@ mod tests {
         assert_eq!(sink.all.len(), 2);
         assert!(matches!(&sink.all[0], Packet::UpdateBlock(u) if u.x == 4 && u.block_id == 0));
         assert!(matches!(&sink.all[1], Packet::UpdateBlock(u) if u.x == 5 && u.block_id == 0));
+    }
+
+    #[test]
+    fn handle_set_health_hurts_when_diff_positive_and_threshold() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        // 源未判空 level（NULL 为 UB）→ Rust 安全 no-op（差异登记）
+        h.handle_set_health(
+            None,
+            11,
+            &SetHealthPacket { health: -59 },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, 20);
+        // source 未命中 → no-op
+        h.handle_set_health(
+            Some(&mut level),
+            99,
+            &SetHealthPacket { health: -59 },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, 20);
+        assert!(sink.all.is_empty());
+        // health > -32 → 忽略（-31 / 0 / 20）
+        for hp in [-31, 0, 20] {
+            h.handle_set_health(
+                Some(&mut level),
+                11,
+                &SetHealthPacket { health: hp },
+                &mut sink,
+                &mut rng,
+            );
+        }
+        assert_eq!(level.entities[0].mob.health, 20);
+        assert!(sink.all.is_empty());
+        // health == -32 → diff = 32 > 0 → hurt(NULL, 32)：20-32 = -12 → HURT + DEATH 广播
+        h.handle_set_health(
+            Some(&mut level),
+            11,
+            &SetHealthPacket { health: -32 },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, -12);
+        assert_eq!(
+            level.entities[0].mob.invulnerable_time,
+            level.entities[0].mob.invulnerable_duration
+        );
+        assert_eq!(
+            sink.all,
+            vec![
+                Packet::EntityEvent(EntityEventPacket {
+                    entity_id: 50,
+                    event_id: 2,
+                }),
+                Packet::EntityEvent(EntityEventPacket {
+                    entity_id: 50,
+                    event_id: 3,
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn handle_set_health_heals_when_diff_negative_and_ignores_zero() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.mob.health = 5;
+        p.mob.invulnerable_time = 0;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        // health == -64 → diff = 0 → 不 hurt 不 heal
+        h.handle_set_health(
+            Some(&mut level),
+            11,
+            &SetHealthPacket { health: -64 },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, 5);
+        assert_eq!(level.entities[0].mob.invulnerable_time, 0);
+        // health = -70 → diff = -6 → heal(6) → 11；invulnerable_time = duration/2
+        h.handle_set_health(
+            Some(&mut level),
+            11,
+            &SetHealthPacket { health: -70 },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, 11);
+        assert_eq!(
+            level.entities[0].mob.invulnerable_time,
+            level.entities[0].mob.invulnerable_duration / 2
+        );
+        assert!(sink.all.is_empty(), "heal no broadcast");
+        // heal 上限 20：-100 → diff=-36 → heal(36) → clamp 20
+        h.handle_set_health(
+            Some(&mut level),
+            11,
+            &SetHealthPacket { health: -100 },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, 20);
+        // 死亡后 heal 早退（Mob::heal health<=0 return）
+        level.entities[0].mob.health = 0;
+        h.handle_set_health(
+            Some(&mut level),
+            11,
+            &SetHealthPacket { health: -70 },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, 0);
+    }
+
+    #[test]
+    fn server_network_callback_forwards_set_health() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.handle_set_health(11, &SetHealthPacket { health: -59 });
+        }
+        assert_eq!(level.entities[0].mob.health, 15);
+        assert_eq!(
+            sink.all,
+            vec![Packet::EntityEvent(EntityEventPacket {
+                entity_id: 50,
+                event_id: 2,
+            })]
+        );
     }
 }

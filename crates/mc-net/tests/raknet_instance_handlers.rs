@@ -6,10 +6,11 @@ use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, Pa
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     adventure_flags, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
-    AdventureSettingsPacket, ChatPacket, ChunkDataPacket, HurtArmorPacket, LoginPacket,
-    LoginStatusPacket, MessagePacket, MovePlayerPacket, Packet, PlayerArmorEquipmentPacket,
-    PlayerEquipmentPacket, ReadyPacket, RequestChunkPacket, SetEntityDataPacket,
-    SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
+    AdventureSettingsPacket, ChatPacket, ChunkDataPacket, HurtArmorPacket, LevelEventPacket,
+    LoginPacket, LoginStatusPacket, MessagePacket, MovePlayerPacket, Packet,
+    PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RequestChunkPacket,
+    SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket,
+    SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -1834,4 +1835,99 @@ fn client_set_entity_motion_after_login() {
     assert!((e.xd - 0.5).abs() < 1e-6);
     assert!((e.yd - -0.25).abs() < 1e-6);
     assert!((e.zd - 1.25).abs() < 1e-6);
+}
+
+#[test]
+fn client_level_event_all_players_sleeping_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧本机玩家（实体 id 50）
+    let mut client_level = Level::new();
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    me.sleep_counter = 7;
+    client_level.add_player(me);
+
+    // 登录后 server 单播 LevelEvent(ALL_PLAYERS_SLEEPING=9800)
+    server_inst.send_to(
+        2002,
+        &Packet::LevelEvent(LevelEventPacket {
+            event_id: 9800,
+            x: 0,
+            y: 0,
+            z: 0,
+            data: 0,
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            cb.local_player_entity_id = Some(50);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.entities[0].all_players_sleeping {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "client should apply ALL_PLAYERS_SLEEPING: {:?} {}",
+        client_level.entities[0].all_players_sleeping, client_level.entities[0].sleep_counter
+    );
+    assert_eq!(client_level.entities[0].sleep_counter, 0);
+    assert!(client_level.entities[0].all_players_sleeping);
 }

@@ -24,6 +24,8 @@ use mc_world::tile_table::transform_to_valid_block_id;
 pub const CHUNK_CACHE_WIDTH: i32 = 16;
 /// 源 `NumRequestChunks = CHUNK_CACHE_WIDTH * CHUNK_CACHE_WIDTH`（ClientSideNetworkHandler.h:100）。
 pub const NUM_REQUEST_CHUNKS: i32 = CHUNK_CACHE_WIDTH * CHUNK_CACHE_WIDTH;
+/// 源 `LevelEvent::ALL_PLAYERS_SLEEPING`（LevelEvent.h:24）。
+pub const ALL_PLAYERS_SLEEPING: i32 = 9800;
 
 /// 源 `IRakNetInstance::send(Packet&)` 的最小等价（本卡只需发包）。
 pub trait PacketSink {
@@ -148,6 +150,13 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
     fn handle_set_entity_motion(&mut self, _source: u64, packet: &SetEntityMotionPacket) {
         let level = self.level.as_deref_mut();
         self.handler.handle_set_entity_motion(level, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(LevelEventPacket*)`（:437-445）。
+    fn handle_level_event(&mut self, _source: u64, packet: &LevelEventPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_level_event(level, self.local_player_entity_id, packet);
     }
 }
 
@@ -485,6 +494,32 @@ impl ClientSideNetworkHandler {
         };
         // 源 Entity.cpp:775-780：xd/yd/zd 直接赋值
         entity.lerp_motion(packet.xd, packet.yd, packet.zd);
+    }
+
+    /// 源 `handle(LevelEventPacket*)`（ClientSideNetworkHandler.cpp:437-445）：
+    /// `if (!level) return;` → `eventId == LevelEvent::ALL_PLAYERS_SLEEPING` →
+    /// `minecraft->player->setAllPlayersSleeping()`；否则 `minecraft->level->levelEvent(NULL, eventId, x, y, z, data)`。
+    ///
+    /// 差异：Rust Level 无 `LevelListener` 注册机制（headless 无监听者），else 分支等价空操作；
+    /// `minecraft->player` 以 `local_player_entity_id` 查找，缺失时不动作（源无空指针守卫）。
+    pub fn handle_level_event(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &LevelEventPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        if packet.event_id as i32 != ALL_PLAYERS_SLEEPING {
+            // 源 `minecraft->level->levelEvent(NULL, ...)`：遍历 `_listeners` 回调；
+            // Rust Level 无 listener 注册机制（headless 无监听者）→ 空操作（差异登记）。
+            return;
+        }
+        if let Some(player) = Self::local_player_mut(level, local_player_entity_id) {
+            // 源 Player.cpp:171-174：sleepCounter = 0; allPlayersSleeping = true;
+            player.set_all_players_sleeping();
+        }
     }
 
     /// 源 `Gui::addMessage`（Gui.cpp:234-254）的队列部分：新消息插入最前，超过 30 条丢弃最旧（`pop_back`）。
@@ -1601,6 +1636,71 @@ mod tests {
             );
         }
         assert_eq!(level.entities[0].mob.entity.xd, 0.5);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn level_event_all_players_sleeping_sets_local_player_flag() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.sleep_counter = 7;
+        level.add_player(me);
+        let pkt = LevelEventPacket {
+            event_id: ALL_PLAYERS_SLEEPING as i16,
+            x: 0,
+            y: 0,
+            z: 0,
+            data: 0,
+        };
+        // 源 :438 `if (!level) return;`
+        h.handle_level_event(None, Some(50), &pkt);
+        assert!(!level.entities[0].all_players_sleeping);
+        assert_eq!(level.entities[0].sleep_counter, 7);
+        // local None → 无动作
+        h.handle_level_event(Some(&mut level), None, &pkt);
+        assert!(!level.entities[0].all_players_sleeping);
+        assert_eq!(level.entities[0].sleep_counter, 7);
+        // 非 9800 事件：else 分支（Rust 无 listener）→ 无动作
+        h.handle_level_event(
+            Some(&mut level),
+            Some(50),
+            &LevelEventPacket {
+                event_id: 1000,
+                ..pkt.clone()
+            },
+        );
+        assert!(!level.entities[0].all_players_sleeping);
+        assert_eq!(level.entities[0].sleep_counter, 7);
+        // 命中：sleepCounter = 0; allPlayersSleeping = true
+        h.handle_level_event(Some(&mut level), Some(50), &pkt);
+        assert!(level.entities[0].all_players_sleeping);
+        assert_eq!(level.entities[0].sleep_counter, 0);
+    }
+
+    #[test]
+    fn client_network_callback_forwards_level_event() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            cb.handle_level_event(
+                7,
+                &LevelEventPacket {
+                    event_id: ALL_PLAYERS_SLEEPING as i16,
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    data: 0,
+                },
+            );
+        }
+        assert!(level.entities[0].all_players_sleeping);
+        assert_eq!(level.entities[0].sleep_counter, 0);
         assert!(sink.sent.is_empty());
     }
 }

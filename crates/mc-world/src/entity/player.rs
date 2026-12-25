@@ -102,6 +102,10 @@ pub struct Player {
     pub has_respawn_position: bool,
     pub bed_position: (i32, i32, i32),
     pub player_is_sleeping: bool,
+    /// 源 `short sleepCounter`（Player.h:188）。
+    pub sleep_counter: i16,
+    /// 源 `bool allPlayersSleeping`（Player.h:195）。
+    pub all_players_sleeping: bool,
     /// 源 `RakNet::RakNetGUID owner`（Player.h:179）：多人唯一的客户端标识；
     /// 线上/比较只用 `g`（`u64`）。单机默认 0。
     pub owner: u64,
@@ -138,6 +142,8 @@ impl Player {
             has_respawn_position: false,
             bed_position: (0, 0, 0),
             player_is_sleeping: false,
+            sleep_counter: 0,
+            all_players_sleeping: false,
             owner: 0,
         };
         // 源 :42 canRemove = false
@@ -185,6 +191,12 @@ impl Player {
     /// 源 `isSleeping()`（Player.cpp:72-74）：`return playerIsSleeping;`。
     pub fn is_sleeping(&self) -> bool {
         self.player_is_sleeping
+    }
+
+    /// 源 `setAllPlayersSleeping()`（Player.cpp:171-174）：`sleepCounter = 0; allPlayersSleeping = true;`。
+    pub fn set_all_players_sleeping(&mut self) {
+        self.sleep_counter = 0;
+        self.all_players_sleeping = true;
     }
 
     /// 源 `Player::resetPos(bool clearMore)`（Player.cpp:388-404）。

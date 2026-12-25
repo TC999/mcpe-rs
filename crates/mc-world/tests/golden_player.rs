@@ -398,3 +398,16 @@ fn hurt_to_matches_local_player() {
         "hurtTo 直接走 actuallyHurt，不经 hurtArmor"
     );
 }
+
+/// 源 `Player::setAllPlayersSleeping()`（Player.cpp:171-174；PORT-NET-069）。
+#[test]
+fn player_set_all_players_sleeping_resets_counter_and_sets_flag() {
+    let mut p = player();
+    // Player 构造默认值（Player.cpp:35-40）
+    assert_eq!(p.sleep_counter, 0);
+    assert!(!p.all_players_sleeping);
+    p.sleep_counter = 7;
+    p.set_all_players_sleeping();
+    assert_eq!(p.sleep_counter, 0);
+    assert!(p.all_players_sleeping);
+}

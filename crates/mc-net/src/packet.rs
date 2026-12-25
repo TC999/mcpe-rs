@@ -589,6 +589,12 @@ impl InteractPacket {
         p
     }
 }
+/// 源 `InteractPacket::Interact/Attack`（InteractPacket.h:9-10）。
+pub mod interact {
+    pub const INTERACT: i8 = 1;
+    pub const ATTACK: i8 = 2;
+}
+
 /// 源 `TilePos`（Explode 包的目标方块相对坐标）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TilePos {
@@ -2436,6 +2442,16 @@ impl UseItemPacket {
         if let Some(v) = bs.read_f32() {
             p.click_z = v;
         }
+        // 源 UseItemPacket.h:74-76：read 末尾由 itemId/itemData 构造 item。
+        p.item = ItemInstance::new(
+            p.item_id as i32,
+            if p.item_id == 0 && p.item_data == 0 {
+                0
+            } else {
+                1
+            },
+            p.item_data as i32,
+        );
         p
     }
 }

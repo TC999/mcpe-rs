@@ -204,6 +204,63 @@ impl Player {
         self.all_players_sleeping = true;
     }
 
+    /// 写回 carried item 到选中槽位（源 `inventory->getSelected()` 返回可修改指针；Rust get_selected 返回拷贝）。
+    /// `None` = 清空该选中槽位对应的 linked 槽（等价 `clearSlot(inventory->selected)`）。
+    pub fn set_carried_item(&mut self, item: Option<ItemInstance>) {
+        let selected = self.inventory.selected;
+        if let Some(&inv_slot) = self.inventory.base.linked_slots.get(selected as usize) {
+            if inv_slot >= 0 {
+                if let Some(slot) = self.inventory.base.items.get_mut(inv_slot as usize) {
+                    *slot = item;
+                }
+            }
+        }
+    }
+
+    /// 源 `Player::drop(ItemInstance* item, bool randomly)`（Player.cpp:515-549）：
+    /// `item == NULL || item.isNull()` 返回；在 `(x, y - 0.3 + getHeadHeight(), z)` 生成 ItemEntity，
+    /// `throwTime = 20 * 2`；randomly 时随机方向 0.5 速度（yd=0.2），否则按视角方向 0.3 + 随机扰动。
+    ///
+    /// 差异：`ItemEntity` 构造经 `Level::spawn_item`（`ItemEntity::new_at` 随机消耗顺序与源构造不同，
+    /// 既有差异）；随后覆盖 throw_time 与速度（源构造初始速度同样被覆盖）。
+    pub fn drop(
+        &mut self,
+        item: ItemInstance,
+        randomly: bool,
+        level: &mut Level,
+        random: &mut Random,
+    ) {
+        if item.is_null() {
+            return;
+        }
+        let x = self.mob.entity.x;
+        let y = self.mob.entity.y - 0.3 + self.head_height();
+        let z = self.mob.entity.z;
+        let idx = level.spawn_item(x, y, z, item.id, item.count, item.aux_value, random);
+        let ent = &mut level.item_entities[idx];
+        ent.throw_time = 20 * 2;
+        if randomly {
+            let pow = random.next_float() * 0.5;
+            let dir = random.next_float() * mth_pi() * 2.0;
+            ent.entity.xd = -mth_sin(dir) * pow;
+            ent.entity.zd = mth_cos(dir) * pow;
+            ent.entity.yd = 0.2;
+        } else {
+            let mut pow = 0.3f32;
+            let y_rot = self.mob.entity.y_rot / 180.0 * mth_pi();
+            let x_rot = self.mob.entity.x_rot / 180.0 * mth_pi();
+            ent.entity.xd = -mth_sin(y_rot) * mth_cos(x_rot) * pow;
+            ent.entity.zd = mth_cos(y_rot) * mth_cos(x_rot) * pow;
+            ent.entity.yd = -mth_sin(x_rot) * pow + 0.1;
+            pow = 0.02f32;
+            let dir = random.next_float() * mth_pi() * 2.0;
+            pow *= random.next_float();
+            ent.entity.xd += mth_cos(dir) * pow;
+            ent.entity.yd += (random.next_float() - random.next_float()) * 0.1;
+            ent.entity.zd += mth_sin(dir) * pow;
+        }
+    }
+
     /// 源 `getCarriedItem()->setAuxValue(aux)` 的可变等价（源 getCarriedItem 返回 inventory 内指针，:751-753）。
     pub fn set_carried_aux_value(&mut self, aux: i32) {
         let selected = self.inventory.selected;

@@ -6,12 +6,12 @@ use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, Pa
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     adventure_flags, player_action, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
-    AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket, EntityEventPacket,
-    HurtArmorPacket, LevelEventPacket, LoginPacket, LoginStatusPacket, MessagePacket,
-    MoveEntityPacketPosRot, MovePlayerPacket, Packet, PlayerActionPacket,
+    AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket, DropItemPacket,
+    EntityEventPacket, HurtArmorPacket, LevelEventPacket, LoginPacket, LoginStatusPacket,
+    MessagePacket, MoveEntityPacketPosRot, MovePlayerPacket, Packet, PlayerActionPacket,
     PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket,
-    RequestChunkPacket, RespawnPacket, SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket,
-    SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
+    RequestChunkPacket, RespawnPacket, SendInventoryPacket, SetEntityDataPacket,
+    SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -3311,4 +3311,180 @@ fn server_player_action_stop_sleeping_after_login() {
     let e = &level.entities[0].mob.entity;
     assert_eq!((e.x, e.y, e.z), (3.5, 64.0 + 1.62 + 0.1, 3.5));
     assert_eq!(level.entities[0].respawn_position(), (3, 64, 3));
+}
+#[test]
+fn server_drop_item_and_send_inventory_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // Ready(CLIENTGENERATION) -> server 将 pending player 加入 level
+    client_inst.send(
+        &Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }),
+        &mut client_peer,
+    );
+    let mut joined = false;
+    for tick in 0..600u32 {
+        let now = 20_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for _ in server_sink.except.drain(..) {}
+        if !level.entities.is_empty() {
+            joined = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(joined, "player entity should be added after Ready");
+    let eid = level.entities[0].mob.entity.entity_id;
+    server_sink.all.clear();
+
+    // client 发 DropItem(entity_id=eid, drop_type=1, item=264×2) -> p->drop(item, true)
+    client_inst.send(
+        &Packet::DropItem(DropItemPacket {
+            entity_id: eid,
+            drop_type: 1,
+            item: ItemInstance::new(264, 2, 0),
+        }),
+        &mut client_peer,
+    );
+    let mut dropped = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for (except_guid, _) in server_sink.except.drain(..) {
+            let _ = except_guid;
+        }
+        server_sink.all.clear();
+        if level.item_entities.len() == 1 {
+            dropped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(dropped, "server should drop item entity");
+    let e = &level.item_entities[0];
+    assert_eq!((e.item.id, e.item.count, e.item.aux_value), (264, 2, 0));
+    assert_eq!(e.throw_time, 40);
+    assert_eq!(e.entity.yd, 0.2, "dropType != 0 -> randomly");
+
+    // client 发 SendInventory(entity_id=eid, num_items=1, items=[265×3]) -> replace
+    client_inst.send(
+        &Packet::SendInventory(SendInventoryPacket {
+            entity_id: eid,
+            extra: 0,
+            num_items: 1,
+            items: vec![ItemInstance::new(265, 3, 0)],
+        }),
+        &mut client_peer,
+    );
+    let mut replaced = false;
+    for tick in 0..400u32 {
+        let now = 40_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb =
+                ServerNetworkCallback::new(&mut server_handler, &mut server_sink, Some(&mut level));
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        for (except_guid, _) in server_sink.except.drain(..) {
+            let _ = except_guid;
+        }
+        server_sink.all.clear();
+        if level.entities[0].inventory.base.get_item(9) == Some(ItemInstance::new(265, 3, 0)) {
+            replaced = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        replaced,
+        "server should replace inventory: {:?}",
+        level.entities[0].inventory.base.get_item(9)
+    );
 }

@@ -636,3 +636,42 @@ fn player_release_and_stop_using_item() {
     );
     assert!(q.use_item.is_null());
 }
+#[test]
+fn player_drop_spawns_item_entity_with_throw_time_and_velocity() {
+    let mut p = player();
+    p.mob.entity.y_rot = 0.0;
+    p.mob.entity.x_rot = 0.0;
+    let mut level = Level::new();
+    let mut rng = Random::new(1);
+    p.drop(ItemInstance::new(264, 3, 0), false, &mut level, &mut rng);
+    assert_eq!(level.item_entities.len(), 1);
+    let e = &level.item_entities[0];
+    assert_eq!((e.item.id, e.item.count, e.item.aux_value), (264, 3, 0));
+    assert_eq!(e.throw_time, 40, "20 * 2");
+    assert!((e.entity.x - p.mob.entity.x).abs() < 1e-6);
+    assert!((e.entity.y - (p.mob.entity.y - 0.3 + p.head_height())).abs() < 1e-6);
+    assert!((e.entity.z - p.mob.entity.z).abs() < 1e-6);
+    // y_rot=0,x_rot=0 directed drop: xd = cos(dir)*pow, zd = 0.3 + sin(dir)*pow, pow<=0.02
+    assert!(e.entity.xd.abs() < 0.03, "xd={}", e.entity.xd);
+    assert!((e.entity.zd - 0.3).abs() < 0.03, "zd={}", e.entity.zd);
+    assert!(
+        e.entity.yd > 0.0 && e.entity.yd < 0.2,
+        "yd=0.1+(r1-r2)*0.1: {}",
+        e.entity.yd
+    );
+    // randomly=true: yd=0.2, |xd|,|zd| <= 0.5
+    let mut p2 = player();
+    let mut level2 = Level::new();
+    let mut rng2 = Random::new(2);
+    p2.drop(ItemInstance::new(264, 1, 0), true, &mut level2, &mut rng2);
+    assert_eq!(level2.item_entities.len(), 1);
+    let e2 = &level2.item_entities[0];
+    assert_eq!(e2.throw_time, 40);
+    assert_eq!(e2.entity.yd, 0.2);
+    assert!(e2.entity.xd.abs() <= 0.5 + 1e-6);
+    assert!(e2.entity.zd.abs() <= 0.5 + 1e-6);
+    // null item -> no entity
+    let mut level3 = Level::new();
+    p.drop(ItemInstance::null(), false, &mut level3, &mut rng2);
+    assert!(level3.item_entities.is_empty());
+}

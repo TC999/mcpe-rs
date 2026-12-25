@@ -163,6 +163,8 @@ pub struct Mob {
     pub fall_time: f32,
     pub tilt: f32,
     pub o_tilt: f32,
+    /// 源 `Mob.h:191` 的 `Vec3 aimDirection`（PORT-NET-079）：使用物品/投掷方向。
+    pub aim_direction: (f32, f32, f32),
 }
 
 impl Mob {
@@ -225,6 +227,7 @@ impl Mob {
             fall_time: 0.0,
             tilt: 0.0,
             o_tilt: 0.0,
+            aim_direction: (0.0, 0.0, 0.0),
         };
         // 源 :76 blocksBuilding = true
         mob.entity.blocks_building = true;

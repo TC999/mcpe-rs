@@ -15,7 +15,7 @@ use mc_core::random::Random;
 use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::mob::{Mob, MobLevel};
-use mc_world::game_mode::GameMode;
+use mc_world::game_mode::{GameMode, ItemRef};
 use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
 use mc_world::level_data::GameType;
@@ -688,6 +688,317 @@ impl ServerSideNetworkHandler {
         }
     }
 
+    /// 源 `handle(const RakNetGUID& source, InteractPacket* packet)`（ServerSideNetworkHandler.cpp:452-471）：
+    /// `if (!level) return; Entity* src = level->getEntity(packet->sourceId);
+    ///  Entity* entity = level->getEntity(packet->targetId);
+    ///  if (src && entity && src->isPlayer()) { Player* player = (Player*)src;
+    ///    if (InteractPacket::Attack == action) { player->swing(); minecraft->gameMode->attack(player, entity); }
+    ///    if (InteractPacket::Interact == action) { player->swing(); minecraft->gameMode->interact(player, entity); }
+    ///    redistributePacket(packet, source); }`
+    ///
+    /// 映射 / 差异（PORT-NET-079）：
+    /// - `GameMode::attack`（GameMode.cpp:39-45）：`noPvP && target->isPlayer()` / `noPvM && target->isMob()`
+    ///   早退后 `player->attack(entity)`；Rust 在 handler 内实现其核心：`dmg = inventory.attack_damage()`；
+    ///   `dmg > 0` → 目标 Player：`Player::hurt(dmg, false, Normal, &mut ServerMobLevel, random)`
+    ///   （source=攻击者 Player 非 BaseEnemy/Arrow → 无难度调整）；目标 Mob：
+    ///   `Mob::hurt_base(dmg, Some(攻击者 x,z), &mut ServerMobLevel, random)`（= Mob::hurt(this,dmg)：
+    ///   hurtDir/knockback 由 source 坐标计算；击杀触发 die/广播经 ServerMobLevel）；
+    ///   目标 ItemEntity：`Entity::hurt(dmg)`（仅 markHurt，源基类同）；
+    ///   `item != NULL && target->isMob() && abilities.instabuild != true` → `item.hurt_enemy()` 写回 aux，
+    ///   `count <= 0` → `clearSlot(inventory.selected)`；
+    /// - `GameMode::interact` → `player->interact(entity)`：`entity->interact(this)`（Cow/Pig/Sheep/
+    ///   HangingEntity/PigZombie/TripodCamera 覆写）未移植 → 等价 false；`item->interactEnemy(mob)`
+    ///   （Item::interactEnemy 虚拟）未移植 → 无效果（差异登记；count<=0 clear 分支不可达）；
+    /// - `getEntity` 统一表 → Rust：src 必须在 players 表；target 按 players→mobs→item_entities 查找；
+    /// - `redistributePacket(packet, source)` → `send_except(packet.clone(), source)`（src&&entity&&src-is-player
+    ///   成立时必然执行，即使 action 不是 Attack/Interact）。
+    pub fn handle_interact(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        packet: &InteractPacket,
+        sink: &mut dyn ServerPacketSink,
+        random: &mut Random,
+    ) {
+        enum Target {
+            Player(usize),
+            Mob(usize),
+            Item(usize),
+        }
+        let Some(level) = level else {
+            return;
+        };
+        let Some(src_idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.source_id)
+        else {
+            return;
+        };
+        let target = if let Some(i) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.target_id)
+        {
+            Target::Player(i)
+        } else if let Some(i) = level
+            .mobs
+            .iter()
+            .position(|m| m.entity.entity_id == packet.target_id)
+        {
+            Target::Mob(i)
+        } else if let Some(i) = level
+            .item_entities
+            .iter()
+            .position(|e| e.entity.entity_id == packet.target_id)
+        {
+            Target::Item(i)
+        } else {
+            return;
+        };
+        if packet.action == crate::packet::interact::ATTACK {
+            // 源 `player->swing(); minecraft->gameMode->attack(player, entity);`
+            level.entities[src_idx].mob.swing();
+            let target_is_player = matches!(target, Target::Player(_));
+            let target_is_mob = matches!(target, Target::Mob(_));
+            let blocked = (level.adventure_settings.no_pvp && target_is_player)
+                || (level.adventure_settings.no_pvm && target_is_mob);
+            if !blocked {
+                let attack_dmg = level.entities[src_idx].inventory.attack_damage();
+                if attack_dmg > 0 {
+                    let ax = level.entities[src_idx].mob.entity.x;
+                    let az = level.entities[src_idx].mob.entity.z;
+                    match target {
+                        Target::Player(ti) => {
+                            let mut target_p = level.entities[ti].clone();
+                            let eid = target_p.mob.entity.entity_id;
+                            let mut ml = ServerMobLevel::new(sink, eid);
+                            target_p.hurt(attack_dmg, false, Difficulty::Normal, &mut ml, random);
+                            level.entities[ti] = target_p;
+                        }
+                        Target::Mob(mi) => {
+                            let mut m = level.mobs[mi].clone();
+                            let eid = m.entity.entity_id;
+                            let mut ml = ServerMobLevel::new(sink, eid);
+                            m.hurt_base(attack_dmg, Some((ax, az)), &mut ml, random);
+                            level.mobs[mi] = m;
+                        }
+                        Target::Item(ii) => {
+                            level.item_entities[ii].entity.hurt(attack_dmg);
+                        }
+                    }
+                    // 源 `ItemInstance* item = inventory->getSelected();
+                    // if (item != NULL && entity->isMob() && abilities.instabuild != true) {
+                    //   item->hurtEnemy((Mob*)entity); if (item->count <= 0) inventory->clearSlot(inventory->selected); }`
+                    if target_is_mob && !level.entities[src_idx].abilities.instabuild {
+                        if let Some(mut item) = level.entities[src_idx].inventory.get_selected() {
+                            item.hurt_enemy();
+                            let aux = item.aux_value;
+                            let count = item.count;
+                            level.entities[src_idx].set_carried_aux_value(aux);
+                            if count <= 0 {
+                                let sel = level.entities[src_idx].inventory.selected;
+                                level.entities[src_idx].inventory.base.clear_slot(sel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if packet.action == crate::packet::interact::INTERACT {
+            // 源 `player->swing(); minecraft->gameMode->interact(player, entity);`
+            level.entities[src_idx].mob.swing();
+            // 源 `player->interact(entity)`：`entity->interact(this)` 与 `item->interactEnemy(mob)` 未移植
+            // → 等价仅 swing（差异登记）。
+        }
+        // 源 `redistributePacket(packet, source);`
+        sink.send_except(Packet::Interact(packet.clone()), source);
+    }
+
+    /// 源 `handle(const RakNetGUID& source, UseItemPacket* packet)`（ServerSideNetworkHandler.cpp:500-532）：
+    /// `if (!level) return; Entity* entity = level->getEntity(packet->entityId);
+    /// if (entity && entity->isPlayer()) { Player* player = (Player*)entity;
+    ///   int x=packet->x, y, z; Tile* t = Tile::tiles[level->getTile(x,y,z)];
+    ///   if (t == Tile::invisible_bedrock) return;
+    ///   if (t && t->use(level,x,y,z,player)) return;
+    ///   if (packet->item.isNull()) return;
+    ///   ItemInstance* item = &packet->item;
+    ///   if (packet->face == 255) { player->aimDirection.set(x/32768, y/32768, z/32768);
+    ///     minecraft->gameMode->useItem(player, level, item); }
+    ///   else { minecraft->gameMode->useItemOn(player, level, item, x, y, z, face,
+    ///     Vec3(clickX + x, clickY + y, clickZ + z)); } }`
+    ///
+    /// 差异登记：
+    /// - `Tile::use`（床/箱子/工作台/门等方块交互）：Rust 未移植 → `tile_use` 视为 false；
+    /// - face==255：写 `player.mob.aim_direction`（源 `Mob.h:191` Vec3）；`GameMode::useItem` 的
+    ///   `item->use(level, player)`（Item::use 虚拟）未移植 → 无物品使用效果；
+    /// - 其它 face：复用 `GameMode::use_item_on`（源内重新取 `inventory->getSelected()` → Rust 取
+    ///   `inventory.get_selected()` 构造 ItemRef；调用后写回 carried item count/aux）；其放置行为由已移植
+    ///   `Level::tile_item_use_on`（PORT-WORLD-024 子集：空位 set_tile、count-1）处理；
+    /// - `packet.item` 由 UseItemPacket::read 按源 :74-76 从 itemId/itemData 构造。
+    pub fn handle_use_item(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &UseItemPacket,
+        is_creative: bool,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        let (x, y, z) = (packet.x, packet.y, packet.z);
+        let tile_id = level.get_tile(x, y, z);
+        // 源 `if (t == Tile::invisible_bedrock) return;`
+        if tile_id == 95 {
+            return;
+        }
+        // 源 `if (t && t->use(level, x, y, z, player)) return;`：Tile::use 未移植 → false（差异登记）。
+        if packet.item.is_null() {
+            return;
+        }
+        if packet.face == 255 {
+            // 源 `player->aimDirection.set(packet->x / 32768.0f, ...)`（Mob.h:191）
+            level.entities[idx].mob.aim_direction =
+                (x as f32 / 32768.0, y as f32 / 32768.0, z as f32 / 32768.0);
+            // 源 `minecraft->gameMode->useItem(player, level, item)`：Item::use 未移植 → 差异 no-op。
+            return;
+        }
+        let game_mode = GameMode {
+            creative: is_creative,
+            immutable_world: level.adventure_settings.immutable_world,
+        };
+        let mut item_ref = level.entities[idx]
+            .inventory
+            .get_selected()
+            .map(|it| ItemRef {
+                id: it.id,
+                aux: it.aux_value,
+                count: it.count,
+            });
+        game_mode.use_item_on(
+            level,
+            item_ref.as_mut(),
+            x,
+            y,
+            z,
+            packet.face,
+            (
+                packet.click_x + x as f32,
+                packet.click_y + y as f32,
+                packet.click_z + z as f32,
+            ),
+        );
+        if let Some(it) = item_ref {
+            // 源 useItemOn 直接改 inventory->getSelected() 指针对象；Rust ItemRef 为拷贝 → 写回 carried item。
+            if let Some(carried) = level.entities[idx].inventory.get_selected() {
+                if carried.id == it.id {
+                    level.entities[idx]
+                        .set_carried_item(Some(ItemInstance::new(it.id, it.count, it.aux)));
+                }
+            }
+        }
+    }
+
+    /// 源 `handle(const RakNetGUID& source, SendInventoryPacket* packet)`（ServerSideNetworkHandler.cpp:566-579）：
+    /// `if (!level) return; Entity* entity = level->getEntity(packet->entityId);
+    /// if (entity && entity->isPlayer()) { Player* p = (Player*)entity;
+    ///   p->inventory->replace(packet->items, packet->numItems);
+    ///   if ((packet->extra & SendInventoryPacket::ExtraDrop) != 0) p->inventory->dropAll(false); }`
+    ///
+    /// 映射 / 差异：
+    /// - `replace` → `player.inventory.base.replace(&opts, packet.num_items as i32)`（null 实例 → None 槽）；
+    /// - `dropAll(false)`（FillingContainer.cpp:330-335）→ 对每个非 linked 槽 `dropSlot(i, false, true)`：
+    ///   `doDrop(items[i]->copy(), randomly=true)`（Inventory::doDrop → `player->drop(item, true)`）→
+    ///   `items[i]->count=0; release(i); compressLinkedSlotList(i)`；Rust 在 handler 中逐槽取 item →
+    ///   `player.drop(item, true, level, random)` → `inventory.base.clear_slot(slot)`；
+    /// - `Inventory::doDrop` 需 player 上下文 → Rust FillingContainer 无 player 绑定（PORT-WORLD-028
+    ///   ContainerDrop trait），改由 handler 调 `Player::drop`（等价）；
+    /// - `getEntity && isPlayer` 统一表 → Rust 仅 players 表按 entity_id 查找；`source` 未用（源同）。
+    pub fn handle_send_inventory(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &SendInventoryPacket,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        let mut player = level.entities[idx].clone();
+        let items: Vec<Option<ItemInstance>> = packet
+            .items
+            .iter()
+            .map(|it| if it.is_null() { None } else { Some(*it) })
+            .collect();
+        player
+            .inventory
+            .base
+            .replace(&items, packet.num_items as i32);
+        if (packet.extra & SendInventoryPacket::EXTRA_DROP) != 0 {
+            let base_slots = player.inventory.base.num_linked_slots as usize;
+            let slots: Vec<i32> = (base_slots..player.inventory.base.items.len())
+                .filter(|&i| {
+                    player.inventory.base.items[i]
+                        .map(|it| it.count != 0)
+                        .unwrap_or(false)
+                })
+                .map(|i| i as i32)
+                .collect();
+            for slot in slots {
+                if let Some(item) = player
+                    .inventory
+                    .base
+                    .items
+                    .get(slot as usize)
+                    .and_then(|x| *x)
+                {
+                    player.drop(item, true, level, random);
+                }
+                player.inventory.base.clear_slot(slot);
+            }
+        }
+        level.entities[idx] = player;
+    }
+
+    /// 源 `handle(const RakNetGUID& source, DropItemPacket* packet)`（ServerSideNetworkHandler.cpp:581-590）：
+    /// `if (!level) return; Entity* entity = level->getEntity(packet->entityId);
+    /// if (entity && entity->isPlayer()) { Player* p = (Player*)entity;
+    ///   p->drop(new ItemInstance(packet->item), packet->dropType != 0); }`
+    ///
+    /// 差异：`getEntity && isPlayer` 统一表 → Rust 仅 players 表按 entity_id 查找；`source` 未用（源同）。
+    pub fn handle_drop_item(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &DropItemPacket,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        let mut player = level.entities[idx].clone();
+        player.drop(packet.item, packet.drop_type != 0, level, random);
+        level.entities[idx] = player;
+    }
+
     /// 源 `handle(const RakNetGUID& source, SetHealthPacket* packet)`（ServerSideNetworkHandler.cpp:630-643）：
     /// 遍历 `level->players` 找 `owner == source`（命中即 break）：
     /// `if (packet->health <= -32) { diff = health - HEALTH_MODIFY_OFFSET(-64);
@@ -1029,6 +1340,39 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler
             .handle_player_action(level, packet, self.is_creative);
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(InteractPacket*)`（:452-471）。
+    fn handle_interact(&mut self, source: u64, packet: &InteractPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_interact(
+            level,
+            source,
+            packet,
+            &mut *self.sink,
+            &mut self.event_random,
+        );
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(UseItemPacket*)`（:500-532）。
+    fn handle_use_item(&mut self, _source: u64, packet: &UseItemPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_use_item(level, packet, self.is_creative);
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(SendInventoryPacket*)`（:566-579）。
+    fn handle_send_inventory(&mut self, _source: u64, packet: &SendInventoryPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_send_inventory(level, packet, &mut self.event_random);
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(DropItemPacket*)`（:581-590）。
+    fn handle_drop_item(&mut self, _source: u64, packet: &DropItemPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_drop_item(level, packet, &mut self.event_random);
     }
 
     /// 源 `ServerSideNetworkHandler::handle(SetHealthPacket*)`（:630-643）。
@@ -3065,5 +3409,476 @@ mod tests {
             0
         );
         assert!(sink.all.is_empty() && sink.except.is_empty() && sink.to.is_empty());
+    }
+
+    #[test]
+    fn handle_drop_item_drops_thrown_item_for_player() {
+        mc_core::mth::init_mth();
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.mob.entity.x = 1.0;
+        p.mob.entity.y = 65.0;
+        p.mob.entity.z = 2.0;
+        p.mob.entity.y_rot = 0.0;
+        p.mob.entity.x_rot = 0.0;
+        level.add_player(p);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut rng = Random::new(4);
+        let pkt = DropItemPacket {
+            entity_id: 50,
+            drop_type: 0,
+            item: ItemInstance::new(264, 3, 0),
+        };
+        // 源 :583 level 缺失 -> no-op
+        h.handle_drop_item(None, &pkt, &mut rng);
+        assert!(level.item_entities.is_empty());
+        // 未命中 / 非玩家（mob 201）-> no-op
+        h.handle_drop_item(
+            Some(&mut level),
+            &DropItemPacket {
+                entity_id: 999,
+                ..pkt.clone()
+            },
+            &mut rng,
+        );
+        h.handle_drop_item(
+            Some(&mut level),
+            &DropItemPacket {
+                entity_id: 201,
+                ..pkt.clone()
+            },
+            &mut rng,
+        );
+        assert!(level.item_entities.is_empty());
+        // 命中：p->drop(new ItemInstance(packet->item), packet->dropType != 0)
+        h.handle_drop_item(Some(&mut level), &pkt, &mut rng);
+        assert_eq!(level.item_entities.len(), 1);
+        let e = &level.item_entities[0];
+        assert_eq!((e.item.id, e.item.count, e.item.aux_value), (264, 3, 0));
+        assert_eq!(e.throw_time, 40, "20 * 2");
+        assert!((e.entity.x - 1.0).abs() < 1e-6);
+        assert!((e.entity.y - (65.0 - 0.3 + 0.12)).abs() < 1e-5);
+        assert!((e.entity.z - 2.0).abs() < 1e-6);
+        assert!(e.entity.xd.abs() < 0.03);
+        assert!((e.entity.zd - 0.3).abs() < 0.03);
+        // dropType != 0 -> randomly: yd=0.2
+        h.handle_drop_item(
+            Some(&mut level),
+            &DropItemPacket {
+                entity_id: 50,
+                drop_type: 1,
+                item: ItemInstance::new(265, 1, 0),
+            },
+            &mut rng,
+        );
+        assert_eq!(level.item_entities.len(), 2);
+        assert_eq!(level.item_entities[1].entity.yd, 0.2);
+        assert_eq!(level.item_entities[1].throw_time, 40);
+        // null item -> 不生成
+        h.handle_drop_item(
+            Some(&mut level),
+            &DropItemPacket {
+                entity_id: 50,
+                drop_type: 0,
+                item: ItemInstance::null(),
+            },
+            &mut rng,
+        );
+        assert_eq!(level.item_entities.len(), 2);
+    }
+
+    #[test]
+    fn handle_send_inventory_replaces_and_drops_extra() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.inventory
+            .base
+            .set_item(20, Some(&ItemInstance::new(1, 5, 0)));
+        level.add_player(p);
+        let mut rng = Random::new(5);
+        // level 缺失 -> no-op
+        h.handle_send_inventory(
+            None,
+            &SendInventoryPacket {
+                entity_id: 50,
+                extra: 0,
+                num_items: 1,
+                items: vec![ItemInstance::new(264, 2, 0)],
+            },
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].inventory.base.get_item(20).unwrap().id, 1);
+        // 未命中 entity -> no-op
+        h.handle_send_inventory(
+            Some(&mut level),
+            &SendInventoryPacket {
+                entity_id: 999,
+                extra: 0,
+                num_items: 1,
+                items: vec![ItemInstance::new(264, 2, 0)],
+            },
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].inventory.base.get_item(20).unwrap().id, 1);
+        // replace(items, num_items): 从 base(9) 起；null -> 空槽；旧槽 20 被 clearInventory 清掉
+        h.handle_send_inventory(
+            Some(&mut level),
+            &SendInventoryPacket {
+                entity_id: 50,
+                extra: 0,
+                num_items: 3,
+                items: vec![
+                    ItemInstance::new(264, 2, 0),
+                    ItemInstance::null(),
+                    ItemInstance::new(265, 1, 0),
+                ],
+            },
+            &mut rng,
+        );
+        let inv = &level.entities[0].inventory;
+        assert_eq!(inv.base.get_item(9), Some(ItemInstance::new(264, 2, 0)));
+        assert_eq!(inv.base.get_item(10), None, "null -> empty slot");
+        assert_eq!(inv.base.get_item(11), Some(ItemInstance::new(265, 1, 0)));
+        assert_eq!(inv.base.get_item(20), None, "clearInventory first");
+        // ExtraDrop: dropAll(false) -> 非 linked 槽 item 全部 drop(randomly=true) 并清槽
+        h.handle_send_inventory(
+            Some(&mut level),
+            &SendInventoryPacket {
+                entity_id: 50,
+                extra: SendInventoryPacket::EXTRA_DROP,
+                num_items: 2,
+                items: vec![ItemInstance::new(264, 2, 0), ItemInstance::new(265, 1, 0)],
+            },
+            &mut rng,
+        );
+        assert_eq!(level.item_entities.len(), 2);
+        assert_eq!(level.item_entities[0].item.id, 264);
+        assert_eq!(level.item_entities[0].item.count, 2);
+        assert_eq!(level.item_entities[0].entity.yd, 0.2, "randomly=true");
+        assert_eq!(level.item_entities[0].throw_time, 40);
+        assert_eq!(level.item_entities[1].item.id, 265);
+        assert!(level.entities[0].inventory.base.get_item(9).is_none());
+        assert!(level.entities[0].inventory.base.get_item(10).is_none());
+    }
+
+    #[test]
+    fn handle_use_item_guards_placement_and_aim() {
+        use crate::bitstream::BitStream;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        level.entities[0]
+            .inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(3, 2, 0)));
+        assert!(level.entities[0].inventory.move_to_selected_slot(40, false));
+        let pkt = UseItemPacket {
+            x: 4,
+            y: 64,
+            z: 4,
+            face: 1,
+            click_x: 0.5,
+            click_y: 0.5,
+            click_z: 0.5,
+            entity_id: 50,
+            item_id: 3,
+            item_data: 0,
+            item: ItemInstance::new(3, 2, 0),
+        };
+        // level 缺失 -> no-op
+        h.handle_use_item(None, &pkt, false);
+        assert_eq!(level.get_tile(4, 65, 4), 0);
+        // entity 未命中 -> no-op
+        h.handle_use_item(
+            Some(&mut level),
+            &UseItemPacket {
+                entity_id: 999,
+                ..pkt.clone()
+            },
+            false,
+        );
+        assert_eq!(level.get_tile(4, 65, 4), 0);
+        // invisible_bedrock(95) -> early return（源 :511）
+        level.set_tile(4, 64, 4, 95);
+        h.handle_use_item(Some(&mut level), &pkt, false);
+        assert_eq!(level.get_tile(4, 65, 4), 0, "invisible bedrock guard");
+        level.set_tile(4, 64, 4, 0);
+        // item null -> return
+        h.handle_use_item(
+            Some(&mut level),
+            &UseItemPacket {
+                item: ItemInstance::null(),
+                ..pkt.clone()
+            },
+            false,
+        );
+        assert_eq!(level.get_tile(4, 65, 4), 0);
+        // 网络路径：read 由 itemId/itemData 构造 item（源 :74-76）
+        let mut bs = BitStream::new();
+        UseItemPacket {
+            item: ItemInstance::null(),
+            ..pkt.clone()
+        }
+        .write(&mut bs);
+        let mut rd = BitStream::from_data(bs.data());
+        rd.set_read_offset(8); // 跳过 packet id 字节（Packet::read 约定）
+        let read_pkt = UseItemPacket::read(&mut rd);
+        assert_eq!(
+            (
+                read_pkt.item.id,
+                read_pkt.item.count,
+                read_pkt.item.aux_value
+            ),
+            (3, 1, 0)
+        );
+        // face != 255: GameMode::useItemOn -> tile (4,65,4) 放置、carried count 2->1 写回
+        h.handle_use_item(Some(&mut level), &read_pkt, false);
+        assert_eq!(level.get_tile(4, 65, 4), 3);
+        assert_eq!(level.get_tile(4, 64, 4), 0, "clicked block untouched");
+        assert_eq!(
+            level.entities[0].inventory.get_selected().unwrap().count,
+            1,
+            "ItemRef writeback"
+        );
+        // 创造模式：count 不消耗（GameMode::use_item_on 恢复）
+        let creative_pkt = UseItemPacket {
+            x: 5,
+            y: 64,
+            z: 4,
+            face: 1,
+            entity_id: 50,
+            item: ItemInstance::new(3, 1, 0),
+            ..pkt.clone()
+        };
+        h.handle_use_item(Some(&mut level), &creative_pkt, true);
+        assert_eq!(level.get_tile(5, 65, 4), 3);
+        assert_eq!(level.entities[0].inventory.get_selected().unwrap().count, 1);
+        // face == 255: aim_direction = (x/32768, y/32768, z/32768)
+        let aim_pkt = UseItemPacket {
+            x: 16384,
+            y: 0,
+            z: -16384,
+            face: 255,
+            entity_id: 50,
+            item: ItemInstance::new(3, 1, 0),
+            ..pkt.clone()
+        };
+        h.handle_use_item(Some(&mut level), &aim_pkt, false);
+        assert_eq!(level.entities[0].mob.aim_direction, (0.5, 0.0, -0.5));
+    }
+
+    #[test]
+    fn handle_interact_attack_and_guards_redistribute() {
+        use crate::packet::interact;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut a = make_player(11, "Alex");
+        a.mob.entity.entity_id = 50;
+        a.mob.entity.x = 2.0;
+        a.mob.entity.y = 65.0;
+        a.mob.entity.z = 2.0;
+        level.add_player(a);
+        let mut b = make_player(12, "Bob");
+        b.mob.entity.entity_id = 51;
+        level.add_player(b);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        zombie.entity.x = 7.0;
+        zombie.entity.z = 8.0;
+        level.add_mob(zombie);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(6);
+        let attack = InteractPacket {
+            action: interact::ATTACK,
+            source_id: 50,
+            target_id: 201,
+        };
+        // level 缺失 / target 未命中 / src 非玩家 -> 无动作、不转发
+        h.handle_interact(None, 7, &attack, &mut sink, &mut rng);
+        h.handle_interact(
+            Some(&mut level),
+            7,
+            &InteractPacket {
+                target_id: 999,
+                ..attack.clone()
+            },
+            &mut sink,
+            &mut rng,
+        );
+        h.handle_interact(
+            Some(&mut level),
+            7,
+            &InteractPacket {
+                source_id: 201,
+                ..attack.clone()
+            },
+            &mut sink,
+            &mut rng,
+        );
+        assert!(sink.except.is_empty());
+        assert_eq!(level.mobs[0].health, 12);
+        // Attack mob: swing + attack_damage()=1（空手）-> health 11; HURT 广播; 转发
+        h.handle_interact(Some(&mut level), 7, &attack, &mut sink, &mut rng);
+        assert!(level.entities[0].mob.swinging);
+        assert_eq!(level.entities[0].mob.swing_time, -1);
+        assert_eq!(level.mobs[0].health, 11);
+        assert_eq!(
+            level.mobs[0].invulnerable_time,
+            level.mobs[0].invulnerable_duration
+        );
+        assert_eq!(
+            sink.all,
+            vec![Packet::EntityEvent(EntityEventPacket {
+                entity_id: 201,
+                event_id: 2,
+            })]
+        );
+        assert_eq!(sink.except, vec![(7, Packet::Interact(attack.clone()))]);
+        // noPvM -> 不造成伤害，但仍 swing + 转发
+        sink.all.clear();
+        sink.except.clear();
+        level.adventure_settings.no_pvm = true;
+        level.mobs[0].health = 12;
+        level.mobs[0].invulnerable_time = 0;
+        level.entities[0].mob.swinging = false;
+        h.handle_interact(Some(&mut level), 7, &attack, &mut sink, &mut rng);
+        assert_eq!(level.mobs[0].health, 12);
+        assert!(level.entities[0].mob.swinging);
+        assert!(sink.all.is_empty());
+        assert_eq!(sink.except.len(), 1);
+        // noPvP: 攻击玩家 51 -> 不伤害；关闭后 -> Player::hurt 1（20->19）
+        level.adventure_settings.no_pvm = false;
+        let pvp = InteractPacket {
+            action: interact::ATTACK,
+            source_id: 50,
+            target_id: 51,
+        };
+        level.adventure_settings.no_pvp = true;
+        h.handle_interact(Some(&mut level), 7, &pvp, &mut sink, &mut rng);
+        assert_eq!(level.entities[1].mob.health, 20);
+        level.adventure_settings.no_pvp = false;
+        sink.all.clear();
+        h.handle_interact(Some(&mut level), 7, &pvp, &mut sink, &mut rng);
+        assert_eq!(level.entities[1].mob.health, 19);
+        assert_eq!(
+            sink.all,
+            vec![Packet::EntityEvent(EntityEventPacket {
+                entity_id: 51,
+                event_id: 2,
+            })]
+        );
+        // Interact action: 仅 swing，不伤害（interact/interactEnemy 未移植差异）
+        sink.all.clear();
+        sink.except.clear();
+        level.mobs[0].health = 12;
+        let inter = InteractPacket {
+            action: interact::INTERACT,
+            source_id: 50,
+            target_id: 201,
+        };
+        h.handle_interact(Some(&mut level), 7, &inter, &mut sink, &mut rng);
+        assert_eq!(level.mobs[0].health, 12);
+        assert_eq!(sink.except, vec![(7, Packet::Interact(inter.clone()))]);
+        // 未知 action: 不 swing 但仍转发（src&&entity&&isPlayer 成立）
+        sink.except.clear();
+        level.entities[0].mob.swinging = false;
+        let unknown = InteractPacket {
+            action: 9,
+            source_id: 50,
+            target_id: 201,
+        };
+        h.handle_interact(Some(&mut level), 7, &unknown, &mut sink, &mut rng);
+        assert!(!level.entities[0].mob.swinging);
+        assert_eq!(sink.except, vec![(7, Packet::Interact(unknown))]);
+    }
+
+    #[test]
+    fn server_network_callback_forwards_remaining_handlers() {
+        use crate::packet::interact;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.mob.entity.x = 1.0;
+        p.mob.entity.y = 65.0;
+        p.mob.entity.z = 2.0;
+        p.mob.entity.y_rot = 0.0;
+        p.mob.entity.x_rot = 0.0;
+        level.add_player(p);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.handle_drop_item(
+                7,
+                &DropItemPacket {
+                    entity_id: 50,
+                    drop_type: 0,
+                    item: ItemInstance::new(264, 1, 0),
+                },
+            );
+            cb.handle_send_inventory(
+                7,
+                &SendInventoryPacket {
+                    entity_id: 50,
+                    extra: 0,
+                    num_items: 1,
+                    items: vec![ItemInstance::new(265, 2, 0)],
+                },
+            );
+            cb.handle_use_item(
+                7,
+                &UseItemPacket {
+                    x: 16384,
+                    y: 0,
+                    z: -16384,
+                    face: 255,
+                    entity_id: 50,
+                    item: ItemInstance::new(3, 1, 0),
+                    ..Default::default()
+                },
+            );
+            cb.handle_interact(
+                7,
+                &InteractPacket {
+                    action: interact::ATTACK,
+                    source_id: 50,
+                    target_id: 201,
+                },
+            );
+        }
+        assert_eq!(level.item_entities.len(), 1);
+        assert_eq!(level.item_entities[0].item.id, 264);
+        assert_eq!(
+            level.entities[0].inventory.base.get_item(9),
+            Some(ItemInstance::new(265, 2, 0))
+        );
+        assert_eq!(level.entities[0].mob.aim_direction, (0.5, 0.0, -0.5));
+        assert_eq!(level.mobs[0].health, 11);
+        assert!(sink
+            .except
+            .iter()
+            .any(|(g, p)| *g == 7 && matches!(p, Packet::Interact(_))));
     }
 }

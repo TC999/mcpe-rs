@@ -415,3 +415,39 @@ fn level_get_entity_mut_finds_players_mobs_and_items() {
     }
     assert_eq!(level.entities[0].mob.entity.y, 70.0);
 }
+
+/// 源 `Entity::getEntityData()`（Entity.cpp:79-84 基类 NULL；Mob.cpp:1007-1012；PORT-NET-067）。
+#[test]
+fn level_get_entity_data_mut_finds_players_and_mobs_only() {
+    let mut level = Level::new();
+    let mut rng = Random::new(3);
+    let counter = EntityIdCounter::new();
+    let mut z = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    z.entity.entity_id = 201;
+    level.add_mob(z);
+    let mut item = mc_world::entity::Entity::new(&counter);
+    item.entity_id = 301;
+    let it = mc_world::entity::item::ItemEntity::new_at(
+        item,
+        0.5,
+        65.0,
+        0.5,
+        mc_world::item_instance::ItemInstance::new(1, 1, 0),
+        &mut rng,
+    );
+    level.item_entities.push(it);
+    let mut p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+    let pid = p.mob.entity.entity_id;
+    p.owner = 7;
+    level.add_player(p);
+    // Player：定义项 0/1/16/17
+    let data = level.get_entity_data_mut(pid).expect("player entity data");
+    assert_eq!(data.get_short(1), 300);
+    data.set(1, mc_world::entity::synched::DataValue::Short(77));
+    assert_eq!(level.get_entity_data_mut(pid).unwrap().get_short(1), 77);
+    // Mob
+    assert_eq!(level.get_entity_data_mut(201).unwrap().get_byte(0), 0);
+    // ItemEntity（基类 getEntityData NULL）与未命中 → None
+    assert!(level.get_entity_data_mut(301).is_none());
+    assert!(level.get_entity_data_mut(9999).is_none());
+}

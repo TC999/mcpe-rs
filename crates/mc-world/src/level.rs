@@ -482,6 +482,29 @@ impl Level {
             .find(|e| e.entity_id == entity_id)
     }
 
+    /// 源 `Entity::getEntityData()`（Entity.cpp:79-84 基类 NULL；Mob.cpp:1007-1012 返回 `&entityData`）：
+    /// 仅 Player/Mob 拥有 `SynchedEntityData`；ItemEntity 等基类实体 → None。
+    pub fn get_entity_data_mut(
+        &mut self,
+        entity_id: i32,
+    ) -> Option<&mut crate::entity::synched::SynchedEntityData> {
+        if let Some(p) = self
+            .entities
+            .iter_mut()
+            .find(|p| p.mob.entity.entity_id == entity_id)
+        {
+            return Some(&mut p.mob.entity_data);
+        }
+        if let Some(m) = self
+            .mobs
+            .iter_mut()
+            .find(|m| m.entity.entity_id == entity_id)
+        {
+            return Some(&mut m.entity_data);
+        }
+        None
+    }
+
     /// 源 Level::countInstanceOfType（:2159-2165）。
     pub fn count_instance_of_type(&self, type_id: i32) -> i32 {
         self.mobs

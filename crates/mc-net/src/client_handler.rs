@@ -137,6 +137,12 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
     fn handle_chat(&mut self, _source: u64, packet: &ChatPacket) {
         self.handler.handle_chat(packet);
     }
+
+    /// 源 `ClientSideNetworkHandler::handle(SetEntityDataPacket*)`（:725-738）。
+    fn handle_set_entity_data(&mut self, _source: u64, packet: &SetEntityDataPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_set_entity_data(level, packet);
+    }
 }
 
 /// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
@@ -439,6 +445,23 @@ impl ClientSideNetworkHandler {
             return;
         };
         packet.fill_in(&mut level.adventure_settings);
+    }
+
+    /// 源 `handle(SetEntityDataPacket*)`（ClientSideNetworkHandler.cpp:725-738）：
+    /// `if (!level) return;` → `e = level->getEntity(packet->id)` →
+    /// `if (SynchedEntityData* data = e->getEntityData()) data->assignValues(packet->getUnpackedData())`。
+    pub fn handle_set_entity_data(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &SetEntityDataPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(data) = level.get_entity_data_mut(packet.id) else {
+            return;
+        };
+        data.assign_values(&packet.packed_items);
     }
 
     /// 源 `Gui::addMessage`（Gui.cpp:234-254）的队列部分：新消息插入最前，超过 30 条丢弃最旧（`pop_back`）。
@@ -1349,6 +1372,106 @@ mod tests {
             handler.messages,
             vec!["Client message: yo".to_string(), "Hi".to_string()]
         );
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn handle_set_entity_data_updates_player_and_mob_only() {
+        use mc_world::entity::synched::{DataItem, DataValue};
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut me = make_client_test_player(50, "Me");
+        me.mob.entity_data.set(1, DataValue::Short(300));
+        level.add_player(me);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            0.5,
+            65.0,
+            0.5,
+            ItemInstance::new(1, 1, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        let items = vec![
+            DataItem::new(1, DataValue::Short(77)),
+            DataItem::new(16, DataValue::Byte(5)),
+            DataItem::new(99, DataValue::Byte(9)),
+        ];
+        // 源 :727 `if (!level) return;`
+        h.handle_set_entity_data(
+            None,
+            &SetEntityDataPacket {
+                id: 50,
+                packed_items: items.clone(),
+            },
+        );
+        assert_eq!(level.entities[0].mob.entity_data.get_short(1), 300);
+        // 源 :732-733 未命中
+        h.handle_set_entity_data(
+            Some(&mut level),
+            &SetEntityDataPacket {
+                id: 999,
+                packed_items: items.clone(),
+            },
+        );
+        assert_eq!(level.entities[0].mob.entity_data.get_short(1), 300);
+        // 源 :734-736 ItemEntity getEntityData NULL → 无动作
+        h.handle_set_entity_data(
+            Some(&mut level),
+            &SetEntityDataPacket {
+                id: 301,
+                packed_items: items.clone(),
+            },
+        );
+        // 命中 Player：已定义 id 更新，未定义 99 忽略
+        h.handle_set_entity_data(
+            Some(&mut level),
+            &SetEntityDataPacket {
+                id: 50,
+                packed_items: items.clone(),
+            },
+        );
+        assert_eq!(level.entities[0].mob.entity_data.get_short(1), 77);
+        assert_eq!(level.entities[0].mob.entity_data.get_byte(16), 5);
+        assert_eq!(level.entities[0].mob.entity_data.get_byte(99), 0);
+        // 命中 Mob
+        h.handle_set_entity_data(
+            Some(&mut level),
+            &SetEntityDataPacket {
+                id: 201,
+                packed_items: vec![DataItem::new(0, DataValue::Byte(3))],
+            },
+        );
+        assert_eq!(level.mobs[0].entity_data.get_byte(0), 3);
+    }
+
+    #[test]
+    fn client_network_callback_forwards_set_entity_data() {
+        use mc_world::entity::synched::{DataItem, DataValue};
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.handle_set_entity_data(
+                7,
+                &SetEntityDataPacket {
+                    id: 50,
+                    packed_items: vec![DataItem::new(1, DataValue::Short(88))],
+                },
+            );
+        }
+        assert_eq!(level.entities[0].mob.entity_data.get_short(1), 88);
         assert!(sink.sent.is_empty());
     }
 }

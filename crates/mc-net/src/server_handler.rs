@@ -14,7 +14,7 @@ use mc_core::consts::{NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION, NETWORK_PROTOCO
 use mc_core::random::Random;
 use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::Player;
-use mc_world::entity::mob::Mob;
+use mc_world::entity::mob::{Mob, MobLevel};
 use mc_world::game_mode::GameMode;
 use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
@@ -34,6 +34,53 @@ pub trait ServerPacketSink {
 
     /// 源 `rakPeer->Send(bitStream, ..., guid, false)`：单播给指定客户端。
     fn send_to(&mut self, guid: u64, packet: Packet);
+}
+
+/// 服务端实体事件处理的 Level 侧副作用适配（PORT-NET-071）。
+///
+/// 对应源服务端 `level`（`isClientSide == false`）对实体事件的回调：
+/// - `broadcast_entity_event`：源 `Level::broadcastEntityEvent`（Level.cpp:2064-2069）→
+///   `raknetInstance->send(EntityEventPacket(entityId, eventId))` 广播给所有客户端；
+/// - `spawn_at_location`：源 `Entity::spawnAtLocation`（Entity.cpp:899-917）→ 收集请求，
+///   由 handler 在实体坐标生成 `ItemEntity`（`throwTime = 10`）并加入 Level；
+/// - `award_kill_score`：源 `Mob::die(NULL)` 中 source == NULL 不调用 → no-op；
+/// - `play_sound`：服务端 `Level` 的 `LevelListener::playSound` 默认空（ServerSideNetworkHandler
+///   未覆写）→ no-op。
+struct ServerMobLevel<'a> {
+    sink: &'a mut dyn ServerPacketSink,
+    entity_id: i32,
+    spawns: Vec<(i32, i32, i32)>,
+}
+
+impl<'a> ServerMobLevel<'a> {
+    fn new(sink: &'a mut dyn ServerPacketSink, entity_id: i32) -> Self {
+        ServerMobLevel {
+            sink,
+            entity_id,
+            spawns: Vec::new(),
+        }
+    }
+}
+
+impl MobLevel for ServerMobLevel<'_> {
+    fn spawn_at_location(&mut self, item_id: i32, count: i32, aux: i32) {
+        self.spawns.push((item_id, count, aux));
+    }
+
+    fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
+
+    fn broadcast_entity_event(&mut self, event: i32) {
+        self.sink.send_all(Packet::EntityEvent(EntityEventPacket {
+            entity_id: self.entity_id,
+            event_id: event as u8,
+        }));
+    }
+
+    fn play_sound(&mut self, _name: &str) {}
+
+    fn is_client_side(&self) -> bool {
+        false
+    }
 }
 
 /// 源 `ServerSideNetworkHandler`（ServerSideNetworkHandler.h:22-93）的广播侧子集。
@@ -502,6 +549,68 @@ impl ServerSideNetworkHandler {
         sink.send_except(Packet::PlayerArmorEquipment(packet.clone()), source);
     }
 
+    /// 源 `handle(const RakNetGUID& source, EntityEventPacket* packet)`（ServerSideNetworkHandler.cpp:534-539）：
+    /// `if (!level) return; if (Entity* e = level->getEntity(packet->entityId)) e->handleEntityEvent(packet->eventId);`
+    ///
+    /// 虚分派映射：按 players → mobs 查找（与 `get_entity_mut` 同序）并调用对应
+    /// `handle_entity_event`（PORT-NET-070 的 Mob/Player 子集）；item_entities 为
+    /// `Entity::handleEntityEvent` 基类空操作（Entity.h:101）。
+    /// 服务端副作用经 `ServerMobLevel` 适配（广播 EntityEventPacket / 掉落延迟落盘 / 无声）。
+    pub fn handle_entity_event(
+        &mut self,
+        level: Option<&mut Level>,
+        _source: u64,
+        packet: &EntityEventPacket,
+        sink: &mut dyn ServerPacketSink,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let event_id = packet.event_id as i32;
+        if let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        {
+            let mut player = level.entities[idx].clone();
+            let pos = (
+                player.mob.entity.x,
+                player.mob.entity.y,
+                player.mob.entity.z,
+            );
+            let spawns = {
+                let mut mob_level = ServerMobLevel::new(sink, packet.entity_id);
+                player.handle_entity_event(event_id, &mut mob_level, random);
+                mob_level.spawns
+            };
+            for (item_id, count, aux) in spawns {
+                let item_idx = level.spawn_item(pos.0, pos.1, pos.2, item_id, count, aux, random);
+                level.item_entities[item_idx].throw_time = 10;
+            }
+            level.entities[idx] = player;
+            return;
+        }
+        if let Some(idx) = level
+            .mobs
+            .iter()
+            .position(|m| m.entity.entity_id == packet.entity_id)
+        {
+            let mut mob = level.mobs[idx].clone();
+            let pos = (mob.entity.x, mob.entity.y, mob.entity.z);
+            let spawns = {
+                let mut mob_level = ServerMobLevel::new(sink, packet.entity_id);
+                mob.handle_entity_event(event_id, &mut mob_level, random);
+                mob_level.spawns
+            };
+            for (item_id, count, aux) in spawns {
+                let item_idx = level.spawn_item(pos.0, pos.1, pos.2, item_id, count, aux, random);
+                level.item_entities[item_idx].throw_time = 10;
+            }
+            level.mobs[idx] = mob;
+        }
+    }
+
     /// 源 `onDisconnect(const RakNetGUID& guid)`（ServerSideNetworkHandler.cpp:142-169）：
     /// 找到 `owner == guid` 的玩家 → 广播 "name disconnected from the game" →
     /// `reallyRemoveIfPlayer = true`、`level->removeEntity(player)`（`player->remove()` + 从 players 列表移除）→
@@ -561,6 +670,8 @@ pub struct ServerNetworkCallback<'a> {
     pub is_creative: bool,
     /// ServerPlayer 构造用随机源（源 `Mth::random()` 全局随机，PORT-NET-061）。
     pub login_random: Random,
+    /// 服务端实体事件处理随机源（源 `Mth::random()` 全局随机，PORT-NET-071）。
+    pub event_random: Random,
 }
 
 impl<'a> ServerNetworkCallback<'a> {
@@ -576,6 +687,7 @@ impl<'a> ServerNetworkCallback<'a> {
             minecraft_has_player: false,
             is_creative: false,
             login_random: Random::new(0),
+            event_random: Random::new(0),
         }
     }
 }
@@ -628,6 +740,18 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler
             .handle_player_armor_equipment(level, source, packet, &mut *self.sink);
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(EntityEventPacket*)`（:534-539）。
+    fn handle_entity_event(&mut self, source: u64, packet: &EntityEventPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_entity_event(
+            level,
+            source,
+            packet,
+            &mut *self.sink,
+            &mut self.event_random,
+        );
     }
 }
 
@@ -1801,6 +1925,184 @@ mod tests {
         assert_eq!(
             p.inventory.base.get_item(9),
             Some(ItemInstance::new(264, 128, 3))
+        );
+    }
+
+    #[test]
+    fn handle_entity_event_requires_level_and_dispatches_to_entities() {
+        use mc_world::entity::mob::entity_event;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut me = make_player(11, "Me");
+        me.mob.entity.entity_id = 50;
+        level.add_player(me);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            0.5,
+            65.0,
+            0.5,
+            ItemInstance::new(1, 1, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        let hurt = EntityEventPacket {
+            entity_id: 50,
+            event_id: entity_event::HURT as u8,
+        };
+        // 源 :535 `if (!level) return;`
+        h.handle_entity_event(None, 7, &hurt, &mut sink, &mut rng);
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 0.0);
+        // 源 :537 未命中实体
+        h.handle_entity_event(
+            Some(&mut level),
+            7,
+            &EntityEventPacket {
+                entity_id: 999,
+                event_id: entity_event::HURT as u8,
+            },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 0.0);
+        // 命中 Player HURT：字段重置 + hurt(NULL,0) 早退，无广播
+        h.handle_entity_event(Some(&mut level), 7, &hurt, &mut sink, &mut rng);
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 1.5);
+        assert_eq!(level.entities[0].mob.hurt_time, 10);
+        assert_eq!(level.entities[0].mob.hurt_duration, 10);
+        assert_eq!(level.entities[0].mob.health, 20);
+        assert!(sink.all.is_empty());
+        // 命中 Player DEATH：health=0；服务端 die → broadcastEntityEvent(DEATH)
+        h.handle_entity_event(
+            Some(&mut level),
+            7,
+            &EntityEventPacket {
+                entity_id: 50,
+                event_id: entity_event::DEATH as u8,
+            },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.entities[0].mob.health, 0);
+        assert_eq!(
+            sink.all,
+            vec![Packet::EntityEvent(EntityEventPacket {
+                entity_id: 50,
+                event_id: entity_event::DEATH as u8,
+            })]
+        );
+        // 命中 Mob DEATH
+        sink.all.clear();
+        h.handle_entity_event(
+            Some(&mut level),
+            7,
+            &EntityEventPacket {
+                entity_id: 201,
+                event_id: entity_event::DEATH as u8,
+            },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.mobs[0].health, 0);
+        assert_eq!(
+            sink.all,
+            vec![Packet::EntityEvent(EntityEventPacket {
+                entity_id: 201,
+                event_id: entity_event::DEATH as u8,
+            })]
+        );
+        // 命中 ItemEntity：Entity 基类 handleEntityEvent 空 → 无动作
+        sink.all.clear();
+        let before = (
+            level.item_entities[0].entity.x,
+            level.item_entities[0].entity.y,
+            level.item_entities[0].entity.z,
+        );
+        h.handle_entity_event(
+            Some(&mut level),
+            7,
+            &EntityEventPacket {
+                entity_id: 301,
+                event_id: entity_event::HURT as u8,
+            },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(
+            (
+                level.item_entities[0].entity.x,
+                level.item_entities[0].entity.y,
+                level.item_entities[0].entity.z
+            ),
+            before
+        );
+        assert!(sink.all.is_empty());
+    }
+
+    #[test]
+    fn server_mob_level_adapter_records_spawns_and_broadcasts_events() {
+        let mut sink = RecordSink::new();
+        {
+            let mut mob_level = ServerMobLevel::new(&mut sink, 77);
+            mob_level.spawn_at_location(264, 2, 5);
+            mob_level.award_kill_score(77, 10);
+            mob_level.broadcast_entity_event(3);
+            mob_level.play_sound("random.hurt");
+            assert_eq!(mob_level.spawns, vec![(264, 2, 5)]);
+            assert!(!mob_level.is_client_side());
+        }
+        assert_eq!(
+            sink.all,
+            vec![Packet::EntityEvent(EntityEventPacket {
+                entity_id: 77,
+                event_id: 3,
+            })]
+        );
+    }
+
+    #[test]
+    fn server_network_callback_forwards_entity_event() {
+        use mc_world::entity::mob::entity_event;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Me");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.handle_entity_event(
+                7,
+                &EntityEventPacket {
+                    entity_id: 50,
+                    event_id: entity_event::HURT as u8,
+                },
+            );
+            cb.handle_entity_event(
+                7,
+                &EntityEventPacket {
+                    entity_id: 50,
+                    event_id: entity_event::DEATH as u8,
+                },
+            );
+        }
+        assert_eq!(level.entities[0].mob.walk_anim_speed, 1.5);
+        assert_eq!(level.entities[0].mob.health, 0);
+        assert_eq!(
+            sink.all,
+            vec![Packet::EntityEvent(EntityEventPacket {
+                entity_id: 50,
+                event_id: entity_event::DEATH as u8,
+            })]
         );
     }
 }

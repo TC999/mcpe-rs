@@ -143,6 +143,12 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler.handle_set_entity_data(level, packet);
     }
+
+    /// 源 `ClientSideNetworkHandler::handle(SetEntityMotionPacket*)`（:740-753）。
+    fn handle_set_entity_motion(&mut self, _source: u64, packet: &SetEntityMotionPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_set_entity_motion(level, packet);
+    }
 }
 
 /// 源 `IntPair`（ClientSideNetworkHandler.h:27-30）。
@@ -462,6 +468,23 @@ impl ClientSideNetworkHandler {
             return;
         };
         data.assign_values(&packet.packed_items);
+    }
+
+    /// 源 `handle(SetEntityMotionPacket*)`（ClientSideNetworkHandler.cpp:740-753）：
+    /// `if (!level) return;` → `if (Entity* e = level->getEntity(packet->id)) e->lerpMotion(xd, yd, zd);`
+    pub fn handle_set_entity_motion(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &SetEntityMotionPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(entity) = level.get_entity_mut(packet.id) else {
+            return;
+        };
+        // 源 Entity.cpp:775-780：xd/yd/zd 直接赋值
+        entity.lerp_motion(packet.xd, packet.yd, packet.zd);
     }
 
     /// 源 `Gui::addMessage`（Gui.cpp:234-254）的队列部分：新消息插入最前，超过 30 条丢弃最旧（`pop_back`）。
@@ -1472,6 +1495,112 @@ mod tests {
             );
         }
         assert_eq!(level.entities[0].mob.entity_data.get_short(1), 88);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn handle_set_entity_motion_updates_velocity_for_known_entities() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            0.5,
+            65.0,
+            0.5,
+            ItemInstance::new(1, 1, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        let pkt = SetEntityMotionPacket {
+            id: 50,
+            xd: 1.5,
+            yd: -0.25,
+            zd: 0.75,
+        };
+        // 源 :742 `if (!level) return;`
+        h.handle_set_entity_motion(None, &pkt);
+        assert_eq!(level.entities[0].mob.entity.xd, 0.0);
+        // 源 :745 未命中
+        h.handle_set_entity_motion(
+            Some(&mut level),
+            &SetEntityMotionPacket {
+                id: 999,
+                ..pkt.clone()
+            },
+        );
+        assert_eq!(level.entities[0].mob.entity.xd, 0.0);
+        // 命中 Player：直接覆盖
+        level.entities[0].mob.entity.xd = 9.0;
+        h.handle_set_entity_motion(Some(&mut level), &pkt);
+        let e = &level.entities[0].mob.entity;
+        assert_eq!((e.xd, e.yd, e.zd), (1.5, -0.25, 0.75));
+        // Mob
+        h.handle_set_entity_motion(
+            Some(&mut level),
+            &SetEntityMotionPacket {
+                id: 201,
+                xd: 0.5,
+                yd: 0.5,
+                zd: -0.5,
+            },
+        );
+        assert_eq!(
+            (
+                level.mobs[0].entity.xd,
+                level.mobs[0].entity.yd,
+                level.mobs[0].entity.zd
+            ),
+            (0.5, 0.5, -0.5)
+        );
+        // ItemEntity
+        h.handle_set_entity_motion(
+            Some(&mut level),
+            &SetEntityMotionPacket {
+                id: 301,
+                xd: -1.0,
+                yd: 2.0,
+                zd: 0.0,
+            },
+        );
+        assert_eq!(
+            (
+                level.item_entities[0].entity.xd,
+                level.item_entities[0].entity.yd,
+                level.item_entities[0].entity.zd
+            ),
+            (-1.0, 2.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn client_network_callback_forwards_set_entity_motion() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.handle_set_entity_motion(
+                7,
+                &SetEntityMotionPacket {
+                    id: 50,
+                    xd: 0.5,
+                    yd: 0.0,
+                    zd: 0.0,
+                },
+            );
+        }
+        assert_eq!(level.entities[0].mob.entity.xd, 0.5);
         assert!(sink.sent.is_empty());
     }
 }

@@ -147,3 +147,187 @@ fn snow_ice_resource_table_matches_source() {
     );
     assert_eq!(tile_drop::ITEM_SNOWBALL, 332);
 }
+
+fn seed_with_roll(n: i32, expected: i32) -> i64 {
+    for s in 0..10000i64 {
+        if Random::new(s).next_int_bounded(n) == expected {
+            return s;
+        }
+    }
+    panic!("no seed for roll {expected}/{n}");
+}
+
+#[test]
+fn grass_tick_dies_in_dark_and_spreads_in_light() {
+    // 暗：上方为挡光方块（stone）且 raw brightness < MIN_BRIGHTNESS(4) → nextInt(4)==0 才变 dirt。
+    let dark_seed = seed_with_roll(4, 0);
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 2));
+    assert!(level.set_tile(2, 64, 2, 1)); // stone above blocks light
+    level.random = Random::new(dark_seed);
+    let changed = tick_tile(&mut level, 2, 2, 63, 2);
+    assert_eq!(changed, vec![(2, 63, 2)]);
+    assert_eq!(level.get_tile(2, 63, 2), 3, "grass → dirt");
+
+    // 暗但 roll!=0 → 不变。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 2));
+    assert!(level.set_tile(2, 64, 2, 1));
+    level.random = Random::new(seed_with_roll(4, 1));
+    assert!(tick_tile(&mut level, 2, 2, 63, 2).is_empty());
+    assert_eq!(level.get_tile(2, 63, 2), 2);
+
+    // 亮：上方 raw brightness >= MAX_BRIGHTNESS-6（9）；随机邻位 (dx,dy,dz)=(1,0,0) 为 dirt 且上方亮/不挡光 → 变 grass。
+    let spread_seed = {
+        let mut found = None;
+        for s in 0..100000i64 {
+            let mut r = Random::new(s);
+            let a = r.next_int_bounded(3) - 1;
+            let b = r.next_int_bounded(5) - 3;
+            let c = r.next_int_bounded(3) - 1;
+            if a == 1 && b == 0 && c == 0 {
+                found = Some(s);
+                break;
+            }
+        }
+        found.expect("seed for offsets (1,0,0)")
+    };
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 2)); // grass
+    assert!(level.set_tile(3, 63, 2, 3)); // dirt target
+    level.set_light_brightness(LightLayer::Block, 2, 64, 2, 9);
+    level.set_light_brightness(LightLayer::Block, 3, 64, 2, 9);
+    level.random = Random::new(spread_seed);
+    let changed = tick_tile(&mut level, 2, 2, 63, 2);
+    assert_eq!(changed, vec![(3, 63, 2)]);
+    assert_eq!(level.get_tile(3, 63, 2), 2, "dirt → grass");
+}
+
+#[test]
+fn torch_tick_places_direction_and_breaks_when_unsupported() {
+    // data==0 + 左侧实心 → onPlace 设 data=1；mayPlace 通过（左侧实心）→ 火把保留。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 50));
+    assert!(level.set_tile(1, 63, 2, 1)); // stone at x-1
+    let changed = tick_tile(&mut level, 50, 2, 63, 2);
+    assert_eq!(changed, vec![(2, 63, 2)]);
+    assert_eq!(level.get_data(2, 63, 2), 1);
+    assert_eq!(level.get_tile(2, 63, 2), 50);
+
+    // 无支撑：dir 不设；mayPlace 失败 → spawnResources + setTile(0)（火把掉落）。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(5, 63, 5, 50));
+    level.random = Random::new(1);
+    let changed = tick_tile(&mut level, 50, 5, 63, 5);
+    assert_eq!(changed, vec![(5, 63, 5)]);
+    assert_eq!(level.get_tile(5, 63, 5), 0);
+    assert_eq!(level.item_entities.len(), 1, "torch drops as item");
+    assert_eq!(level.get_data(5, 63, 5), 0);
+
+    // data!=0 → tick 不动。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 50));
+    assert!(level.set_data(2, 63, 2, 1));
+    assert!(tick_tile(&mut level, 50, 2, 63, 2).is_empty());
+}
+
+#[test]
+fn farm_tick_moisture_and_revert() {
+    // 近水 → data 7
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 60));
+    assert!(level.set_tile(2, 63, 0, 9)); // calmWater within ±4 (same chunk)
+    let changed = tick_tile(&mut level, 60, 2, 63, 2);
+    assert_eq!(changed, vec![(2, 63, 2)]);
+    assert_eq!(level.get_data(2, 63, 2), 7);
+
+    // 无水下 data>0 → data-1
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 60));
+    assert!(level.set_data(2, 63, 2, 3));
+    let changed = tick_tile(&mut level, 60, 2, 63, 2);
+    assert_eq!(changed, vec![(2, 63, 2)]);
+    assert_eq!(level.get_data(2, 63, 2), 2);
+
+    // 无水下 data==0 且上方无作物 → dirt
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 60));
+    let changed = tick_tile(&mut level, 60, 2, 63, 2);
+    assert_eq!(changed, vec![(2, 63, 2)]);
+    assert_eq!(level.get_tile(2, 63, 2), 3, "farmland → dirt");
+
+    // 无水下 data==0 但上方有作物 → 保留
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 60));
+    assert!(level.set_tile(2, 64, 2, 59));
+    assert!(tick_tile(&mut level, 60, 2, 63, 2).is_empty());
+    assert_eq!(level.get_tile(2, 63, 2), 60);
+}
+
+#[test]
+fn crop_tick_grows_and_growth_speed_matches_formula() {
+    use mc_world::tile_tick::growth_speed;
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 59)); // crops age 0
+    assert!(level.set_tile(2, 62, 2, 60)); // farmland (dry) below
+                                           // speed = 1 + 中心湿润/干燥 farmland：干燥=1 → 2.0；邻位无 farmland。
+    assert_eq!(growth_speed(&level, 59, 2, 63, 2), 2.0);
+    // 湿润 farmland (data>0) → 中心 3 → 4.0。
+    assert!(level.set_data(2, 62, 2, 7));
+    assert_eq!(growth_speed(&level, 59, 2, 63, 2), 4.0);
+    // 邻位（非中心）farmland 只贡献 /4。
+    assert!(level.set_tile(3, 62, 2, 60)); // dry farmland at (x+1,z)
+    assert_eq!(growth_speed(&level, 59, 2, 63, 2), 4.0 + 1.0 / 4.0);
+    assert!(level.set_data(2, 62, 2, 0));
+    let expected_speed = growth_speed(&level, 59, 2, 63, 2);
+    let n = (25.0 / expected_speed) as i32;
+    let seed = seed_with_roll(n, 0);
+    level.set_light_brightness(LightLayer::Block, 2, 63, 2, 9);
+    level.random = Random::new(seed);
+    let changed = tick_tile(&mut level, 59, 2, 63, 2);
+    assert_eq!(changed, vec![(2, 63, 2)]);
+    assert_eq!(level.get_data(2, 63, 2), 1, "age++");
+
+    // age==7 → 不增长
+    assert!(level.set_data(2, 63, 2, 7));
+    level.random = Random::new(seed);
+    assert!(tick_tile(&mut level, 59, 2, 63, 2).is_empty());
+}
+
+#[test]
+fn stem_tick_grows_and_spawns_melon() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 105)); // melon stem age 0
+    assert!(level.set_tile(2, 62, 2, 60)); // farmland below (dry) → speed 2.0 → nextInt(12+1)
+    let speed = mc_world::tile_tick::growth_speed(&level, 105, 2, 63, 2);
+    let n = (25.0 / speed) as i32 + 1;
+    level.set_light_brightness(LightLayer::Block, 2, 64, 2, 9);
+    level.random = Random::new(seed_with_roll(n, 0));
+    let changed = tick_tile(&mut level, 105, 2, 63, 2);
+    assert_eq!(changed, vec![(2, 63, 2)]);
+    assert_eq!(level.get_data(2, 63, 2), 1, "stem age++");
+
+    // age==7：四邻无 fruit → 在 (x-1,y,z) 且下方 dirt/grass/farmland 放 fruit(103)。
+    assert!(level.set_data(2, 63, 2, 7));
+    assert!(level.set_tile(1, 62, 2, 3)); // dirt below target
+    level.random = Random::new(seed_with_roll(n, 0));
+    let changed = tick_tile(&mut level, 105, 2, 63, 2);
+    assert_eq!(changed, vec![(1, 63, 2)]);
+    assert_eq!(level.get_tile(1, 63, 2), 103, "melon fruit placed");
+
+    // 已有 fruit 邻位 → 不产生新 fruit。
+    level.random = Random::new(seed_with_roll(n, 0));
+    assert!(tick_tile(&mut level, 105, 2, 63, 2).is_empty());
+}

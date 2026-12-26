@@ -4,7 +4,8 @@
 //! `setTicking(true)`（`Tile.cpp:694-697`）注册的 21 个 id）；`tick_tile` = `Tile::tiles[id]->tick(...)` 分派点。
 //!
 //! 已移植（4b-3c-3a）：RedStoneOreTile 74 → 73、IceTile 79 → 9、SnowTile 80 → 0、
-//! TopSnowTile 78 → 0、Mushroom 39/40 扩散。其余 `shouldTick` 方块（Grass/Torch/Leaf/Crop/Farm/Stem/
+//! TopSnowTile 78 → 0、Mushroom 39/40 扩散。4b-3c-3b-1（PORT-NET-111）：GrassTile 2、TorchTile 50、
+//! CropTile 59、FarmTile 60、StemTile 105。其余 `shouldTick` 方块（Leaf/Cactus/Reed/Bush/Liquid/
 //! Cactus/Reed/Bush/Liquid）留后续卡（4b-3c-3b/3c），当前 `tick_tile` 返回空。
 
 use mc_core::random::Random;
@@ -53,6 +54,11 @@ pub fn should_tick(id: i32) -> bool {
 /// 返回 `set_tile` 实际发生变更的坐标（供 `Level::tick_tiles` 收集 → `ServerLevel` 广播 `UpdateBlock`）。
 pub fn tick_tile(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
     match id {
+        2 => grass_tick(level, x, y, z),
+        50 => torch_tick(level, x, y, z),
+        59 => crop_tick(level, x, y, z),
+        60 => farm_tick(level, x, y, z),
+        105 => stem_tick(level, x, y, z),
         74 => redstone_ore_tick(level, x, y, z),
         79 => ice_tick(level, x, y, z),
         80 => snow_tick(level, x, y, z),
@@ -197,6 +203,251 @@ fn mushroom_tick(
         }
     }
     level.random = random;
+    changed
+}
+
+/// 源 `Level::MAX_BRIGHTNESS`（Level.h:73）。
+const MAX_BRIGHTNESS: i32 = 15;
+/// 源 `GrassTile::MIN_BRIGHTNESS`（GrassTile.h:17）。
+const MIN_BRIGHTNESS: i32 = 4;
+
+/// 源 `GrassTile::tick`（GrassTile.cpp:34-50）：
+/// - 客户端直接返回；
+/// - `getRawBrightness(x,y+1,z) < MIN_BRIGHTNESS && 上方材质 blocksLight()` → `nextInt(4)==0` 才 `setTile(dirt 3)`；
+/// - 否则 `getRawBrightness(x,y+1,z) >= MAX_BRIGHTNESS - 6` → 随机邻位 `(x+nextInt(3)-1, y+nextInt(5)-3, z+nextInt(3)-1)`
+///   若为 dirt 且上方亮度 >= MIN_BRIGHTNESS 且上方不挡光 → `setTile(grass 2)`。
+fn grass_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    if level.is_client_side {
+        return Vec::new();
+    }
+    let mut changed = Vec::new();
+    let above_light = level.get_raw_brightness(x, y + 1, z, true);
+    let above_blocks_light = level.get_material_at(x, y + 1, z).blocks_light();
+    if above_light < MIN_BRIGHTNESS && above_blocks_light {
+        let mut random = std::mem::replace(&mut level.random, Random::new(0));
+        let roll = random.next_int_bounded(4);
+        level.random = random;
+        if roll != 0 {
+            return changed;
+        }
+        if level.set_tile(x, y, z, 3) {
+            changed.push((x, y, z));
+        }
+    } else if above_light >= MAX_BRIGHTNESS - 6 {
+        let mut random = std::mem::replace(&mut level.random, Random::new(0));
+        let xt = x + random.next_int_bounded(3) - 1;
+        let yt = y + random.next_int_bounded(5) - 3;
+        let zt = z + random.next_int_bounded(3) - 1;
+        level.random = random;
+        if level.get_tile(xt, yt, zt) == 3
+            && level.get_raw_brightness(xt, yt + 1, zt, true) >= MIN_BRIGHTNESS
+            && !level.get_material_at(xt, yt + 1, zt).blocks_light()
+            && level.set_tile(xt, yt, zt, 2)
+        {
+            changed.push((xt, yt, zt));
+        }
+    }
+    changed
+}
+
+/// 源 `TorchTile::tick`（TorchTile.h:71-74）：`super::tick`（`Tile::tick` 基类空）+
+/// `if (getData == 0) onPlace(level,x,y,z)`（`TorchTile.h:76-89`）。
+fn torch_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    if level.get_data(x, y, z) == 0 {
+        torch_on_place(level, x, y, z)
+    } else {
+        Vec::new()
+    }
+}
+
+/// 源 `TorchTile::onPlace`（TorchTile.h:76-89）：按邻侧实心/下方连接设置指向 data 1..5，再 `checkCanSurvive`。
+fn torch_on_place(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    let mut changed = Vec::new();
+    let dir = if level.is_solid_blocking_tile(x - 1, y, z) {
+        1
+    } else if level.is_solid_blocking_tile(x + 1, y, z) {
+        2
+    } else if level.is_solid_blocking_tile(x, y, z - 1) {
+        3
+    } else if level.is_solid_blocking_tile(x, y, z + 1) {
+        4
+    } else if torch_is_connection(level, x, y - 1, z) {
+        5
+    } else {
+        0
+    };
+    if dir != 0 && level.set_data(x, y, z, dir) {
+        changed.push((x, y, z));
+    }
+    if !torch_may_place(level, x, y, z) && level.get_tile(x, y, z) == 50 {
+        let data = level.get_data(x, y, z);
+        call_spawn_resources(level, 50, x, y, z, data, 1.0);
+        if level.set_tile(x, y, z, 0) {
+            changed.push((x, y, z));
+        }
+    }
+    changed
+}
+
+/// 源 `TorchTile::mayPlace`（TorchTile.h:43-55）。
+fn torch_may_place(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    level.is_solid_blocking_tile(x - 1, y, z)
+        || level.is_solid_blocking_tile(x + 1, y, z)
+        || level.is_solid_blocking_tile(x, y, z - 1)
+        || level.is_solid_blocking_tile(x, y, z + 1)
+        || torch_is_connection(level, x, y - 1, z)
+}
+
+/// 源 `TorchTile::isConnection`（TorchTile.h:154-163）：实心或 fence(85)/glass(20)。
+fn torch_is_connection(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    if level.is_solid_blocking_tile(x, y, z) {
+        return true;
+    }
+    let tile = level.get_tile(x, y, z);
+    tile == 85 || tile == 20
+}
+
+/// 源 `FarmTile::tick`（FarmTile.h:47-60）：近水 → data 7；否则 data>0 → data-1；
+/// data==0 且上方无作物 → `setTile(dirt 3)`。
+fn farm_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    let mut changed = Vec::new();
+    if farm_is_near_water(level, x, y, z) {
+        if level.set_data(x, y, z, 7) {
+            changed.push((x, y, z));
+        }
+    } else {
+        let moisture = level.get_data(x, y, z);
+        if moisture > 0 {
+            if level.set_data(x, y, z, moisture - 1) {
+                changed.push((x, y, z));
+            }
+        } else if !farm_is_under_crops(level, x, y, z) && level.set_tile(x, y, z, 3) {
+            changed.push((x, y, z));
+        }
+    }
+    changed
+}
+
+/// 源 `FarmTile::isNearWater`（FarmTile.h:96-107）：`x±4 × y..y+1 × z±4` 内存在 `Material::water`。
+fn farm_is_near_water(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    for xx in x - 4..=x + 4 {
+        for yy in y..=y + 1 {
+            for zz in z - 4..=z + 4 {
+                if level.get_material_at(xx, yy, zz) == crate::material::materials::WATER {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 源 `FarmTile::isUnderCrops`（FarmTile.h:85-94，r=0）：`(x, y+1, z)` 为 crops(59)。
+fn farm_is_under_crops(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    level.get_tile(x, y + 1, z) == 59
+}
+
+/// 源 `CropTile::getGrowthSpeed`（CropTile.cpp:30-65）/`StemTile::getGrowthSpeed`（StemTile.cpp:53-88）：
+/// 同构（仅 `this->id` 不同）。`tile_id` 为当前作物/茎的 id。
+pub fn growth_speed(level: &Level, tile_id: i32, x: i32, y: i32, z: i32) -> f32 {
+    let mut speed = 1.0f32;
+    let n = level.get_tile(x, y, z - 1);
+    let s = level.get_tile(x, y, z + 1);
+    let w = level.get_tile(x - 1, y, z);
+    let e = level.get_tile(x + 1, y, z);
+    let d0 = level.get_tile(x - 1, y, z - 1);
+    let d1 = level.get_tile(x + 1, y, z - 1);
+    let d2 = level.get_tile(x + 1, y, z + 1);
+    let d3 = level.get_tile(x - 1, y, z + 1);
+    let horizontal = w == tile_id || e == tile_id;
+    let vertical = n == tile_id || s == tile_id;
+    let diagonal = d0 == tile_id || d1 == tile_id || d2 == tile_id || d3 == tile_id;
+    for xx in x - 1..=x + 1 {
+        for zz in z - 1..=z + 1 {
+            let t = level.get_tile(xx, y - 1, zz);
+            let mut tile_speed = 0.0f32;
+            if t == 60 {
+                tile_speed = 1.0;
+                if level.get_data(xx, y - 1, zz) > 0 {
+                    tile_speed = 3.0;
+                }
+            }
+            if xx != x || zz != z {
+                tile_speed /= 4.0;
+            }
+            speed += tile_speed;
+        }
+    }
+    if diagonal || (horizontal && vertical) {
+        speed /= 2.0;
+    }
+    speed
+}
+
+/// 源 `CropTile::tick`（CropTile.cpp:12-24）：`getRawBrightness(x,y,z) >= MAX_BRIGHTNESS-6` 时
+/// `age<7` → `nextInt(int(25 / growthSpeed)) == 0` → `setData(age+1)`。
+fn crop_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    let mut changed = Vec::new();
+    if level.get_raw_brightness(x, y, z, true) >= MAX_BRIGHTNESS - 6 {
+        let age = level.get_data(x, y, z);
+        if age < 7 {
+            let speed = growth_speed(level, 59, x, y, z);
+            let n = (25.0 / speed) as i32;
+            let mut random = std::mem::replace(&mut level.random, Random::new(0));
+            let roll = random.next_int_bounded(n);
+            level.random = random;
+            if roll == 0 && level.set_data(x, y, z, age + 1) {
+                changed.push((x, y, z));
+            }
+        }
+    }
+    changed
+}
+
+/// 源 `StemTile::tick`（StemTile.cpp:14-47）：`getRawBrightness(x,y+1,z) >= MAX_BRIGHTNESS-6` 时
+/// `nextInt(int(25 / growthSpeed) + 1) == 0` → `age<7` 则 `setData(age+1)`；
+/// 否则（age>=7）四邻无 fruit(103) 时在 `(x±1, y-1.., z±1)` 找 `air + 下方 farmland(60)/dirt(3)/grass(2)` 放置 fruit。
+fn stem_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    let mut changed = Vec::new();
+    if level.get_raw_brightness(x, y + 1, z, true) >= MAX_BRIGHTNESS - 6 {
+        let speed = growth_speed(level, 105, x, y, z);
+        let n = (25.0 / speed) as i32 + 1;
+        let mut random = std::mem::replace(&mut level.random, Random::new(0));
+        let roll = random.next_int_bounded(n);
+        level.random = random;
+        if roll == 0 {
+            let age = level.get_data(x, y, z);
+            if age < 7 {
+                if level.set_data(x, y, z, age + 1) {
+                    changed.push((x, y, z));
+                }
+            } else {
+                let fruit = 103;
+                if level.get_tile(x - 1, y, z) == fruit
+                    || level.get_tile(x + 1, y, z) == fruit
+                    || level.get_tile(x, y, z - 1) == fruit
+                    || level.get_tile(x, y, z + 1) == fruit
+                {
+                    return changed;
+                }
+                for a in 0..4 {
+                    let (xx, zz) = match a {
+                        0 => (x - 1, z),
+                        1 => (x + 1, z),
+                        2 => (x, z - 1),
+                        _ => (x, z + 1),
+                    };
+                    let below = level.get_tile(xx, y - 1, zz);
+                    if level.get_tile(xx, y, zz) == 0 && (below == 60 || below == 3 || below == 2) {
+                        if level.set_tile(xx, y, zz, fruit) {
+                            changed.push((xx, y, zz));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
     changed
 }
 

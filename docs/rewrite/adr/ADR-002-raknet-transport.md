@@ -73,7 +73,10 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
          - **4b-3c-3（PORT-NET-110+）**：`Tile::tick` 各覆写移植，拆批：
            - **4b-3c-3a（PORT-NET-110，已完成）**：红石矿 74→73 / 冰 79→9 / 雪 80→0 / 顶层雪 78→0 /
              蘑菇 39/40 扩散 + `tick_tiles` 变更 `UpdateBlock` 广播（并修正 shouldTick 为 20 id，73 不入表）；
-           - **4b-3c-3b（待开卡）**：Grass / Torch / Leaf / Crop / Farm / Stem；
+           - **4b-3c-3b（PORT-NET-111+）**：拆批：
+             - **4b-3c-3b-1（PORT-NET-111，已完成）**：Grass 2 / Torch 50 / Crop 59 / Farm 60 / Stem 105
+               + `growth_speed`（Crop/Stem 共用）；
+             - **4b-3c-3b-2（待开卡）**：LeafTile 18/254（`checkBuffer` 6 邻洪泛 + `die`）；
            - **4b-3c-3c（待开卡）**：Cactus / Reed / Bush / LiquidTile 流动；
          - **4b-3c-4（待开卡）**：`ChunkSource::tick` / tileEntities tick / `tickEntities` 的
            pendingRemoved 清理；
@@ -158,5 +161,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_tile_tick` 6/6、
   `mc-world --lib` 83/83、`mc-net --lib` 301/301（+1 `tick_broadcasts_tile_changes_from_tick_tiles`）；
   （修正 PORT-NET-109 的 `shouldTick` 表为 20 id：仅 lit 74 入表）
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4b-3c-3b-1 验证（PORT-NET-111）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_tile_tick` 11/11（+5 Grass/Torch/Farm/Crop/Stem）、
+  `mc-world --lib` 83/83；`cargo test -j 2 -p mc-client` 全绿；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

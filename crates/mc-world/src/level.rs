@@ -40,6 +40,18 @@ pub const MIDDLE_OF_NIGHT_TIME: i64 = 12000;
 pub const TIME_STEP: i64 = 1;
 /// 源 `Level::MAX_TICK_TILES_PER_TICK`（Level.h:66）= 100。
 pub const MAX_TICK_TILES_PER_TICK: usize = 100;
+/// 源 `Level::_randValue` 初值（Level.cpp:42）。
+pub const RAND_VALUE_INIT: i32 = 42184323;
+/// 源 `Level::_addend`（Level.cpp:43）。
+pub const ADDEND: i32 = 1013904223;
+/// 源 `Level::tickTiles` 的 `pollChunkOffsets`（Level.cpp:260-267）：57 对 `(dx, dz)`（菱形 9×9）。
+pub const POLL_CHUNK_OFFSETS: [i32; 114] = [
+    -1, -4, 0, -4, 1, -4, -2, -3, -1, -3, 0, -3, 1, -3, 2, -3, -3, -2, -2, -2, -1, -2, 0, -2, 1,
+    -2, 2, -2, 3, -2, -4, -1, -3, -1, -2, -1, -1, -1, 0, -1, 1, -1, 2, -1, 3, -1, 4, -1, -4, 0, -3,
+    0, -2, 0, -1, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, -4, 1, -3, 1, -2, 1, -1, 1, 0, 1, 1, 1, 2, 1, 3,
+    1, 4, 1, -3, 2, -2, 2, -1, 2, 0, 2, 1, 2, 2, 2, 3, 2, -2, 3, -1, 3, 0, 3, 1, 3, 2, 3, -1, 4, 0,
+    4, 1, 4,
+];
 
 /// 一个已加载区块（方块 + 元数据 + 实体段）。
 pub struct LoadedChunk {
@@ -113,6 +125,8 @@ pub struct Level {
     pub spawn_friendlies: bool,
     /// 源 `Level::tick` 内函数静态 `_mobSpawnTick`（Level.cpp:186）→ Rust Level 字段（差异登记）。
     pub mob_spawn_tick: i32,
+    /// 源 `Level::_randValue`（Level.h:323；构造 42184323，Level.cpp:42）：tickTiles 的 LCG 状态。
+    pub rand_value: i32,
     /// 源 Level 的光照更新队列（Level.h:330 _lightUpdates）。
     pub light_updates: Vec<crate::lighting::LightUpdate>,
     /// 源 _maxRecurse（Level.cpp:1790）。
@@ -190,6 +204,7 @@ impl Level {
             spawn_enemies: true,
             spawn_friendlies: true,
             mob_spawn_tick: 0,
+            rand_value: RAND_VALUE_INIT,
             light_updates: Vec::new(),
             max_recurse: 0,
             lights_enabled: true,
@@ -831,13 +846,53 @@ impl Level {
         }
     }
 
-    /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken + 计划刻（tickPendingTicks）+ 光照队列。
-    /// 差异：`_nightMode`/SetTimePacket、`tickTiles()`（chunk 随机方块刻）、`sendEntityData` 未建模。
+    /// 源 `Level::tickTiles()`（Level.cpp:257-337）：
+    /// 每个玩家 `floor(px/16) ± 4` 的 `pollChunkOffsets`（菱形 57 对）界内区块集合，按
+    /// `ChunkPos::hashCode` 升序（`0<=x,z<16` → `(x<<16)|z`，等价 `BTreeSet<(x,z)>`），
+    /// 每区块 20 次 `_randValue = _randValue*3 + _addend` 随机方块刻。
+    ///
+    /// 差异：未加载区块源 `getChunk` 会懒加载/生成；Rust `get_tile` 返回 0（采样仍发生）。
+    pub fn tick_tiles(&mut self) {
+        let mut chunks: BTreeSet<(i32, i32)> = BTreeSet::new();
+        for player in &self.entities {
+            let pcx = mc_core::mth::floor(player.mob.entity.x / 16.0);
+            let pcz = mc_core::mth::floor(player.mob.entity.z / 16.0);
+            for i in (0..POLL_CHUNK_OFFSETS.len()).step_by(2) {
+                let xp = pcx + POLL_CHUNK_OFFSETS[i];
+                let zp = pcz + POLL_CHUNK_OFFSETS[i + 1];
+                if (0..16).contains(&xp) && (0..16).contains(&zp) {
+                    chunks.insert((xp, zp));
+                }
+            }
+        }
+        for (cp_x, cp_z) in chunks {
+            let xo = cp_x * 16;
+            let zo = cp_z * 16;
+            for _ in 0..20 {
+                self.rand_value = self.rand_value.wrapping_mul(3).wrapping_add(ADDEND);
+                let val = self.rand_value >> 2;
+                let x = val & 15;
+                let z = (val >> 8) & 15;
+                let y = (val >> 16) & 127;
+                let id = self.get_tile(xo + x, y, zo + z);
+                if crate::tile_tick::should_tick(id) {
+                    crate::tile_tick::tick_tile(self, id, xo + x, y, zo + z);
+                }
+            }
+        }
+    }
+
+    /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken + 计划刻（tickPendingTicks）
+    /// + tickTiles（PORT-NET-109）+ 光照队列。
+    ///
+    /// 差异：`_nightMode`/SetTimePacket、`sendEntityData` 未建模（sendEntityData 在 `ServerLevel::tick`）。
     pub fn tick(&mut self) {
         self.time += TIME_STEP;
         self.update_sky_darken();
-        // 源 :223 `tickPendingTicks(false)`（在光照更新之前；源 `tickTiles` 未移植）
+        // 源 :223 `tickPendingTicks(false)`（在光照更新之前）
         self.tick_pending_ticks(false);
+        // 源 `Level::tick` :234 `tickTiles()`（在 tickPendingTicks 之后）。
+        self.tick_tiles();
         // 源 Minecraft.cpp:470 每 tick 调 level->updateLights()（最多 500 条/次）
         while self.update_lights() {}
     }

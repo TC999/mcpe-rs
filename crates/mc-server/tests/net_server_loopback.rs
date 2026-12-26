@@ -655,3 +655,22 @@ fn server_level_runs_mob_spawner_every_two_ticks() {
     server.tick(1030);
     assert_eq!(server.level.mob_spawn_tick, 0);
 }
+
+#[test]
+fn server_level_runs_tick_tiles() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    client.send_ready();
+    pump_until_player_ready(&mut server, &mut client, &mut now);
+    let before = server.level.rand_value;
+    for _ in 0..3 {
+        pump_pair(&mut server, &mut client, &mut now);
+    }
+    assert_ne!(
+        server.level.rand_value, before,
+        "tickTiles must run in NetServer::tick"
+    );
+}

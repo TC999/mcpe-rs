@@ -882,3 +882,51 @@ fn mob_spawner_tick_schedule_and_conditions() {
     level.set_spawn_settings(true, false);
     assert!(level.spawn_enemies && !level.spawn_friendlies);
 }
+
+#[test]
+fn tick_tiles_schedules_20_samples_per_chunk_in_bounds() {
+    use mc_world::level::RAND_VALUE_INIT;
+
+    let mut level = Level::new();
+    assert_eq!(level.rand_value, RAND_VALUE_INIT);
+    level.tick_tiles(); // 无玩家 → _chunksToPoll 为空
+    assert_eq!(level.rand_value, RAND_VALUE_INIT);
+
+    // 玩家在 (8,64,8) → pcx=0,pcz=0；菱形偏移界内 19 区块 → 380 次采样。
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(3);
+    let p = Player::new(&counter, &mut rng, false, (8, 64, 8));
+    level.add_player(p);
+    level.rand_value = RAND_VALUE_INIT;
+    level.tick_tiles();
+    let mut expected = RAND_VALUE_INIT;
+    for _ in 0..380 {
+        expected = expected.wrapping_mul(3).wrapping_add(1013904223);
+    }
+    assert_eq!(
+        level.rand_value, expected,
+        "(0,0) 区块 → 19 个界内区块 × 20 次采样"
+    );
+
+    // 玩家在 (16,64,16) → pcx=1,pcz=1；界内 30 区块 → 600 次采样。
+    let mut level2 = Level::new();
+    let counter2 = EntityIdCounter::new();
+    let mut rng2 = Random::new(3);
+    let p2 = Player::new(&counter2, &mut rng2, false, (16, 64, 16));
+    level2.add_player(p2);
+    level2.rand_value = RAND_VALUE_INIT;
+    level2.tick_tiles();
+    let mut expected2 = RAND_VALUE_INIT;
+    for _ in 0..600 {
+        expected2 = expected2.wrapping_mul(3).wrapping_add(1013904223);
+    }
+    assert_eq!(
+        level2.rand_value, expected2,
+        "(1,1) 区块 → 30 个界内区块 × 20 次采样"
+    );
+
+    // Level::tick 内调用 tick_tiles（tickPendingTicks 之后）。
+    let before = level2.rand_value;
+    level2.tick();
+    assert_ne!(level2.rand_value, before, "Level::tick must run tickTiles");
+}

@@ -37,6 +37,7 @@ pub mod tile_drop;
 pub mod tile_entity;
 pub mod tile_heavy;
 pub mod tile_table;
+pub mod tile_tick;
 pub mod tile_tnt;
 pub mod tile_use;
 pub mod travel_support;

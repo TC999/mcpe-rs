@@ -382,3 +382,110 @@ fn leaf_tick_ignores_persistent_and_non_update_leaves() {
     assert!(tick_tile(&mut level, 18, 8, 63, 8).is_empty());
     assert_eq!(level.get_tile(8, 63, 8), 18);
 }
+
+#[test]
+fn cactus_tick_grows_with_age_10_and_height_cap() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 81));
+    assert!(level.set_data(8, 63, 8, 9));
+    let changed = tick_tile(&mut level, 81, 8, 63, 8);
+    assert_eq!(changed, vec![(8, 63, 8)]);
+    assert_eq!(level.get_data(8, 63, 8), 10);
+    assert_eq!(level.get_tile(8, 64, 8), 0);
+    // age >= 10 → 上方长一格 + 自身 data 清零
+    let changed = tick_tile(&mut level, 81, 8, 63, 8);
+    assert_eq!(changed, vec![(8, 64, 8), (8, 63, 8)]);
+    assert_eq!(level.get_tile(8, 64, 8), 81);
+    assert_eq!(level.get_data(8, 63, 8), 0);
+
+    // 上方非空 → 不处理
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 81));
+    assert!(level.set_data(8, 63, 8, 10));
+    assert!(level.set_tile(8, 64, 8, 1));
+    assert!(tick_tile(&mut level, 81, 8, 63, 8).is_empty());
+
+    // 本列已有 3 个 cactus → height >= 3 → 不增长
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 61, 8, 81));
+    assert!(level.set_tile(8, 62, 8, 81));
+    assert!(level.set_tile(8, 63, 8, 81));
+    assert!(level.set_data(8, 63, 8, 10));
+    assert!(tick_tile(&mut level, 81, 8, 63, 8).is_empty());
+}
+
+#[test]
+fn reed_tick_grows_at_15_and_height_cap() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 83));
+    assert!(level.set_data(8, 63, 8, 14));
+    let changed = tick_tile(&mut level, 83, 8, 63, 8);
+    assert_eq!(changed, vec![(8, 63, 8)]);
+    assert_eq!(level.get_data(8, 63, 8), 15);
+    let changed = tick_tile(&mut level, 83, 8, 63, 8);
+    assert_eq!(changed, vec![(8, 64, 8), (8, 63, 8)]);
+    assert_eq!(level.get_tile(8, 64, 8), 83);
+    assert_eq!(level.get_data(8, 63, 8), 0);
+
+    // 高度 3 → 不增长；上方非空 → 不处理
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 61, 8, 83));
+    assert!(level.set_tile(8, 62, 8, 83));
+    assert!(level.set_tile(8, 63, 8, 83));
+    assert!(level.set_data(8, 63, 8, 15));
+    assert!(tick_tile(&mut level, 83, 8, 63, 8).is_empty());
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 83));
+    assert!(level.set_data(8, 63, 8, 15));
+    assert!(level.set_tile(8, 64, 8, 1));
+    assert!(tick_tile(&mut level, 83, 8, 63, 8).is_empty());
+}
+
+#[test]
+fn bush_tick_dies_without_valid_ground_and_survives_with_light() {
+    // 下方无有效方块 → canSurvive false → spawnResources + setTile(0)
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 37));
+    level.random = Random::new(2);
+    let changed = tick_tile(&mut level, 37, 8, 63, 8);
+    assert_eq!(changed, vec![(8, 63, 8)]);
+    assert_eq!(level.get_tile(8, 63, 8), 0);
+    assert_eq!(level.item_entities.len(), 1, "bush drops");
+
+    // 下方 grass + 方块光 8 → 存活
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 62, 8, 2));
+    assert!(level.set_tile(8, 63, 8, 38));
+    level.set_light_brightness(LightLayer::Block, 8, 63, 8, 8);
+    assert!(tick_tile(&mut level, 38, 8, 63, 8).is_empty());
+    assert_eq!(level.get_tile(8, 63, 8), 38);
+
+    // 下方 farmland + 无方块光，但 canSeeSky 为真（空区块高度图 0 → y>=0）→ 存活
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 62, 8, 60));
+    assert!(level.set_tile(8, 63, 8, 37));
+    assert!(tick_tile(&mut level, 37, 8, 63, 8).is_empty());
+
+    // 下方 dirt 也允许
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 62, 8, 3));
+    assert!(level.set_tile(8, 63, 8, 37));
+    assert!(tick_tile(&mut level, 37, 8, 63, 8).is_empty());
+
+    // calmLava 11：tick 源首行 return → no-op
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 11));
+    assert!(tick_tile(&mut level, 11, 8, 63, 8).is_empty());
+    assert_eq!(level.get_tile(8, 63, 8), 11);
+}

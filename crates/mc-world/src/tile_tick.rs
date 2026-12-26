@@ -6,7 +6,8 @@
 //! 已移植（4b-3c-3a）：RedStoneOreTile 74 → 73、IceTile 79 → 9、SnowTile 80 → 0、
 //! TopSnowTile 78 → 0、Mushroom 39/40 扩散。4b-3c-3b-1（PORT-NET-111）：GrassTile 2、TorchTile 50、
 //! CropTile 59、FarmTile 60、StemTile 105。4b-3c-3b-2（PORT-NET-112）：LeafTile 18/254（checkBuffer 洪泛 + die）。
-//! 其余 `shouldTick` 方块（Cactus/Reed/Bush/Liquid）留后续卡（4b-3c-3c），当前 `tick_tile` 返回空。
+//! 4b-3c-3c-1（PORT-NET-113）：Cactus 81 / Reed 83 / Bush 37/38；LiquidTileStatic 11 的 tick 源首行 `return`（no-op）。
+//! 剩余 LiquidTileDynamic 8/10 的液体流动 tick 留 4b-3c-3c-2（PORT-NET-114）。
 
 use mc_core::random::Random;
 
@@ -56,11 +57,16 @@ pub fn tick_tile(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32
     match id {
         2 => grass_tick(level, x, y, z),
         18 | 254 => leaf_tick(level, x, y, z),
+        37 | 38 => bush_tick(level, id, x, y, z),
         50 => torch_tick(level, x, y, z),
         59 => crop_tick(level, x, y, z),
         60 => farm_tick(level, x, y, z),
         105 => stem_tick(level, x, y, z),
         74 => redstone_ore_tick(level, x, y, z),
+        81 => cactus_tick(level, x, y, z),
+        83 => reed_tick(level, x, y, z),
+        // 11 = calmLava（`LiquidTileStatic`，lava）：源 `LiquidTileStatic::tick` 首行 `return;`（@fire 禁用）→ no-op。
+        11 => Vec::new(),
         79 => ice_tick(level, x, y, z),
         80 => snow_tick(level, x, y, z),
         78 => top_snow_tick(level, x, y, z),
@@ -533,6 +539,93 @@ fn leaf_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> 
         } else {
             Vec::new()
         }
+    }
+}
+
+/// 源 `CactusTile::tick`（CactusTile.h:26-43）：
+/// `isEmptyTile(x,y+1,z)` 时统计向下同 id 个数 `height`（从 1 起）；`height < 3` 时
+/// `age >= 10` → `setTile(x,y+1,z,81)` + `setData(x,y,z,0)`，否则 `setData(age+1)`。
+fn cactus_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    if level.get_tile(x, y + 1, z) != 0 {
+        return Vec::new();
+    }
+    let mut height = 1;
+    while level.get_tile(x, y - height, z) == 81 {
+        height += 1;
+    }
+    if height >= 3 {
+        return Vec::new();
+    }
+    let age = level.get_data(x, y, z);
+    if age >= 10 {
+        let mut changed = Vec::new();
+        if level.set_tile(x, y + 1, z, 81) {
+            changed.push((x, y + 1, z));
+        }
+        if level.set_data(x, y, z, 0) {
+            changed.push((x, y, z));
+        }
+        changed
+    } else if level.set_data(x, y, z, age + 1) {
+        vec![(x, y, z)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// 源 `ReedTile::tick`（ReedTile.h:24-40）：与 Cactus 同构，但年龄上限 15（`age == 15` 长一格并清零）且 id 83。
+fn reed_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    if level.get_tile(x, y + 1, z) != 0 {
+        return Vec::new();
+    }
+    let mut height = 1;
+    while level.get_tile(x, y - height, z) == 83 {
+        height += 1;
+    }
+    if height >= 3 {
+        return Vec::new();
+    }
+    let age = level.get_data(x, y, z);
+    if age == 15 {
+        let mut changed = Vec::new();
+        if level.set_tile(x, y + 1, z, 83) {
+            changed.push((x, y + 1, z));
+        }
+        if level.set_data(x, y, z, 0) {
+            changed.push((x, y, z));
+        }
+        changed
+    } else if level.set_data(x, y, z, age + 1) {
+        vec![(x, y, z)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// 源 `Bush::mayPlaceOn`（Bush.h:69-71）：dirt(3) / grass(2) / farmland(60)。
+fn bush_may_place_on(tile: i32) -> bool {
+    tile == 3 || tile == 2 || tile == 60
+}
+
+/// 源 `Bush::canSurvive`（Bush.h:41-43）：
+/// `(getRawBrightness(x,y,z) >= 8 || canSeeSky(x,y,z)) && mayPlaceOn(getTile(x,y-1,z))`。
+fn bush_can_survive(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    (level.get_raw_brightness(x, y, z, true) >= 8 || crate::levelgen::sky_visible(level, x, y, z))
+        && bush_may_place_on(level.get_tile(x, y - 1, z))
+}
+
+/// 源 `Bush::tick`（Bush.h:37-39）→ `checkAlive`（Bush.h:73-79）：
+/// `!canSurvive` → `spawnResources(level,x,y,z,data)`（odds 1.0）+ `setTile(0)`。
+fn bush_tick(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    if bush_can_survive(level, x, y, z) {
+        return Vec::new();
+    }
+    let data = level.get_data(x, y, z);
+    call_spawn_resources(level, id as u8, x, y, z, data, 1.0);
+    if level.set_tile(x, y, z, 0) {
+        vec![(x, y, z)]
+    } else {
+        Vec::new()
     }
 }
 

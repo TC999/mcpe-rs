@@ -21,8 +21,9 @@ use mc_world::level::Level;
 
 /// 源 MCPE 默认监听端口（`SOCKET_PORT` = 19132）。
 pub const DEFAULT_SERVER_PORT: u16 = 19132;
-/// 源 `RakNetInstance::host` 默认 `maxConnections = 4`。
-pub const DEFAULT_MAX_CONNECTIONS: u16 = 4;
+/// 源 dedicated `Minecraft::hostMultiplayer` 的 `STANDALONE_SERVER` 分支：
+/// `host(user->name, port, 16)`（Minecraft.cpp:1306）；非 standalone 的默认 4 不用于 dedicated。
+pub const DEFAULT_MAX_CONNECTIONS: u16 = 16;
 /// 源 dedicated 默认服务器名（`main_dedicated.cpp` 的本地名参数缺省）。
 pub const DEFAULT_SERVER_NAME: &str = "MCPE Server";
 
@@ -38,7 +39,12 @@ pub struct NetServerConfig {
     /// 源 `announceServer(localName)` 的服务器名。
     pub server_name: String,
     /// 源 `minecraft->isCreativeMode()`（Login Success 的 StartGame.gameType）。
+    /// dedicated 默认 true：源 `main_dedicated.cpp:55` `LevelSettings(getEpochTimeS(), GameType::Creative)`。
     pub is_creative: bool,
+    /// 世界 seed（源 `main_dedicated.cpp` 用 `getEpochTimeS()`；headless 默认 0 可复现，差异登记）。
+    pub seed: i64,
+    /// 启动时生成 16×16 世界（源 `Minecraft::selectLevel` → `prepareLevel`）。测试可关闭以保持快测。
+    pub generate_world: bool,
 }
 
 impl Default for NetServerConfig {
@@ -48,7 +54,9 @@ impl Default for NetServerConfig {
             port: DEFAULT_SERVER_PORT,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             server_name: DEFAULT_SERVER_NAME.to_string(),
-            is_creative: false,
+            is_creative: true,
+            seed: 0,
+            generate_world: true,
         }
     }
 }
@@ -140,12 +148,21 @@ impl NetServer {
         // 源 `allowIncomingConnections(bool)`：置标志并 `announceServer`。
         handler.allow_incoming_connections(true);
         instance.announce_server(&config.server_name, &mut peer);
+        let mut level = Level::new();
+        level.seed = config.seed;
+        // 源 `Level::Level` 的 `random(1)`（Level.cpp:39）；`Level::new` 默认 0（既有差异）。
+        level.random = Random::new(1);
+        if config.generate_world {
+            // 源 `Minecraft::prepareLevel`（Minecraft.cpp:359-432）：16×16 区块生成 → `setInitialSpawn`。
+            mc_world::worldgen::generate_world(&mut level, config.seed);
+            level.set_initial_spawn();
+        }
         Some(NetServer {
             instance,
             peer,
             handler,
             sink: QueuedServerSink::default(),
-            level: Level::new(),
+            level,
             config,
             login_random: Random::new(0),
             event_random: Random::new(0),

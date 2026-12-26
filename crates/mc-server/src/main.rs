@@ -3,6 +3,8 @@
 //! M0 阶段仅验证「无渲染构建」链路：本 crate 不依赖 mc-render（02 §1.3）。
 //! PORT-NET-103（ADR-002 阶段 4a）：`server` feature 下以 `--port/--name/--ticks/--creative`
 //! 启动 `NetServer` 网络主循环（5ms 轮询；`--ticks 0` = 无限运行）。
+//! PORT-NET-104（阶段 4b-1）：`--seed <i64>` 指定世界 seed（源 `getEpochTimeS()`，headless 默认 0），
+//! `--survival` 覆盖 dedicated 默认的 creative 游戏模式；启动即生成 16×16 世界与初始出生点。
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -49,6 +51,14 @@ fn main() -> ExitCode {
                 }
             },
             "--creative" => config.is_creative = true,
+            "--survival" => config.is_creative = false,
+            "--seed" => match next_value(&args, &mut i).and_then(|v| v.parse::<i64>().ok()) {
+                Some(seed) => config.seed = seed,
+                None => {
+                    eprintln!("--seed requires an i64 value");
+                    return ExitCode::from(2);
+                }
+            },
             other => {
                 eprintln!("unknown argument: {other}");
                 return ExitCode::from(2);

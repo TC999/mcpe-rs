@@ -56,7 +56,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 4. **阶段 4（PORT-NET-103+）**：把已验证的联机闭环装进真实进程，分三小步：
    - **4a（PORT-NET-103，已完成）**：`mc-server` 的 `NetServer` 网络主循环
      （`UdpRakPeer::update` → `RakNetInstance::run_events` → 发送队列 flush）+ `mcpe-rs-server` 入口；
-   - **4b（待开卡）**：服务端世界加载/生成与 ServerPlayer 生命周期（`LevelSource`/区块生成）；
+   - **4b（PORT-NET-104+）**：服务端世界加载/生成与 ServerPlayer 生命周期，拆三小步：
+     - **4b-1（PORT-NET-104，已完成）**：worldgen 下沉 mc-world 共用 + `NetServer` 启动生成 16×16 世界
+       + `Level::setInitialSpawn` + dedicated 默认值（creative / 16 连接）；
+     - **4b-2（待开卡）**：ServerPlayer 生命周期（`ServerPlayer.cpp` 剩余：take/hurtArmor/completeUsingItem/
+       容器/stopSleepInBed/`_sentHealth`）；
+     - **4b-3（待开卡）**：服务端世界 tick（`ServerLevel::tick`/`CreatorLevel::tick`/chunkSource tick）；
    - **4c（待开卡）**：客户端联机接入（mc-client 连接/StartGame/ChunkData 应用到 Level）。
 
 ## 后果
@@ -84,3 +89,13 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo run -q -p mc-server --features server -- --port 0 --ticks 3` 正常启动退出；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）全绿。
+
+### 阶段 4b-1 验证（PORT-NET-104）
+
+- `cargo test -j 2 -p mc-world -p mc-client -p mc-server` 全绿；
+- `mc-world` 集成 `golden_worldgen` 4/4（16×16 覆盖 + 与 `generate_chunks` 共享区块逐字节相同、确定性、
+  `set_initial_spawn` 合法落点、get_top_tile/is_valid_spawn 规则）；
+- `mc-server` 集成 `net_server_loopback` 8/8（新增启动即生成 256 区块、合法 spawn、真实 UDP 请求区块）；
+- `cargo run -q -p mc-server --features server -- --port 0 --seed 12345 --ticks 2` 正常启动退出（约 9s，含世界生成）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-client -p mc-server --all-targets --all-features -- -D warnings`、
+  `python tools/golden/verify.py`（files=203）通过。

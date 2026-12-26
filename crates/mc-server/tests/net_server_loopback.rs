@@ -150,6 +150,8 @@ fn start_server(guid: u64) -> NetServer {
     let mut config = NetServerConfig::new(guid);
     config.port = 0;
     config.server_name = "Test Server".to_string();
+    // 这些用例只验证网络闭环；世界生成由 `world_generation_on_start_serves_chunks` 单独覆盖。
+    config.generate_world = false;
     NetServer::start(config).expect("server should bind a UDP port")
 }
 
@@ -196,7 +198,7 @@ fn login_delivers_start_game_and_pends_player() {
     assert!(client.rec.login_statuses.contains(&SUCCESS));
     assert_eq!(client.rec.start_games.len(), 1);
     let start = &client.rec.start_games[0];
-    assert_eq!(start.game_type, GameType::Survival.as_int());
+    assert_eq!(start.game_type, GameType::Creative.as_int());
     assert_eq!(server.handler.pending_players.len(), 1);
     assert_eq!(server.handler.pending_players[0].owner, 2002);
     assert_eq!(server.handler.pending_players[0].name, "Steve");
@@ -412,4 +414,48 @@ fn start_fails_when_port_is_taken() {
         NetServer::start(config).is_none(),
         "binding an occupied UDP port must fail like RakPeer::Startup"
     );
+}
+
+#[test]
+fn world_generation_on_start_serves_chunks() {
+    let mut config = NetServerConfig::new(4242);
+    config.port = 0;
+    config.server_name = "World Test".to_string();
+    // dedicated 默认值（源 main_dedicated / hostMultiplayer STANDALONE_SERVER）。
+    assert!(config.generate_world);
+    assert!(config.is_creative);
+    assert_eq!(config.max_connections, 16);
+    assert_eq!(config.seed, 0);
+
+    let mut server = NetServer::start(config).expect("server should bind");
+    assert_eq!(server.level.chunks.len(), 256, "16x16 chunk world");
+    assert_eq!(server.level.seed, 0);
+    let (sx, sy, sz) = server.level.shared_spawn_pos();
+    assert_eq!(sy, 64);
+    assert!(
+        (0..256).contains(&sx) && (0..256).contains(&sz),
+        "spawn ({sx},{sz}) inside world"
+    );
+    assert!(server.level.is_valid_spawn(sx, sz), "spawn must be valid");
+
+    let expected = {
+        let chunk = server.level.chunks.get(&(8, 8)).expect("generated chunk");
+        ChunkDataPacket::from_chunk(8, 8, &chunk.data, &chunk.update_map)
+    };
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    client.send(Packet::RequestChunk(RequestChunkPacket { x: 8, z: 8 }));
+    let mut got = false;
+    for _ in 0..800 {
+        pump_pair(&mut server, &mut client, &mut now);
+        if !client.rec.chunks.is_empty() {
+            got = true;
+            break;
+        }
+    }
+    assert!(got, "client should receive the generated chunk data");
+    assert_eq!(client.rec.chunks[0], expected);
+    assert_eq!((client.rec.chunks[0].x, client.rec.chunks[0].z), (8, 8));
 }

@@ -220,6 +220,59 @@ impl Level {
         self.spawn_z = z;
     }
 
+    /// 源 `Level::getTopTile(int x, int z)`（Level.cpp:467-473）：
+    /// `int y = 63; while (!isEmptyTile(x, y + 1, z)) y++; return getTile(x, y, z);`。
+    pub fn get_top_tile(&self, x: i32, z: i32) -> i32 {
+        let mut y = 63;
+        while self.get_tile(x, y + 1, z) != 0 {
+            y += 1;
+        }
+        self.get_tile(x, y, z)
+    }
+
+    /// 源 `Dimension::isValidSpawn(int x, int z)`（Dimension.cpp:40-50）：
+    /// 顶层方块非 invisible_bedrock(95) 且 `Tile::tiles[top]->isSolidRender()`。
+    ///
+    /// 差异：源对 `Tile::tiles[topTile]` 无空指针检查（top=0 时为 UB）；Rust 以
+    /// `collision::is_solid_render(0) == false` 安全处理。
+    pub fn is_valid_spawn(&self, x: i32, z: i32) -> bool {
+        let top = self.get_top_tile(x, z);
+        if top == 95 {
+            return false;
+        }
+        crate::collision::is_solid_render(top as u8)
+    }
+
+    /// 源 `Level::setInitialSpawn()`（Level.cpp:429-445）：
+    /// 起点 `(CHUNK_CACHE_WIDTH*CHUNK_WIDTH/2, 64, CHUNK_CACHE_WIDTH*CHUNK_DEPTH/2)`；
+    /// 不合法时 `x += nextInt(32) - nextInt(32)`、`z += nextInt(32) - nextInt(32)`，
+    /// 越界修正（`<4 → +=32`、`>=252 → -=32`），直到 `isValidSpawn`；结果写入 spawn。
+    ///
+    /// 使用 `self.random`（源 `Level::Level` 成员 `random(1)`，Level.cpp:39）。
+    pub fn set_initial_spawn(&mut self) {
+        let mut x_spawn = LEVEL_WIDTH / 2;
+        let y_spawn = 64;
+        let mut z_spawn = LEVEL_DEPTH / 2;
+        while !self.is_valid_spawn(x_spawn, z_spawn) {
+            x_spawn += self.random.next_int_bounded(32) - self.random.next_int_bounded(32);
+            z_spawn += self.random.next_int_bounded(32) - self.random.next_int_bounded(32);
+
+            if x_spawn < 4 {
+                x_spawn += 32;
+            }
+            if x_spawn >= LEVEL_WIDTH - 4 {
+                x_spawn -= 32;
+            }
+            if z_spawn < 4 {
+                z_spawn += 32;
+            }
+            if z_spawn >= LEVEL_DEPTH - 4 {
+                z_spawn -= 32;
+            }
+        }
+        self.set_spawn_pos(x_spawn, y_spawn, z_spawn);
+    }
+
     /// 确保区块存在（等价于 ChunkCache 的 load/generate 占位）。
     pub fn ensure_chunk(&mut self, cx: i32, cz: i32) -> &mut LoadedChunk {
         self.chunks

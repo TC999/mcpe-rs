@@ -12,7 +12,7 @@ use mc_net::packet::{
     PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket,
     RemoveEntityPacket, RequestChunkPacket, RespawnPacket, SendInventoryPacket,
     SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket,
-    SetTimePacket, StartGamePacket,
+    SetTimePacket, StartGamePacket, TakeItemEntityPacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -3601,5 +3601,128 @@ fn client_equipment_and_remove_entity_after_login() {
         client_level.entities[0].inventory.get_selected(),
         client_level.entities[0].get_armor(0),
         client_level.mobs[0].entity.removed
+    );
+}
+#[test]
+fn client_item_entity_add_and_take_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧本机玩家（id 50），清空背包
+    let mut client_level = Level::new();
+    let mut me = make_player(0, "Me", (0.5, 65.0, 0.5));
+    me.mob.entity.entity_id = 50;
+    client_level.add_player(me);
+    client_level.entities[0].inventory.base.clear_inventory();
+
+    // server 单播 AddItemEntity(301) + TakeItemEntity(301, player 50)
+    server_inst.send_to(
+        2002,
+        &Packet::AddItemEntity(AddItemEntityPacket {
+            id: 301,
+            item_id: 264,
+            item_count: 2,
+            aux_value: 1,
+            x: 2.0,
+            y: 65.0,
+            z: 3.0,
+            xa: 64,
+            ya: 0,
+            za: -32,
+        }),
+        &mut server_peer,
+    );
+    server_inst.send_to(
+        2002,
+        &Packet::TakeItemEntity(TakeItemEntityPacket {
+            item_id: 301,
+            player_id: 50,
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            cb.local_player_entity_id = Some(50);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.item_entities.len() == 1 {
+            let e = &client_level.item_entities[0];
+            let in_inv = client_level.entities[0]
+                .inventory
+                .base
+                .items
+                .iter()
+                .flatten()
+                .any(|it| it.id == 264 && it.count == 2 && it.aux_value == 1);
+            if e.entity.entity_id == 301 && in_inv {
+                assert_eq!((e.entity.xd, e.entity.yd, e.entity.zd), (0.5, 0.0, -0.25));
+                applied = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "client should add item entity and take it into inventory: items={} inv_has={}",
+        client_level.item_entities.len(),
+        client_level.entities[0]
+            .inventory
+            .base
+            .items
+            .iter()
+            .flatten()
+            .any(|it| it.id == 264)
     );
 }

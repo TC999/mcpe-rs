@@ -202,6 +202,23 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler.handle_remove_entity(level, packet);
     }
+    /// 源 `ClientSideNetworkHandler::handle(AddItemEntityPacket*)`（:332-343）。
+    fn handle_add_item_entity(&mut self, _source: u64, packet: &AddItemEntityPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_add_item_entity(level, packet, &mut self.event_random);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(TakeItemEntityPacket*)`（:345-373）。
+    fn handle_take_item_entity(&mut self, _source: u64, packet: &TakeItemEntityPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_take_item_entity(
+            level,
+            self.local_player_entity_id,
+            packet,
+            &mut *self.sink,
+        );
+    }
 
     /// 源 `ClientSideNetworkHandler::handle(LevelEventPacket*)`（:437-445）。
     fn handle_level_event(&mut self, _source: u64, packet: &LevelEventPacket) {
@@ -743,6 +760,102 @@ impl ClientSideNetworkHandler {
             return;
         };
         level.remove_entity(packet.entity_id);
+    }
+
+    /// 源 `handle(AddItemEntityPacket*)`（ClientSideNetworkHandler.cpp:332-343）：
+    /// `if (!level) return; ItemEntity* entity = new ItemEntity(level, packet->x, packet->y, packet->z,
+    ///  ItemInstance(packet->itemId, packet->itemCount, packet->auxValue));
+    ///  entity->xd = packet->xa(); entity->yd = packet->ya(); entity->zd = packet->za();
+    ///  mpcast(level)->putEntity(packet->id, entity);`
+    ///
+    /// 差异：
+    /// - 源 `ItemEntity` 构造用 `Mth::random()` → Rust `ItemEntity::new_at` 经 `random` 注入；
+    /// - `putEntity`（chunk 实体段 + id 查找）→ Rust 仅 push 到 `level.item_entities`（`get_entity_mut` 已覆盖查找；
+    ///   `Level::spawn_item` 同惯例，差异登记）；
+    /// - 速度先由 `new_at` 随机化后被包内量化值覆盖（源 ctor 初始速度同样被覆盖）。
+    pub fn handle_add_item_entity(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &AddItemEntityPacket,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let entity = mc_world::entity::Entity::new(&level.counter);
+        let mut item_entity = mc_world::entity::item::ItemEntity::new_at(
+            entity,
+            packet.x,
+            packet.y,
+            packet.z,
+            ItemInstance::new(
+                packet.item_id as i32,
+                packet.item_count as i32,
+                packet.aux_value as i32,
+            ),
+            random,
+        );
+        item_entity.entity.entity_id = packet.id;
+        item_entity.entity.xd = packet.xa();
+        item_entity.entity.yd = packet.ya();
+        item_entity.entity.zd = packet.za();
+        level.item_entities.push(item_entity);
+    }
+
+    /// 源 `handle(TakeItemEntityPacket*)`（ClientSideNetworkHandler.cpp:345-373）：
+    /// `if (!level) return; Entity* e = level->getEntity(packet->itemId); if (!e) return;
+    ///  ItemInstance item;
+    ///  if (e->isItemEntity()) { item = ((ItemEntity*)e)->item;
+    ///    if (Entity* to = level->getEntity(packet->playerId)) particleEngine->add(TakeAnimationParticle(...)); }
+    ///  else if (e->getEntityTypeId() == EntityTypes::IdArrow) item = ItemInstance(Item::arrow);
+    ///  if (item.isNull()) return;
+    ///  if (minecraft->player->entityId == packet->playerId && !minecraft->player->inventory->add(&item)) {
+    ///    DropItemPacket dropPacket(packet->playerId, item); minecraft->raknetInstance->send(dropPacket); }
+    ///  level->playSound(e, "random.pop", 0.2f, 1.0f * 2.f);`
+    ///
+    /// 差异登记：
+    /// - 粒子 `TakeAnimationParticle` 与客户端 `playSound`（headless 无音频后端）不建模；
+    /// - `EntityTypes::IdArrow` 分支：Rust Level 无 Arrow 实体（实体查找仅 item_entities）→ 不覆盖；
+    /// - `minecraft->player` 以 `local_player_entity_id` 表达；缺失时不执行物品入包/重掷（源无空指针守卫）；
+    /// - `e` 命中后不删除 ItemEntity（源同；由服务端另行 RemoveEntity）。
+    pub fn handle_take_item_entity(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &TakeItemEntityPacket,
+        sink: &mut dyn PacketSink,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level
+            .item_entities
+            .iter()
+            .position(|it| it.entity.entity_id == packet.item_id)
+        else {
+            return;
+        };
+        let item = level.item_entities[idx].item;
+        if item.is_null() {
+            return;
+        }
+        if local_player_entity_id == Some(packet.player_id) {
+            if let Some(pidx) = level
+                .entities
+                .iter()
+                .position(|p| p.mob.entity.entity_id == packet.player_id)
+            {
+                let mut item_for_add = item;
+                if !level.entities[pidx].inventory.add(&mut item_for_add) {
+                    // 源 `DropItemPacket dropPacket(packet->playerId, item);`
+                    sink.send(Packet::DropItem(DropItemPacket {
+                        entity_id: packet.player_id,
+                        drop_type: 0,
+                        item,
+                    }));
+                }
+            }
+        }
     }
 
     /// 源 `handle(LevelEventPacket*)`（ClientSideNetworkHandler.cpp:437-445）：
@@ -2656,6 +2769,167 @@ mod tests {
         );
         assert_eq!(level.entities[1].get_armor(0), ItemInstance::new(310, 1, 0));
         assert!(level.mobs[0].entity.removed);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn client_add_item_entity_spawns_item_with_quantized_velocity() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let pkt = AddItemEntityPacket {
+            id: 301,
+            item_id: 264,
+            item_count: 2,
+            aux_value: 5,
+            x: 1.0,
+            y: 65.0,
+            z: 2.0,
+            xa: 64,
+            ya: 32,
+            za: -64,
+        };
+        let mut rng = Random::new(0);
+        // level 缺失 -> no-op
+        h.handle_add_item_entity(None, &pkt, &mut rng);
+        assert!(level.item_entities.is_empty());
+        h.handle_add_item_entity(Some(&mut level), &pkt, &mut rng);
+        assert_eq!(level.item_entities.len(), 1);
+        let e = &level.item_entities[0];
+        assert_eq!((e.item.id, e.item.count, e.item.aux_value), (264, 2, 5));
+        assert_eq!(e.entity.entity_id, 301);
+        assert_eq!((e.entity.x, e.entity.y, e.entity.z), (1.0, 65.0, 2.0));
+        assert_eq!(
+            (e.entity.xd, e.entity.yd, e.entity.zd),
+            (0.5, 0.25, -0.5),
+            "quantized velocity xa/ya/za / 128"
+        );
+        assert_eq!(e.throw_time, 0);
+    }
+
+    #[test]
+    fn client_take_item_entity_adds_or_drops_for_local_player() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            1.0,
+            65.0,
+            2.0,
+            ItemInstance::new(264, 2, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        let mut sink = RecordSink { sent: Vec::new() };
+        let pkt = TakeItemEntityPacket {
+            item_id: 301,
+            player_id: 50,
+        };
+        // level 缺失 -> no-op
+        h.handle_take_item_entity(None, Some(50), &pkt, &mut sink);
+        assert!(sink.sent.is_empty());
+        // item 未命中 -> no-op
+        h.handle_take_item_entity(
+            Some(&mut level),
+            Some(50),
+            &TakeItemEntityPacket {
+                item_id: 999,
+                ..pkt.clone()
+            },
+            &mut sink,
+        );
+        assert!(sink.sent.is_empty());
+        // local_player 缺失 -> 不入包/不重掷（差异：源 minecraft->player 无判空守卫）
+        h.handle_take_item_entity(Some(&mut level), None, &pkt, &mut sink);
+        assert!(sink.sent.is_empty());
+        // item null -> return
+        level.item_entities[0].item = ItemInstance::null();
+        h.handle_take_item_entity(Some(&mut level), Some(50), &pkt, &mut sink);
+        assert!(sink.sent.is_empty());
+        level.item_entities[0].item = ItemInstance::new(264, 2, 0);
+        // 有空位：inventory.add 成功 -> 不发送 DropItem
+        level.entities[0].inventory.base.clear_inventory();
+        h.handle_take_item_entity(Some(&mut level), Some(50), &pkt, &mut sink);
+        assert!(sink.sent.is_empty(), "added without drop");
+        assert!(level.entities[0]
+            .inventory
+            .base
+            .items
+            .iter()
+            .flatten()
+            .any(|it| it.id == 264 && it.count == 2));
+        // 背包满：add 失败 -> 发送 DropItemPacket(playerId=50, item=264×2)
+        for slot in level.entities[0].inventory.base.items.iter_mut() {
+            *slot = Some(ItemInstance::new(1, 64, 0));
+        }
+        h.handle_take_item_entity(Some(&mut level), Some(50), &pkt, &mut sink);
+        assert_eq!(
+            sink.sent,
+            vec![Packet::DropItem(DropItemPacket {
+                entity_id: 50,
+                drop_type: 0,
+                item: ItemInstance::new(264, 2, 0),
+            })]
+        );
+        // 非本机玩家（local 50 != player_id 51）-> 不入包/不重掷
+        sink.sent.clear();
+        h.handle_take_item_entity(
+            Some(&mut level),
+            Some(50),
+            &TakeItemEntityPacket {
+                item_id: 301,
+                player_id: 51,
+            },
+            &mut sink,
+        );
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn client_network_callback_forwards_add_and_take_item_entity() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        level.entities[0].inventory.base.clear_inventory();
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.local_player_entity_id = Some(50);
+            cb.level = Some(&mut level);
+            cb.handle_add_item_entity(
+                7,
+                &AddItemEntityPacket {
+                    id: 301,
+                    item_id: 264,
+                    item_count: 2,
+                    aux_value: 0,
+                    x: 1.0,
+                    y: 65.0,
+                    z: 2.0,
+                    xa: 64,
+                    ya: 0,
+                    za: 0,
+                },
+            );
+            cb.handle_take_item_entity(
+                7,
+                &TakeItemEntityPacket {
+                    item_id: 301,
+                    player_id: 50,
+                },
+            );
+        }
+        assert_eq!(level.item_entities.len(), 1);
+        assert_eq!(level.item_entities[0].entity.entity_id, 301);
+        assert!(level.entities[0]
+            .inventory
+            .base
+            .items
+            .iter()
+            .flatten()
+            .any(|it| it.id == 264 && it.count == 2));
         assert!(sink.sent.is_empty());
     }
 }

@@ -566,3 +566,50 @@ fn session_disconnect_clears_login_and_peer() {
     assert!(!client.instance.is_server);
     assert!(!client.is_active());
 }
+
+#[test]
+fn discovery_join_connects_to_selected_server() {
+    use mc_client::server_list::ServerDiscovery;
+    use mc_net::raknet_instance::{SystemAddress, APP_IDENTIFIER};
+
+    let mut server = configured_server();
+    let port = server.port();
+    // 源 `Minecraft::locateMultiplayer`：pingForHosts + isLookingForMultiplayer。
+    let mut discovery = ServerDiscovery::locate(2002, 19132, 0);
+    assert!(discovery.is_looking);
+    // 模拟收到 offline pong（`runEvents` 会把 pong 写入 availableServers）。
+    let addr = SystemAddress {
+        binary_address: u32::from_le_bytes([127, 0, 0, 1]),
+        port,
+    };
+    let idx = discovery.instance.handle_unconnected_pong(
+        "MCCPP;Demo;Test Server",
+        addr,
+        100,
+        APP_IDENTIFIER,
+        false,
+    );
+    assert!(idx >= 0);
+    let servers = discovery.visible_servers();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "Test Server");
+    // 源 `Minecraft::joinMultiplayer(selectedServer)` → raknetInstance->connect。
+    let selected = servers[0].clone();
+    let mut client = discovery
+        .join(&selected, 2002, "Steve")
+        .expect("join starts connection");
+    assert!(
+        !discovery.is_looking,
+        "joinMultiplayer 清 isLookingForMultiplayer"
+    );
+    // 选中服务器实际收发：真实 UDP 登录成功。
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |s, c| !s.state.logins.is_empty() && c.is_logged_in(),
+        "discovery join login",
+    );
+    assert_eq!(server.state.logins[0].client_name, "Steve");
+}

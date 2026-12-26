@@ -103,7 +103,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-1（PORT-NET-118，已完成）**：客户端世界 tick（`level->tickEntities()` + `MultiPlayerLevel::tick`；
        `addToTickNextTick`/`tickPendingTicks`/`tickTiles` 覆写；`MultiplayerSession::tick_level`）；
      - **4c-follow-2（PORT-NET-119，已完成）**：本地预测/`updatesToReset`（`ClientTileReset` + `client_set_data_no_update`/`client_set_tile_no_update`/`client_set_tile_and_data_no_update`/`client_do_set_tile_and_data`/`clear_reset_region`；客户端 tick 80 tick 回滚）；
-     - **4c-follow-3（PORT-NET-120，待开卡）**：服务器发现/`JoinGameScreen` UI（`pingForHosts`/`stopPingForHosts`、服务器列表维护与选择）；
+     - **4c-follow-3（PORT-NET-120，已完成）**：服务器发现/`JoinGameScreen`（`ServerDiscovery`：locate/tick/cancel/visible_servers/join；`JoinGameScreen` 模型：tick 过滤/按地址恢复选择/刷新、Join/Back 动作）；
      - **4c-follow-4（PORT-NET-121，待开卡）**：窗口联机主循环入口（`Game`/winit 窗口模式接入 `MultiplayerSession`）；
 
 ## 后果
@@ -258,3 +258,10 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
   `setDataNoUpdate`/`setTileAndDataNoUpdate` 旧值 · `doSetTileAndData` 清同格回滚项 · `clearResetRegion` 盒）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过（`multiplayer_client` 默认 false，单机/服务端行为不变）。
+
+### 阶段 4c 后续-3 验证（PORT-NET-120）
+
+- `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **56/56**（含 `join_game` 5 项、`server_list` 3 项）、
+  `multiplayer_loopback` **11/11**（+1 `discovery_join_connects_to_selected_server`：发现→join→真实 UDP 登录）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

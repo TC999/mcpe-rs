@@ -8,6 +8,7 @@
 //! 本模块把已有模块串成可运行的程序：winit 窗口 + wgpu 交换链 +
 //! Level 主循环 + 玩家移动/破坏/放置 + 区块网格上传。
 
+use crate::multiplayer::MultiplayerSession;
 use crate::tile_texture;
 use mc_core::random::Random;
 use mc_platform::window::InputEvent;
@@ -238,6 +239,12 @@ pub struct Game {
     pub pending_sounds: Vec<SoundRequest>,
     /// 源 `screenChooser.setScreen(SCREEN_BLOCKSELECTION)` 的待处理标记。
     pub open_block_selection: bool,
+    /// 联机会话（PORT-NET-122）：Some 时 `Game` 为窗口联机模式（本地预测 + 会话世界 + 复用 HUD/粒子/音效）。
+    pub remote: Option<MultiplayerSession>,
+    /// 会话 Level 已移入 `Game.level`（StartGame 之后）。
+    remote_synced: bool,
+    /// 会话 `tick(now_ms)` 的计时起点。
+    remote_start: Instant,
 }
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
@@ -304,6 +311,51 @@ impl Game {
             inventory_ui: crate::inventory_ui::InventoryUi::new(),
             pending_sounds: Vec::new(),
             open_block_selection: false,
+            remote: None,
+            remote_synced: false,
+            remote_start: Instant::now(),
+        }
+    }
+
+    /// 联机窗口模式构造（PORT-NET-122）：先以空 Level + 占位玩家支撑 HUD/粒子/相机；
+    /// StartGame 到达后由 `tick_network` 换入会话客户端 Level 并同步 `player_index`。
+    pub fn new_remote(session: MultiplayerSession) -> Self {
+        mc_core::mth::init_mth();
+        let mut random = Random::new(0);
+        let counter = EntityIdCounter::new();
+        let mut player = Player::new(&counter, &mut random, false, (8, 64, 8));
+        player.mob.entity.set_pos(8.0, 64.0, 8.0);
+        let mut level = Level::new();
+        let player_index = level.add_player(player);
+        Game {
+            level,
+            player_index,
+            game_mode: GameMode {
+                creative: false,
+                immutable_world: false,
+            },
+            random,
+            tick: 0,
+            mouse_dx: 0.0,
+            mouse_dy: 0.0,
+            keys_down: Vec::new(),
+            mouse_left: false,
+            mouse_right: false,
+            hit: None,
+            selected_slot: 0,
+            geometry_dirty: true,
+            particles: crate::particle_engine::ParticleEngine::new(),
+            sound: {
+                let mut s = crate::sound::SoundEngine::new(crate::sound::SOUND_DISTANCE);
+                s.init();
+                s
+            },
+            inventory_ui: crate::inventory_ui::InventoryUi::new(),
+            pending_sounds: Vec::new(),
+            open_block_selection: false,
+            remote: Some(session),
+            remote_synced: false,
+            remote_start: Instant::now(),
         }
     }
 
@@ -331,6 +383,85 @@ impl Game {
 
     /// 源 Minecraft::tick：一个 1/20 秒的 tick。
     pub fn tick(&mut self) {
+        if self.remote.is_some() {
+            self.tick_remote();
+            return;
+        }
+        self.tick_local_controls();
+
+        // 源 Level::tick 每 2 tick 调 MobSpawner::tick（Level.cpp:185-195）
+        if self.tick % 2 == 0 && self.level.spawn_mobs && !self.game_mode.creative {
+            let spawn_enemies = !self.level.difficulty_peaceful;
+            mc_world::mob_spawner::tick_spawner(
+                &mut self.level,
+                spawn_enemies,
+                true,
+                &mut self.random,
+            );
+        }
+
+        // 源 level->tickEntities + level->tick
+        self.level.tick_entities(
+            &mut self.random,
+            &mut mc_world::entity::mob::ClientSideMobLevel,
+        );
+        self.level.tick();
+        self.tick += 1;
+
+        // 每 tick 重算瞄准（源 GameRenderer::pick）
+        self.hit = self.pick();
+    }
+
+    /// 联机窗口：每帧网络交互（源 `Minecraft::update` 的 `raknetInstance->runEvents(netCallback)`，Minecraft.cpp:459-461）。
+    /// 由 `PlayApp::update` 在 20Hz tick 之前每帧调用（PORT-NET-122）。
+    pub fn tick_network(&mut self) {
+        let Some(session) = self.remote.as_mut() else {
+            return;
+        };
+        let now_ms = self.remote_start.elapsed().as_millis() as u64;
+        if self.remote_synced {
+            session.client.level = Some(std::mem::take(&mut self.level));
+        }
+        session.tick(now_ms);
+        if session.client.level.is_some() {
+            self.level = session.client.level.take().unwrap();
+            self.remote_synced = true;
+            if let Some(id) = session.client.local_player_entity_id {
+                if let Some(idx) = self
+                    .level
+                    .entities
+                    .iter()
+                    .position(|p| p.mob.entity.entity_id == id)
+                {
+                    self.player_index = idx;
+                }
+            }
+            self.game_mode.creative = session.client.is_creative;
+        }
+        if session.client.level_dirty {
+            session.client.level_dirty = false;
+            self.geometry_dirty = true;
+        }
+    }
+
+    /// 窗口联机的一个 20Hz tick：本地输入/预测 + 会话世界 tick（`tickEntities` + `MultiPlayerLevel::tick`）。
+    fn tick_remote(&mut self) {
+        if !self.remote_synced {
+            self.tick += 1;
+            return;
+        }
+        self.tick_local_controls();
+        if let Some(session) = self.remote.as_mut() {
+            session.client.level = Some(std::mem::take(&mut self.level));
+            session.tick_level();
+            self.level = session.client.level.take().expect("session level");
+        }
+        self.tick += 1;
+        self.hit = self.pick();
+    }
+
+    /// 本地输入/预测/UI 侧（单机与联机共用）：鼠标转头、输入移动、破坏进度、粒子/声音/快捷栏 tick。
+    fn tick_local_controls(&mut self) {
         // 源 tickInput：鼠标转头（sensitivity 0.5 → 曲线同 GameRenderer::render）
         let ss = 0.5f32 * 0.6 + 0.2;
         let sens = ss * ss * ss * 8.0;
@@ -389,17 +520,6 @@ impl Game {
             survival_stop_destroy(&mut self.level);
         }
 
-        // 源 Level::tick 每 2 tick 调 MobSpawner::tick（Level.cpp:185-195）
-        if self.tick % 2 == 0 && self.level.spawn_mobs && !self.game_mode.creative {
-            let spawn_enemies = !self.level.difficulty_peaceful;
-            mc_world::mob_spawner::tick_spawner(
-                &mut self.level,
-                spawn_enemies,
-                true,
-                &mut self.random,
-            );
-        }
-
         // 源 Minecraft::tick → particleEngine->tick（每 tick 推进一次）
         {
             let world = ParticleWorld { level: &self.level };
@@ -420,17 +540,6 @@ impl Game {
             ui.tick(creative, left, 0, 0);
             self.inventory_ui = ui;
         }
-
-        // 源 level->tickEntities + level->tick
-        self.level.tick_entities(
-            &mut self.random,
-            &mut mc_world::entity::mob::ClientSideMobLevel,
-        );
-        self.level.tick();
-        self.tick += 1;
-
-        // 每 tick 重算瞄准（源 GameRenderer::pick）
-        self.hit = self.pick();
     }
 
     /// 源 Inventory::getDestroySpeed 的近似（石头 1.5 → 1/1.5 per tick）。
@@ -959,12 +1068,21 @@ impl PlayApp {
     }
 
     pub fn new(seed: i64) -> Self {
+        Self::from_game(Game::new(seed))
+    }
+
+    /// 联机窗口模式（PORT-NET-122）：`Game::new_remote(session)` + 相同纹理/字体/HUD/粒子/音效资源。
+    pub fn new_remote(session: MultiplayerSession) -> Self {
+        Self::from_game(Game::new_remote(session))
+    }
+
+    fn from_game(game: Game) -> Self {
         let textures = crate::textures::Textures::load_default();
         let font = load_font(&textures);
         let mut i18n = crate::i18n::I18n::new();
         i18n.load_language("en_US");
         PlayApp {
-            game: Game::new(seed),
+            game,
             clock: FrameClock::new(),
             meshes: Vec::new(),
             dirty: true,
@@ -975,6 +1093,20 @@ impl PlayApp {
             i18n,
             particle_cam: crate::particle_render::ParticleCamera::new(0.0, 0.0, 0.0, 0.0, 0.0),
         }
+    }
+
+    /// 渲染相机：源 `GameRenderer` 用帧插值 a（`xOld + (x - xOld) * a`）定位 cameraTargetPlayer。
+    pub fn camera(&self) -> Camera {
+        let a = self.clock.alpha();
+        let player = self.game.player();
+        let e = &player.mob.entity;
+        let mut cam = Camera::from_player(player);
+        cam.x = e.x_old + (e.x - e.x_old) * a;
+        cam.y = e.y_old + (e.y - e.y_old) * a + EYE_HEIGHT;
+        cam.z = e.z_old + (e.z - e.z_old) * a;
+        cam.y_rot = e.y_rot_o + (e.y_rot - e.y_rot_o) * a;
+        cam.x_rot = e.x_rot_o + (e.x_rot - e.x_rot_o) * a;
+        cam
     }
 
     /// 按当前帧插值系数刷新粒子相机（源 `ParticleEngine::render` 的 xOff/yOff/zOff）。
@@ -1058,6 +1190,8 @@ impl PlayApp {
     /// 每帧无条件重建会产生 O(视距²) 的顶点分配（81 区块 × 1.5M 顶点），
     /// release 高帧率下几秒即耗尽显存（S1 实机验收发现，差异登记 D-6）。
     pub fn update(&mut self) {
+        // 源 `Minecraft::update`：每帧先 `raknetInstance->runEvents(netCallback)`（联机模式；单机 no-op）。
+        self.game.tick_network();
         let ticks = self.clock.poll_ticks();
         for _ in 0..ticks {
             self.game.tick();
@@ -1266,5 +1400,45 @@ mod remote_mesh_tests {
         assert_eq!(meshes.len(), 1);
         assert_eq!((meshes[0].cx, meshes[0].cz), (0, 0));
         assert!(meshes[0].buffers.is_none());
+    }
+
+    #[test]
+    fn remote_game_syncs_level_and_ticks_after_start_game() {
+        use mc_net::net_event_callback::NetEventCallback;
+        use mc_net::packet::StartGamePacket;
+
+        let session = MultiplayerSession::connect("127.0.0.1", 1, 2002, "Steve")
+            .expect("connection attempt should start");
+        let mut game = Game::new_remote(session);
+        assert!(game.remote.is_some());
+        assert_eq!(game.level.entities.len(), 1, "占位玩家");
+        let pkt = StartGamePacket {
+            level_seed: 1234,
+            level_generator_version: 0,
+            game_type: 2,
+            entity_id: 50,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+        };
+        game.remote
+            .as_mut()
+            .unwrap()
+            .client
+            .handle_start_game(0, &pkt);
+        game.tick_network();
+        assert!(game.remote.as_ref().unwrap().client.level.is_none());
+        assert_eq!(game.level.seed, 1234);
+        assert_eq!(game.level.entities.len(), 1);
+        let player = &game.level.entities[game.player_index];
+        assert_eq!(player.mob.entity.entity_id, 50);
+        assert_eq!(player.owner, 2002);
+        assert!(game.game_mode.creative);
+        assert!(game.geometry_dirty);
+        game.tick();
+        assert_eq!(
+            game.level.time, 1,
+            "联机 tick 走客户端 MultiPlayerLevel::tick"
+        );
     }
 }

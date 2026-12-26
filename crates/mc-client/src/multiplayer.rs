@@ -42,6 +42,8 @@ pub struct ClientState {
     pub event_random: Random,
     pub unable_to_connect: bool,
     pub disconnected: bool,
+    /// 世界数据有变化（StartGame/ChunkData/UpdateBlock/Explode 等），窗口网格需重建（PORT-NET-122）。
+    pub level_dirty: bool,
 }
 
 impl ClientState {
@@ -57,6 +59,7 @@ impl ClientState {
             event_random: Random::new(0),
             unable_to_connect: false,
             disconnected: false,
+            level_dirty: false,
         }
     }
 }
@@ -111,6 +114,7 @@ impl NetEventCallback for ClientState {
             .map(|p| (p.mob.entity.x, p.mob.entity.z));
         self.handler.level_generated(player_pos, &mut self.sink);
         self.level = Some(level);
+        self.level_dirty = true;
     }
 
     /// 源 `handle(ChunkDataPacket*)`（:459-603）：写方块/元数据；256 块后 Ready(REQUESTEDCHUNKS) + 回放缓冲。
@@ -120,6 +124,7 @@ impl NetEventCallback for ClientState {
         };
         self.handler
             .handle_chunk_data(packet, level, &mut self.sink);
+        self.level_dirty = true;
     }
 
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载直接 setTileAndData，否则缓冲。
@@ -128,6 +133,7 @@ impl NetEventCallback for ClientState {
             return;
         };
         self.handler.handle_update_block(packet, level);
+        self.level_dirty = true;
     }
 
     /// 源 `handle(SetTimePacket*)`（:179-186）。
@@ -254,7 +260,11 @@ impl NetEventCallback for ClientState {
 
     /// 源 `handle(ExplodePacket*)`（:430-435）。
     fn handle_explode(&mut self, _source: u64, packet: &ExplodePacket) {
-        self.handler.handle_explode(self.level.as_mut(), packet);
+        let Some(level) = self.level.as_mut() else {
+            return;
+        };
+        self.handler.handle_explode(Some(level), packet);
+        self.level_dirty = true;
     }
 
     /// 源 `handle(TileEventPacket*)`（:447-450）。

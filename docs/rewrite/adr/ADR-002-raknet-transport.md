@@ -105,6 +105,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-2（PORT-NET-119，已完成）**：本地预测/`updatesToReset`（`ClientTileReset` + `client_set_data_no_update`/`client_set_tile_no_update`/`client_set_tile_and_data_no_update`/`client_do_set_tile_and_data`/`clear_reset_region`；客户端 tick 80 tick 回滚）；
      - **4c-follow-3（PORT-NET-120，已完成）**：服务器发现/`JoinGameScreen`（`ServerDiscovery`：locate/tick/cancel/visible_servers/join；`JoinGameScreen` 模型：tick 过滤/按地址恢复选择/刷新、Join/Back 动作）；
      - **4c-follow-4（PORT-NET-121，已完成）**：窗口联机主循环入口（`RemoteWindowApp`：winit/wgpu + `MultiplayerSession` 每帧 `runEvents` + 20Hz `tick_level` + 已加载区块渲染；`--connect` 默认窗口、`--connect --headless` 保留 headless）；
+     - **4c-follow-5（PORT-NET-122，已完成）**：窗口联机并入 `PlayApp`/`WindowApp`（复用 HUD/粒子/音效/输入/渲染；`Game::tick_network` 每帧 `runEvents` + `tick_remote` 20Hz 世界 tick；`level_dirty` 脏标记；`PlayApp::camera()` 帧插值；删除 `RemoteWindowApp`）；
 
 ## 后果
 
@@ -273,5 +274,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - headless 回归：真实 server 18081 + `--connect 127.0.0.1:18081 --headless --name Steve --guid 2002 --ticks 1500` →
   `multiplayer ok: ticks=1500 logged_in=true seed=Some(42) chunks=256 all_chunks=true player=Some((128.5, 80.759995, 128.5))`；
 - 窗口冒烟：真实 server 18082 + `--connect 127.0.0.1:18082`（无 `--headless`）→ `mcpe-rs` 窗口进程存活 6s+ 后手动结束；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-5 验证（PORT-NET-122）
+
+- `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **58/58**（+1 `play::remote_mesh_tests::remote_game_syncs_level_and_ticks_after_start_game`）、
+  `multiplayer_loopback` **11/11**；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

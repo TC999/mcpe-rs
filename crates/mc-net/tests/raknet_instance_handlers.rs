@@ -10,7 +10,7 @@ use mc_net::packet::{
     EntityEventPacket, HurtArmorPacket, LevelEventPacket, LoginPacket, LoginStatusPacket,
     MessagePacket, MoveEntityPacketPosRot, MovePlayerPacket, Packet, PlayerActionPacket,
     PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket,
-    RemoveEntityPacket, RequestChunkPacket, RespawnPacket, SendInventoryPacket,
+    RemoveEntityPacket, RemovePlayerPacket, RequestChunkPacket, RespawnPacket, SendInventoryPacket,
     SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket,
     SetTimePacket, StartGamePacket, TakeItemEntityPacket,
 };
@@ -3853,4 +3853,133 @@ fn client_add_mob_and_player_after_login() {
         Some(ItemInstance::new(264, 1, 3))
     );
     assert_eq!(handler.messages[0], "Alex joined the game");
+}
+#[test]
+fn client_start_game_and_remove_player_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧空 level；server 单播 StartGame（Survival, entityId 50）
+    let mut client_level = Level::new();
+    server_inst.send_to(
+        2002,
+        &Packet::StartGame(StartGamePacket {
+            level_seed: 42,
+            level_generator_version: 0,
+            game_type: 1,
+            entity_id: 50,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+        }),
+        &mut server_peer,
+    );
+    let mut started = false;
+    for tick in 0..400u32 {
+        let now = 20_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            cb.my_guid = 2002;
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.entities.len() == 1 {
+            started = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(started, "StartGame should create local player");
+    assert!(client_level.is_client_side);
+    assert_eq!(client_level.seed, 42);
+    let p = &client_level.entities[0];
+    assert_eq!(p.owner, 2002, "player.owner = GetMyGUID()");
+    assert_eq!(p.mob.entity.entity_id, 50);
+    assert_eq!(
+        (p.mob.entity.x, p.mob.entity.y, p.mob.entity.z),
+        (4.0, 66.0, 5.0)
+    );
+
+    // server 单播 RemovePlayer(entityId 50, owner 2002) -> 从 players 移除
+    server_inst.send_to(
+        2002,
+        &Packet::RemovePlayer(RemovePlayerPacket {
+            entity_id: 50,
+            owner: 2002,
+        }),
+        &mut server_peer,
+    );
+    let mut removed = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            cb.local_player_entity_id = Some(50);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.entities.is_empty() {
+            removed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        removed,
+        "RemovePlayer should remove entity from players: {:?}",
+        client_level
+            .entities
+            .iter()
+            .map(|p| p.mob.entity.entity_id)
+            .collect::<Vec<_>>()
+    );
 }

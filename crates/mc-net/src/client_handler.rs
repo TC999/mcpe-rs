@@ -18,7 +18,7 @@ use mc_core::consts::NETWORK_PROTOCOL_VERSION;
 use mc_core::random::Random;
 use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
 use mc_world::entity::mob::kinds::{self, mob_types};
-use mc_world::entity::mob::player::Player;
+use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::mob::ClientSideMobLevel;
 use mc_world::game_mode::GameMode;
 use mc_world::item_instance::ItemInstance;
@@ -62,6 +62,8 @@ pub struct ClientNetworkCallback<'a> {
     pub event_random: Random,
     /// 源 `minecraft->isCreativeMode()`（AddPlayer 的 RemotePlayer 构造与 initAbilities，PORT-NET-082）。
     pub is_creative: bool,
+    /// 源 `rakPeer->GetMyGUID()`（StartGame 的 player->owner，PORT-NET-083）。
+    pub my_guid: u64,
 }
 
 impl<'a> ClientNetworkCallback<'a> {
@@ -80,6 +82,7 @@ impl<'a> ClientNetworkCallback<'a> {
             local_player_entity_id: None,
             event_random: Random::new(0),
             is_creative: false,
+            my_guid: 0,
         }
     }
 }
@@ -188,6 +191,93 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
             .handle_animate(level, packet, self.local_player_entity_id);
     }
 
+    /// 源 `ClientSideNetworkHandler::handle(StartGamePacket*)`（:137-169）。
+    fn handle_start_game(&mut self, _source: u64, packet: &StartGamePacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_start_game(level, packet, self.my_guid, &mut self.event_random);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(AddEntityPacket*)`（:188-230）。
+    fn handle_add_entity(&mut self, _source: u64, packet: &AddEntityPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_add_entity(level, packet, &mut self.event_random);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(AddPaintingPacket*)`（:231-237）。
+    fn handle_add_painting(&mut self, _source: u64, packet: &AddPaintingPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_add_painting(level, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(RemovePlayerPacket*)`（:298-319）。
+    fn handle_remove_player(&mut self, source: u64, packet: &RemovePlayerPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_remove_player(level, source, self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(ExplodePacket*)`（:430-435）。
+    fn handle_explode(&mut self, _source: u64, packet: &ExplodePacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_explode(level, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(TileEventPacket*)`（:447-450）。
+    fn handle_tile_event(&mut self, _source: u64, packet: &TileEventPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_tile_event(level, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(InteractPacket*)`（:708-723）。
+    fn handle_interact(&mut self, _source: u64, packet: &InteractPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_interact(level, packet, &mut self.event_random);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(UseItemPacket*)`（:784-786，空函数）。
+    fn handle_use_item(&mut self, _source: u64, packet: &UseItemPacket) {
+        self.handler.handle_use_item(packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(ContainerOpenPacket*)`（:820-839）。
+    fn handle_container_open(&mut self, _source: u64, packet: &ContainerOpenPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_container_open(level, self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(ContainerClosePacket*)`（:841-846）。
+    fn handle_container_close(&mut self, _source: u64, packet: &ContainerClosePacket) {
+        self.handler.handle_container_close(packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(ContainerSetContentPacket*)`（:847-861）。
+    fn handle_container_set_content(&mut self, _source: u64, packet: &ContainerSetContentPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_container_set_content(level, self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(ContainerSetSlotPacket*)`（:863-874）。
+    fn handle_container_set_slot(&mut self, _source: u64, packet: &ContainerSetSlotPacket) {
+        self.handler
+            .handle_container_set_slot(self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(ContainerSetDataPacket*)`（:876-883）。
+    fn handle_container_set_data(&mut self, _source: u64, packet: &ContainerSetDataPacket) {
+        self.handler
+            .handle_container_set_data(self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(SignUpdatePacket*)`（:892-907）。
+    fn handle_sign_update(&mut self, _source: u64, packet: &SignUpdatePacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_sign_update(level, packet);
+    }
     /// 源 `ClientSideNetworkHandler::handle(AddMobPacket*)`（:238-262）。
     fn handle_add_mob(&mut self, _source: u64, packet: &AddMobPacket) {
         let level = self.level.as_deref_mut();
@@ -887,6 +977,407 @@ impl ClientSideNetworkHandler {
             .inventory
             .move_to_selected_slot(slot, true);
         self.push_gui_message(format!("{} joined the game", packet.name));
+    }
+    /// 源 `handle(StartGamePacket*)`（ClientSideNetworkHandler.cpp:137-169）：
+    /// `LOGI; [RPI Creative 检查]; levelId=TempLevelId; storageSource->deleteLevel(levelId);
+    ///  MultiPlayerLevel* level = new MultiPlayerLevel(selectLevel(levelId,true), "temp",
+    ///    LevelSettings(packet->levelSeed, validateGameType(packet->gameType)), SharedConstants::StorageVersion);
+    ///  level->isClientSide = true; bool isCreative=(gameType==Creative);
+    ///  LocalPlayer* player = new LocalPlayer(minecraft, level, minecraft->user, level->dimension->id, isCreative);
+    ///  player->owner = rakPeer->GetMyGUID(); player->entityId = packet->entityId;
+    ///  player->moveTo(packet->x, packet->y, packet->z, player->yRot, player->xRot);
+    ///  minecraft->setLevel(level, "ClientSideNetworkHandler -> setLevel", player);
+    ///  minecraft->setIsCreativeMode(isCreative);`
+    ///
+    /// 映射/差异登记：
+    /// - LevelStorageSource/deleteLevel/selectLevel/MultiPlayerLevel 新建：Rust Level 由调用方注入（headless），
+    ///   `level.is_client_side=true`；`LevelSettings(levelSeed, ...)` → `level.seed = packet.level_seed`；
+    ///   源以 SharedConstants::StorageVersion 作 generatorVersion → 不覆盖注入 Level 现值；
+    /// - LocalPlayer：统一 `Player::new(&level.counter, random, is_creative, level.shared_spawn_pos())`；
+    ///   `owner = my_guid`（源 rakPeer->GetMyGUID()，回调注入）；`entityId`；`moveTo(x,y,z, 构造时 yRot/xRot)`；
+    /// - `minecraft->setLevel(..., forceInsertPlayer)`：源 forceInsertPlayer 分支 `player->resetPos(false)` 且
+    ///   不显式 `level->addEntity`（:281 注释）；Rust 以 `level.add_player` 承载本机玩家（PORT-NET-053 既有模式），
+    ///   并调用 `player.reset_pos(level, false)`（源 setLevel 的 resetPos(false)）；
+    /// - `minecraft->setIsCreativeMode(isCreative)`：按 isCreative 调 `GameMode::init_abilities`（源该函数对
+    ///   player 调 initAbilities）；`_isCreativeMode` 状态未建模（回调 is_creative 由调用方注入）；
+    /// - `#ifdef RPI` 的 Creative 检查不适用于当前平台；`setLevel` 的渲染/线程/levelGenerated 属平台层（差异）。
+    pub fn handle_start_game(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &StartGamePacket,
+        my_guid: u64,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let is_creative = packet.game_type == mc_world::level_data::GameType::Creative.as_int();
+        level.is_client_side = true;
+        level.seed = packet.level_seed as i64;
+        let mut player = Player::new(
+            &level.counter,
+            random,
+            is_creative,
+            level.shared_spawn_pos(),
+        );
+        let game_mode = GameMode {
+            creative: is_creative,
+            immutable_world: false,
+        };
+        game_mode.init_abilities(&mut player.abilities);
+        player.owner = my_guid;
+        player.mob.entity.entity_id = packet.entity_id;
+        let (y_rot, x_rot) = (player.mob.entity.y_rot, player.mob.entity.x_rot);
+        player
+            .mob
+            .entity
+            .move_to(packet.x, packet.y, packet.z, y_rot, x_rot);
+        // 源 setLevel -> player->resetPos(false)
+        player.reset_pos(level, false);
+        level.add_player(player);
+    }
+
+    /// 源 `handle(AddEntityPacket*)`（ClientSideNetworkHandler.cpp:188-230）：
+    /// `if (!level) return; Entity* e = EntityFactory::CreateEntity(packet->type, level); if (!e) return;
+    ///  e->entityId = packet->entityId; e->setPos(x,y,z);
+    ///  switch (type) { IdFallingTile: tile=data&0xff, data=data>>16; IdArrow: ownerId=...; default: break; }
+    ///  if (packet->hasMovementData()) e->lerpMotion(xd,yd,zd); mpcast(level)->putEntity(entityId, e);`
+    ///
+    /// 映射/差异登记：
+    /// - EntityFactory（EntityFactory.cpp:12-24）7 种中仅 `IdItemEntity(64)` 有 Rust 实体模型（ItemEntity）；
+    ///   IdPrimedTnt(65)/IdFallingTile(66)/IdArrow(80)/IdSnowball(81)/IdThrownEgg(82)/IdPainting(83) 未移植 → return；
+    /// - IdItemEntity：`ItemEntity::new_at`（默认构造子集差异：new_at 带随机 yRot/速度；无 movementData 时按源
+    ///   默认构造语义清零速度）→ entity_id/set_pos → hasMovementData → lerp_motion；
+    /// - IdFallingTile/IdArrow 的 type-specific data 分支未覆盖（对应实体未移植）；
+    /// - `putEntity` → `level.item_entities.push`（同 PORT-NET-081）。
+    pub fn handle_add_entity(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &AddEntityPacket,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        const ID_ITEM_ENTITY: i32 = 64;
+        if packet.type_ != ID_ITEM_ENTITY {
+            return;
+        }
+        let entity = mc_world::entity::Entity::new(&level.counter);
+        let mut item_entity = mc_world::entity::item::ItemEntity::new_at(
+            entity,
+            packet.x,
+            packet.y,
+            packet.z,
+            ItemInstance::null(),
+            random,
+        );
+        item_entity.entity.entity_id = packet.entity_id;
+        item_entity.entity.set_pos(packet.x, packet.y, packet.z);
+        if packet.has_movement_data() {
+            item_entity
+                .entity
+                .lerp_motion(packet.xd, packet.yd, packet.zd);
+        } else {
+            item_entity.entity.xd = 0.0;
+            item_entity.entity.yd = 0.0;
+            item_entity.entity.zd = 0.0;
+        }
+        level.item_entities.push(item_entity);
+    }
+
+    /// 源 `handle(AddPaintingPacket*)`（ClientSideNetworkHandler.cpp:231-237）：
+    /// `if (!level) return; Painting* painting = new Painting(level, xTile, yTile, zTile, dir, motive);
+    ///  mpcast(level)->putEntity(packet->entityId, painting);`
+    ///
+    /// 差异登记：Painting 实体未移植 → 仅保留 level 判空，不创建/不 putEntity。
+    pub fn handle_add_painting(&mut self, level: Option<&mut Level>, _packet: &AddPaintingPacket) {
+        let Some(_level) = level else {
+            return;
+        };
+    }
+
+    /// 源 `handle(RemovePlayerPacket*)`（ClientSideNetworkHandler.cpp:298-319）：
+    /// `if (!level || source == minecraft->player->owner) return;
+    ///  if (Player* player = findPlayer(level, packet->entityId, &packet->owner)) {
+    ///    player->reallyRemoveIfPlayer = true; level->removeEntity(player); }`
+    ///
+    /// 映射/差异登记：
+    /// - `source == minecraft->player->owner`：以 local_player_entity_id 找本机玩家后比较其 owner；
+    ///   本机玩家缺失（None/不在 level）→ 跳过过滤（源无判空守卫）；
+    /// - `findPlayer(level, entityId, &owner)`：entityId != -1 先按 id 找，未命中再按 owner（PORT-NET 既有 helper 规则）；
+    ///   Rust 在 level.entities（players 表）按同规则查找；
+    /// - `reallyRemoveIfPlayer=true` + `level->removeEntity(player)` → `level.remove_entity(id)`（PORT-NET-080）；
+    /// - 源被注释的调试消息循环不移植。
+    pub fn handle_remove_player(
+        &mut self,
+        level: Option<&mut Level>,
+        source: u64,
+        local_player_entity_id: Option<i32>,
+        packet: &RemovePlayerPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        if let Some(lid) = local_player_entity_id {
+            if let Some(local) = level
+                .entities
+                .iter()
+                .find(|p| p.mob.entity.entity_id == lid)
+            {
+                if source == local.owner {
+                    return;
+                }
+            }
+        }
+        let mut idx = None;
+        if packet.entity_id != -1 {
+            idx = level
+                .entities
+                .iter()
+                .position(|p| p.mob.entity.entity_id == packet.entity_id);
+        }
+        if idx.is_none() {
+            idx = level.entities.iter().position(|p| p.owner == packet.owner);
+        }
+        if let Some(i) = idx {
+            let eid = level.entities[i].mob.entity.entity_id;
+            level.entities[i].mob.entity.really_remove_if_player = true;
+            level.remove_entity(eid);
+        }
+    }
+
+    /// 源 `handle(ExplodePacket*)`（ClientSideNetworkHandler.cpp:430-435）：
+    /// `if (!level) return; Explosion explosion(level, NULL, x, y, z, r);
+    ///  explosion.toBlow.insert(packet->toBlow.begin(), packet->toBlow.end()); explosion.finalizeExplosion();`
+    ///
+    /// 差异登记：Explosion（射线破坏方块/实体冲击/粒子与爆炸音效）未移植 → 仅保留 level 判空（no-op）。
+    pub fn handle_explode(&mut self, level: Option<&mut Level>, _packet: &ExplodePacket) {
+        let Some(_level) = level else {
+            return;
+        };
+    }
+
+    /// 源 `handle(TileEventPacket*)`（ClientSideNetworkHandler.cpp:447-450）：
+    /// `if (!level) return; minecraft->level->tileEvent(packet->x, packet->y, packet->z, packet->b0, packet->b1);`
+    ///
+    /// `Level::tileEvent`（Level.cpp:974-981）：`t>0 → Tile::tiles[t]->triggerEvent(...)`（EntityTile→TE triggerEvent，
+    /// 如 ChestTileEntity open_count）+ 遍历 listeners；Rust Level 无 listener 注册与运行时 TileEntity 存储 → 等价 no-op（差异）。
+    pub fn handle_tile_event(&mut self, level: Option<&mut Level>, _packet: &TileEventPacket) {
+        let Some(_level) = level else {
+            return;
+        };
+    }
+
+    /// 源 `handle(InteractPacket*)`（ClientSideNetworkHandler.cpp:708-723）：
+    /// `if (!level) return; Entity* src = level->getEntity(packet->sourceId); Entity* entity = level->getEntity(packet->targetId);
+    ///  if (src && entity && src->isPlayer()) { Player* player = (Player*)src;
+    ///    if (Attack == action) minecraft->gameMode->attack(player, entity);
+    ///    if (Interact == action) minecraft->gameMode->interact(player, entity); }`
+    ///
+    /// 映射/差异登记（客户端无 swing、无 redistribute）：
+    /// - `GameMode::attack`（GameMode.cpp:39-45）：noPvP/noPvM 守卫后 `player->attack(entity)`：
+    ///   `dmg = inventory.attack_damage()`；`entity->hurt(this,dmg)` 在客户端：Mob/Player hurt 因 isClientSide 直接
+    ///   false（Rust 经 ClientSideMobLevel is_client_side=true 调 hurt 得同样早退）；ItemEntity 基类 `Entity::hurt`
+    ///   仅 markHurt；`item != NULL && entity->isMob() && abilities.instabuild != true` → `item.hurt_enemy()` 写回 aux，
+    ///   count<=0 清选中槽；
+    /// - `GameMode::interact` → `player->interact(entity)`：`entity->interact(this)` 与 `item->interactEnemy(mob)` 未移植 → 无动作（差异）；
+    /// - `getEntity` 统一表 → src 在 players 表、target 按 players→mobs→item_entities；
+    /// - 客户端 gameMode 无额外 isCreative 分支（attack/interact 基类逻辑相同）。
+    pub fn handle_interact(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &InteractPacket,
+        random: &mut Random,
+    ) {
+        enum Target {
+            Player(usize),
+            Mob(usize),
+            Item(usize),
+        }
+        let Some(level) = level else {
+            return;
+        };
+        let Some(src_idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.source_id)
+        else {
+            return;
+        };
+        let target = if let Some(i) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.target_id)
+        {
+            Target::Player(i)
+        } else if let Some(i) = level
+            .mobs
+            .iter()
+            .position(|m| m.entity.entity_id == packet.target_id)
+        {
+            Target::Mob(i)
+        } else if let Some(i) = level
+            .item_entities
+            .iter()
+            .position(|e| e.entity.entity_id == packet.target_id)
+        {
+            Target::Item(i)
+        } else {
+            return;
+        };
+        if packet.action == crate::packet::interact::ATTACK {
+            let target_is_player = matches!(target, Target::Player(_));
+            let target_is_mob = matches!(target, Target::Mob(_));
+            let blocked = (level.adventure_settings.no_pvp && target_is_player)
+                || (level.adventure_settings.no_pvm && target_is_mob);
+            if !blocked {
+                let dmg = level.entities[src_idx].inventory.attack_damage();
+                if dmg > 0 {
+                    let ax = level.entities[src_idx].mob.entity.x;
+                    let az = level.entities[src_idx].mob.entity.z;
+                    match target {
+                        Target::Player(ti) => {
+                            let mut p = level.entities[ti].clone();
+                            p.hurt(
+                                dmg,
+                                false,
+                                Difficulty::Normal,
+                                &mut ClientSideMobLevel,
+                                random,
+                            );
+                            level.entities[ti] = p;
+                        }
+                        Target::Mob(mi) => {
+                            let mut m = level.mobs[mi].clone();
+                            m.hurt_base(dmg, Some((ax, az)), &mut ClientSideMobLevel, random);
+                            level.mobs[mi] = m;
+                        }
+                        Target::Item(ii) => {
+                            level.item_entities[ii].entity.hurt(dmg);
+                        }
+                    }
+                    if target_is_mob && !level.entities[src_idx].abilities.instabuild {
+                        if let Some(mut item) = level.entities[src_idx].inventory.get_selected() {
+                            item.hurt_enemy();
+                            let aux = item.aux_value;
+                            let count = item.count;
+                            level.entities[src_idx].set_carried_aux_value(aux);
+                            if count <= 0 {
+                                let sel = level.entities[src_idx].inventory.selected;
+                                level.entities[src_idx].inventory.base.clear_slot(sel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Interact action：player->interact(entity) 的 entity->interact / item->interactEnemy 未移植 → 无动作（差异）。
+    }
+
+    /// 源 `handle(UseItemPacket*)`（ClientSideNetworkHandler.cpp:784-786）：空函数体（客户端本地预测的
+    /// 物品使用由服务端回包驱动，client handler 无动作）→ no-op。
+    pub fn handle_use_item(&mut self, _packet: &UseItemPacket) {}
+
+    /// 源 `handle(ContainerOpenPacket*)`（ClientSideNetworkHandler.cpp:820-839）：
+    /// `if (!level || !minecraft || !minecraft->player) return;
+    ///  if (type == FURNACE) { FurnaceTileEntity te; te->clientSideOnly=true; player->openFurnace(te);
+    ///    if (containerMenu) containerMenu->containerId = packet->containerId; }
+    ///  if (type == CONTAINER) { ChestTileEntity te; te->clientSideOnly=true; player->openContainer(te);
+    ///    if (containerMenu) containerMenu->containerId = packet->containerId; }`
+    ///
+    /// 差异登记：containerMenu / FurnaceTileEntity / ChestTileEntity 与客户端 GUI 屏幕未接入 mc-net 回调
+    /// → 仅保留守卫，不创建界面/容器状态。
+    pub fn handle_container_open(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        _packet: &ContainerOpenPacket,
+    ) {
+        if level.is_some() && local_player_entity_id.is_some() {
+            // 差异登记：containerMenu / FurnaceTileEntity / ChestTileEntity / GUI 未接入 → no-op。
+        }
+    }
+
+    /// 源 `handle(ContainerClosePacket*)`（ClientSideNetworkHandler.cpp:841-846）：
+    /// `if (minecraft && minecraft->player && minecraft->player->containerMenu) minecraft->player->closeContainer();`
+    /// 差异登记：containerMenu 未移植 → no-op。
+    pub fn handle_container_close(&mut self, _packet: &ContainerClosePacket) {}
+
+    /// 源 `handle(ContainerSetContentPacket*)`（ClientSideNetworkHandler.cpp:847-861）：
+    /// `if (!minecraft || !minecraft->player) return;
+    ///  if (packet->containerId == 0) { for i: minecraft->player->inventory->setItem(MAX_SELECTION_SIZE + i, &packet->items[i]); }
+    ///  else if (containerMenu && containerMenu->containerId == packet->containerId) { for i: containerMenu->setSlot(i, &items[i]); }`
+    ///
+    /// 映射/差异登记：
+    /// - `minecraft->player` → local_player_entity_id（None → return）；level 用于在 entities 定位本机玩家
+    ///   （源直接指针；level 缺失/未命中 → no-op 差异）；
+    /// - containerId==0 分支：`inventory.base.set_item(MAX_SELECTION_SIZE(9)+i, Some(&item))`（源 setItem（:178-188））；
+    /// - else 分支：containerMenu 未移植 → no-op（差异）。
+    pub fn handle_container_set_content(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &ContainerSetContentPacket,
+    ) {
+        let Some(local_id) = local_player_entity_id else {
+            return;
+        };
+        let Some(level) = level else {
+            return;
+        };
+        let Some(player) = level
+            .entities
+            .iter_mut()
+            .find(|p| p.mob.entity.entity_id == local_id)
+        else {
+            return;
+        };
+        if packet.container_id == 0 {
+            let base = mc_world::inventory::MAX_SELECTION_SIZE as i32;
+            for (i, item) in packet.items.iter().enumerate() {
+                player.inventory.base.set_item(base + i as i32, Some(item));
+            }
+        }
+        // else: containerMenu 未移植 → 差异 no-op。
+    }
+
+    /// 源 `handle(ContainerSetSlotPacket*)`（ClientSideNetworkHandler.cpp:863-874）：
+    /// `if (!minecraft->player || !minecraft->player->containerMenu || containerMenu->containerId != packet->containerId) return;
+    ///  containerMenu->setSlot(packet->slot, &packet->item);`
+    /// 差异登记：containerMenu 未移植 → no-op（仅保留 minecraft->player 守卫语义）。
+    pub fn handle_container_set_slot(
+        &mut self,
+        local_player_entity_id: Option<i32>,
+        _packet: &ContainerSetSlotPacket,
+    ) {
+        if local_player_entity_id.is_some() {
+            // 差异登记：containerMenu 未移植 → no-op。
+        }
+    }
+
+    /// 源 `handle(ContainerSetDataPacket*)`（ClientSideNetworkHandler.cpp:876-883）：
+    /// `if (minecraft->player && minecraft->player->containerMenu && containerMenu->containerId == packet->containerId) containerMenu->setData(id, value);`
+    /// 差异登记：containerMenu 未移植 → no-op。
+    pub fn handle_container_set_data(
+        &mut self,
+        local_player_entity_id: Option<i32>,
+        _packet: &ContainerSetDataPacket,
+    ) {
+        if local_player_entity_id.is_some() {
+            // 差异登记：containerMenu 未移植 → no-op。
+        }
+    }
+
+    /// 源 `handle(SignUpdatePacket*)`（ClientSideNetworkHandler.cpp:892-907）：
+    /// `if (!level) return; TileEntity* te = level->getTileEntity(x,y,z);
+    ///  if (TileEntity::isType(te, Sign)) { SignTileEntity* ste = ...; if (ste->isEditable()) for i: ste->messages[i] = packet->lines[i]; }`
+    /// 差异登记：Rust Level 无运行时 TileEntity 存储（SignTileEntity 仅 storage 模型）→ 仅保留 level 判空，
+    /// editable/messages 更新未生效。
+    pub fn handle_sign_update(&mut self, level: Option<&mut Level>, _packet: &SignUpdatePacket) {
+        let Some(_level) = level else {
+            return;
+        };
     }
     /// 源 `handle(RemoveEntityPacket*)`（ClientSideNetworkHandler.cpp:321-330）：
     /// `if (!level) return; Entity* entity = level->getEntity(packet->entityId);
@@ -3262,6 +3753,421 @@ mod tests {
         );
         assert!(p.abilities.mayfly, "is_creative forwarded");
         assert_eq!(handler.messages[0], "Alex joined the game");
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn client_start_game_creates_local_player_and_configures_level() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let before_gv = level.generator_version;
+        let mut rng = Random::new(6);
+        let pkt = StartGamePacket {
+            level_seed: 1234,
+            level_generator_version: 7,
+            game_type: 1, // Survival
+            entity_id: 50,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+        };
+        // 源 :139 level 缺失 -> no-op
+        h.handle_start_game(None, &pkt, 2002, &mut rng);
+        let mut rng2 = Random::new(6);
+        h.handle_start_game(Some(&mut level), &pkt, 2002, &mut rng2);
+        assert!(level.is_client_side);
+        assert_eq!(level.seed, 1234);
+        assert_eq!(
+            level.generator_version, before_gv,
+            "源以 SharedConstants::StorageVersion 构造，不覆盖注入 Level 现值"
+        );
+        assert_eq!(level.entities.len(), 1);
+        let p = &level.entities[0];
+        assert_eq!(p.owner, 2002, "rakPeer->GetMyGUID()");
+        assert_eq!(p.mob.entity.entity_id, 50);
+        assert_eq!(
+            (p.mob.entity.x, p.mob.entity.y, p.mob.entity.z),
+            (4.0, 66.0, 5.0)
+        );
+        assert_eq!(p.mob.entity.x_rot, 0.0, "resetPos(false) clears xRot");
+        assert!(!p.abilities.mayfly && !p.abilities.invulnerable);
+        // creative game_type=2 -> GameMode::init_abilities flags
+        let pkt2 = StartGamePacket {
+            game_type: 2,
+            entity_id: 51,
+            ..pkt
+        };
+        h.handle_start_game(Some(&mut level), &pkt2, 2002, &mut rng2);
+        assert!(level.entities[1].abilities.mayfly && level.entities[1].abilities.instabuild);
+        assert_eq!(level.entities[1].owner, 2002);
+    }
+
+    #[test]
+    fn client_add_entity_supports_item_entity_and_skips_unported_types() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut rng = Random::new(7);
+        // level 缺失 -> no-op
+        h.handle_add_entity(
+            None,
+            &AddEntityPacket {
+                entity_id: 301,
+                type_: 64,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert!(level.item_entities.is_empty());
+        // 未移植类型（IdFallingTile=66）-> return（差异）
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 301,
+                type_: 66,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert!(level.item_entities.is_empty());
+        // IdItemEntity(64) 无 movement data（data=0）: 速度清零
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 301,
+                type_: 64,
+                x: 1.0,
+                y: 65.0,
+                z: 2.0,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert_eq!(level.item_entities.len(), 1);
+        let e = &level.item_entities[0];
+        assert_eq!(e.entity.entity_id, 301);
+        assert_eq!((e.entity.x, e.entity.y, e.entity.z), (1.0, 65.0, 2.0));
+        assert_eq!((e.entity.xd, e.entity.yd, e.entity.zd), (0.0, 0.0, 0.0));
+        assert!(e.item.is_null());
+        // 有 movement data（data>0）: lerp_motion
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 302,
+                type_: 64,
+                x: 3.0,
+                y: 65.0,
+                z: 4.0,
+                xd: 0.25,
+                yd: 0.5,
+                zd: -0.25,
+                data: 1,
+            },
+            &mut rng,
+        );
+        assert_eq!(level.item_entities.len(), 2);
+        let e2 = &level.item_entities[1];
+        assert_eq!(
+            (e2.entity.xd, e2.entity.yd, e2.entity.zd),
+            (0.25, 0.5, -0.25)
+        );
+        assert_eq!((e2.entity.x, e2.entity.y, e2.entity.z), (3.0, 65.0, 4.0));
+    }
+
+    #[test]
+    fn client_remove_player_filters_local_owner_and_removes_by_id_or_owner() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut me = make_client_test_player(50, "Me");
+        me.owner = 2002;
+        me.mob.entity.set_pos(2.5, 65.0, 2.5);
+        level.add_player(me);
+        let mut other = make_client_test_player(51, "Alex");
+        other.owner = 3003;
+        other.mob.entity.set_pos(4.5, 65.0, 4.5);
+        level.add_player(other);
+        // level 缺失 -> no-op
+        h.handle_remove_player(
+            None,
+            3003,
+            Some(50),
+            &RemovePlayerPacket {
+                entity_id: 51,
+                owner: 3003,
+            },
+        );
+        assert!(level.entities.iter().any(|p| p.mob.entity.entity_id == 51));
+        // source == local player owner -> return（不移除）
+        h.handle_remove_player(
+            Some(&mut level),
+            2002,
+            Some(50),
+            &RemovePlayerPacket {
+                entity_id: 51,
+                owner: 3003,
+            },
+        );
+        assert!(level.entities.iter().any(|p| p.mob.entity.entity_id == 51));
+        // 按 entityId 命中 -> reallyRemoveIfPlayer=true + remove_entity（从 entities 移除）
+        h.handle_remove_player(
+            Some(&mut level),
+            3003,
+            Some(50),
+            &RemovePlayerPacket {
+                entity_id: 51,
+                owner: 9999,
+            },
+        );
+        assert!(!level.entities.iter().any(|p| p.mob.entity.entity_id == 51));
+        // entityId=-1 时回退 owner 查找
+        let mut by_owner = make_client_test_player(52, "Bob");
+        by_owner.owner = 4004;
+        level.add_player(by_owner);
+        h.handle_remove_player(
+            Some(&mut level),
+            3003,
+            Some(50),
+            &RemovePlayerPacket {
+                entity_id: -1,
+                owner: 4004,
+            },
+        );
+        assert!(!level.entities.iter().any(|p| p.mob.entity.entity_id == 52));
+        // entityId 未命中 -> owner 回退命中
+        let mut fallback = make_client_test_player(53, "Cid");
+        fallback.owner = 5005;
+        level.add_player(fallback);
+        h.handle_remove_player(
+            Some(&mut level),
+            3003,
+            Some(50),
+            &RemovePlayerPacket {
+                entity_id: 999,
+                owner: 5005,
+            },
+        );
+        assert!(!level.entities.iter().any(|p| p.mob.entity.entity_id == 53));
+    }
+
+    #[test]
+    fn client_interact_attack_marks_item_and_skips_client_mob_hurt() {
+        use crate::packet::interact;
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut a = make_client_test_player(50, "Me");
+        a.mob.entity.x = 2.0;
+        a.mob.entity.y = 65.0;
+        a.mob.entity.z = 2.0;
+        level.add_player(a);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        zombie.entity.x = 7.0;
+        zombie.entity.z = 8.0;
+        level.add_mob(zombie);
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            1.0,
+            65.0,
+            2.0,
+            ItemInstance::new(1, 1, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        let mut rng = Random::new(8);
+        let attack_mob = InteractPacket {
+            action: interact::ATTACK,
+            source_id: 50,
+            target_id: 201,
+        };
+        // level 缺失 / src 非玩家 / target 未命中 -> no-op
+        h.handle_interact(None, &attack_mob, &mut rng);
+        h.handle_interact(
+            Some(&mut level),
+            &InteractPacket {
+                source_id: 201,
+                ..attack_mob.clone()
+            },
+            &mut rng,
+        );
+        h.handle_interact(
+            Some(&mut level),
+            &InteractPacket {
+                target_id: 999,
+                ..attack_mob.clone()
+            },
+            &mut rng,
+        );
+        assert_eq!(level.mobs[0].health, 12);
+        // 客户端 Attack mob: 无 swing、mob health 不变（Mob::hurt isClientSide→false）、无 hurt 标记
+        h.handle_interact(Some(&mut level), &attack_mob, &mut rng);
+        assert!(
+            !level.entities[0].mob.swinging,
+            "client interact has no swing"
+        );
+        assert_eq!(level.mobs[0].health, 12);
+        assert_eq!(level.mobs[0].invulnerable_time, 0);
+        // Attack ItemEntity: Entity::hurt 仅 markHurt
+        let attack_item = InteractPacket {
+            action: interact::ATTACK,
+            source_id: 50,
+            target_id: 301,
+        };
+        h.handle_interact(Some(&mut level), &attack_item, &mut rng);
+        assert!(level.item_entities[0].entity.hurt_marked);
+        // noPvM 对 item 不适用 -> item 仍 hurt；对 mob 守卫
+        level.adventure_settings.no_pvm = true;
+        level.item_entities[0].entity.hurt_marked = false;
+        h.handle_interact(Some(&mut level), &attack_item, &mut rng);
+        assert!(level.item_entities[0].entity.hurt_marked);
+        h.handle_interact(Some(&mut level), &attack_mob, &mut rng);
+        assert_eq!(level.mobs[0].health, 12);
+        // Interact action: 无动作（entity->interact/item->interactEnemy 未移植）
+        level.adventure_settings.no_pvm = false;
+        h.handle_interact(
+            Some(&mut level),
+            &InteractPacket {
+                action: interact::INTERACT,
+                source_id: 50,
+                target_id: 201,
+            },
+            &mut rng,
+        );
+        assert_eq!(level.mobs[0].health, 12);
+    }
+
+    #[test]
+    fn client_container_set_content_sets_local_inventory_slots() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let me = make_client_test_player(50, "Me");
+        level.add_player(me);
+        level.entities[0].inventory.base.clear_inventory();
+        let pkt = ContainerSetContentPacket {
+            container_id: 0,
+            items: vec![ItemInstance::new(264, 2, 0), ItemInstance::new(265, 7, 3)],
+        };
+        // local 缺失 -> no-op
+        h.handle_container_set_content(Some(&mut level), None, &pkt);
+        assert!(level.entities[0].inventory.base.get_item(9).is_none());
+        // level 缺失 -> no-op（差异：源仅用 minecraft->player 指针）
+        h.handle_container_set_content(None, Some(50), &pkt);
+        assert!(level.entities[0].inventory.base.get_item(9).is_none());
+        // 命中: 槽 9=264×2、槽 10=265×7 aux3
+        h.handle_container_set_content(Some(&mut level), Some(50), &pkt);
+        assert_eq!(
+            level.entities[0].inventory.base.get_item(9),
+            Some(ItemInstance::new(264, 2, 0))
+        );
+        assert_eq!(
+            level.entities[0].inventory.base.get_item(10),
+            Some(ItemInstance::new(265, 7, 3))
+        );
+        // containerId != 0 -> containerMenu 未移植 -> no-op（差异）
+        let before = level.entities[0].inventory.base.get_item(9);
+        h.handle_container_set_content(
+            Some(&mut level),
+            Some(50),
+            &ContainerSetContentPacket {
+                container_id: 1,
+                items: vec![ItemInstance::new(1, 1, 0)],
+            },
+        );
+        assert_eq!(level.entities[0].inventory.base.get_item(9), before);
+    }
+
+    #[test]
+    fn client_noop_handlers_guard_without_side_effects() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        // 各包默认构造（最小输入）
+        h.handle_add_painting(None, &AddPaintingPacket::default());
+        h.handle_add_painting(Some(&mut level), &AddPaintingPacket::default());
+        h.handle_explode(None, &ExplodePacket::default());
+        h.handle_explode(Some(&mut level), &ExplodePacket::default());
+        h.handle_tile_event(None, &TileEventPacket::default());
+        h.handle_tile_event(Some(&mut level), &TileEventPacket::default());
+        h.handle_use_item(&UseItemPacket::default());
+        h.handle_container_open(None, None, &ContainerOpenPacket::default());
+        h.handle_container_open(Some(&mut level), Some(50), &ContainerOpenPacket::default());
+        h.handle_container_close(&ContainerClosePacket::default());
+        h.handle_container_set_slot(None, &ContainerSetSlotPacket::default());
+        h.handle_container_set_slot(Some(50), &ContainerSetSlotPacket::default());
+        h.handle_container_set_data(None, &ContainerSetDataPacket::default());
+        h.handle_container_set_data(Some(50), &ContainerSetDataPacket::default());
+        h.handle_sign_update(None, &SignUpdatePacket::default());
+        h.handle_sign_update(Some(&mut level), &SignUpdatePacket::default());
+        assert!(level.entities.is_empty());
+        assert!(level.mobs.is_empty());
+        assert!(level.item_entities.is_empty());
+    }
+
+    #[test]
+    fn client_network_callback_forwards_remaining_handlers() {
+        use crate::packet::interact;
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.my_guid = 2002;
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            cb.handle_start_game(
+                7,
+                &StartGamePacket {
+                    level_seed: 99,
+                    level_generator_version: 0,
+                    game_type: 1,
+                    entity_id: 50,
+                    x: 4.0,
+                    y: 66.0,
+                    z: 5.0,
+                },
+            );
+            cb.handle_add_entity(
+                7,
+                &AddEntityPacket {
+                    entity_id: 301,
+                    type_: 64,
+                    x: 1.0,
+                    y: 65.0,
+                    z: 2.0,
+                    xd: 0.5,
+                    yd: 0.0,
+                    zd: 0.0,
+                    data: 1,
+                },
+            );
+            cb.handle_container_set_content(
+                7,
+                &ContainerSetContentPacket {
+                    container_id: 0,
+                    items: vec![ItemInstance::new(264, 2, 0)],
+                },
+            );
+            cb.handle_interact(
+                7,
+                &InteractPacket {
+                    action: interact::ATTACK,
+                    source_id: 50,
+                    target_id: 301,
+                },
+            );
+        }
+        assert!(level.is_client_side);
+        assert_eq!(level.entities.len(), 1);
+        assert_eq!(level.entities[0].owner, 2002);
+        assert_eq!(level.item_entities.len(), 1);
+        assert_eq!(
+            level.entities[0].inventory.base.get_item(9),
+            Some(ItemInstance::new(264, 2, 0))
+        );
+        assert!(level.item_entities[0].entity.hurt_marked);
         assert!(sink.sent.is_empty());
     }
 }

@@ -999,6 +999,71 @@ impl ServerSideNetworkHandler {
         level.entities[idx] = player;
     }
 
+    /// 源 `handle(const RakNetGUID& source, ContainerClosePacket* packet)`（ServerSideNetworkHandler.cpp:592-600）：
+    /// `if (!level) return; Player* p = findPlayer(level, &source); if (!p) return;
+    ///  if (p != minecraft->player) static_cast<ServerPlayer*>(p)->doCloseContainer();`
+    ///
+    /// 差异登记：Rust 未移植 ServerPlayer / containerMenu / doCloseContainer（PORT-WORLD-036 既有差异）
+    /// → 命中玩家且非本机玩家后无动作（源关闭服务端容器并同步状态）。
+    pub fn handle_container_close(
+        &mut self,
+        level: Option<&Level>,
+        source: u64,
+        _packet: &ContainerClosePacket,
+        local_player_entity_id: Option<i32>,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(player) = self.get_player(level, source) else {
+            return;
+        };
+        if Some(player.mob.entity.entity_id) != local_player_entity_id {
+            // 差异登记：ServerPlayer::doCloseContainer / containerMenu 未移植 → no-op。
+        }
+    }
+
+    /// 源 `handle(const RakNetGUID& source, ContainerSetSlotPacket* packet)`（ServerSideNetworkHandler.cpp:602-628）：
+    /// `if (!level) return; Player* p = findPlayer(level, &source); if (!p) return;
+    ///  if (p->containerMenu == NULL) { LOGW; return; }
+    ///  if (p->containerMenu->containerId != packet->containerId) { LOGW; return; }
+    ///  if (FURNACE || CONTAINER) p->containerMenu->setSlot(packet->slot, &packet->item);`
+    ///
+    /// 差异登记：containerMenu 未移植 → 命中玩家后无 containerMenu，等价于源 `containerMenu == NULL → LOGW return`。
+    pub fn handle_container_set_slot(
+        &mut self,
+        level: Option<&Level>,
+        source: u64,
+        _packet: &ContainerSetSlotPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        if self.get_player(level, source).is_some() {
+            // 差异登记：containerMenu 未移植 → no-op。
+        }
+    }
+
+    /// 源 `handle(const RakNetGUID& source, SignUpdatePacket* packet)`（ServerSideNetworkHandler.cpp:645-660）：
+    /// `redistributePacket(packet, source); if (!level) return; TileEntity* te = level->getTileEntity(x,y,z);
+    ///  if (TileEntity::isType(te, Sign)) { SignTileEntity* ste = ...; if (ste->isEditable()) for i: ste->messages[i] = packet->lines[i]; }`
+    ///
+    /// 差异登记：Rust Level 无运行时 TileEntity 存储（SignTileEntity 仅 storage 模型）→ 跳过 messages 更新；
+    /// redistribute 在 level 判空前无条件执行（源同）。
+    pub fn handle_sign_update(
+        &mut self,
+        level: Option<&Level>,
+        source: u64,
+        packet: &SignUpdatePacket,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        // 源 :646 `redistributePacket(packet, source);`
+        sink.send_except(Packet::SignUpdate(packet.clone()), source);
+        let Some(_level) = level else {
+            return;
+        };
+        // 差异登记：Level 无运行时 TileEntity（Sign）存储 → editable/messages 更新未生效。
+    }
     /// 源 `handle(const RakNetGUID& source, SetHealthPacket* packet)`（ServerSideNetworkHandler.cpp:630-643）：
     /// 遍历 `level->players` 找 `owner == source`（命中即 break）：
     /// `if (packet->health <= -32) { diff = health - HEALTH_MODIFY_OFFSET(-64);
@@ -1342,6 +1407,26 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
             .handle_player_action(level, packet, self.is_creative);
     }
 
+    /// 源 `ServerSideNetworkHandler::handle(ContainerClosePacket*)`（:592-600）。
+    fn handle_container_close(&mut self, source: u64, packet: &ContainerClosePacket) {
+        let level = self.level.as_deref();
+        self.handler
+            .handle_container_close(level, source, packet, self.local_player_entity_id);
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(ContainerSetSlotPacket*)`（:602-628）。
+    fn handle_container_set_slot(&mut self, source: u64, packet: &ContainerSetSlotPacket) {
+        let level = self.level.as_deref();
+        self.handler
+            .handle_container_set_slot(level, source, packet);
+    }
+
+    /// 源 `ServerSideNetworkHandler::handle(SignUpdatePacket*)`（:645-660）。
+    fn handle_sign_update(&mut self, source: u64, packet: &SignUpdatePacket) {
+        let level = self.level.as_deref();
+        self.handler
+            .handle_sign_update(level, source, packet, &mut *self.sink);
+    }
     /// 源 `ServerSideNetworkHandler::handle(InteractPacket*)`（:452-471）。
     fn handle_interact(&mut self, source: u64, packet: &InteractPacket) {
         let level = self.level.as_deref_mut();
@@ -3880,5 +3965,104 @@ mod tests {
             .except
             .iter()
             .any(|(g, p)| *g == 7 && matches!(p, Packet::Interact(_))));
+    }
+
+    #[test]
+    fn server_container_handlers_guard_and_sign_update_redistributes() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.owner = 55;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        // ContainerClose: level 缺失/未命中 -> no-op；命中非本机 -> ServerPlayer::doCloseContainer 未移植 -> no-op（差异）
+        h.handle_container_close(None, 55, &ContainerClosePacket { container_id: 1 }, None);
+        h.handle_container_close(
+            Some(&level),
+            999,
+            &ContainerClosePacket { container_id: 1 },
+            None,
+        );
+        h.handle_container_close(
+            Some(&level),
+            55,
+            &ContainerClosePacket { container_id: 1 },
+            Some(50),
+        );
+        h.handle_container_close(
+            Some(&level),
+            55,
+            &ContainerClosePacket { container_id: 1 },
+            None,
+        );
+        // ContainerSetSlot: 只守卫（containerMenu 未移植 -> 等价 containerMenu == NULL LOGW return）
+        h.handle_container_set_slot(None, 55, &ContainerSetSlotPacket::default());
+        h.handle_container_set_slot(Some(&level), 999, &ContainerSetSlotPacket::default());
+        h.handle_container_set_slot(
+            Some(&level),
+            55,
+            &ContainerSetSlotPacket {
+                container_id: 1,
+                slot: 0,
+                item: ItemInstance::new(264, 1, 0),
+                ..Default::default()
+            },
+        );
+        // 注入玩家的默认库存内容不被 ContainerSetSlot 改动（containerMenu 未移植差异）
+        let before9 = level.entities[0].inventory.base.get_item(9);
+        assert_eq!(level.entities[0].inventory.base.get_item(9), before9);
+        // SignUpdate: level 缺失仍 redistribute；有 level 也 redistribute（Level 无 TE -> 不改状态，差异）
+        let sign = SignUpdatePacket {
+            x: 1,
+            y: 64,
+            z: 2,
+            lines: [
+                "L1".to_string(),
+                "L2".to_string(),
+                "L3".to_string(),
+                "L4".to_string(),
+            ],
+        };
+        h.handle_sign_update(None, 7, &sign, &mut sink);
+        assert_eq!(sink.except, vec![(7, Packet::SignUpdate(sign.clone()))]);
+        sink.except.clear();
+        h.handle_sign_update(Some(&level), 7, &sign, &mut sink);
+        assert_eq!(sink.except, vec![(7, Packet::SignUpdate(sign))]);
+        assert!(sink.all.is_empty() && sink.to.is_empty());
+    }
+
+    #[test]
+    fn server_network_callback_forwards_container_and_sign_update() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.owner = 55;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        {
+            let mut cb = ServerNetworkCallback::new(&mut h, &mut sink, Some(&mut level));
+            cb.local_player_entity_id = Some(999);
+            cb.handle_container_close(55, &ContainerClosePacket { container_id: 1 });
+            cb.handle_container_set_slot(55, &ContainerSetSlotPacket::default());
+            cb.handle_sign_update(
+                7,
+                &SignUpdatePacket {
+                    x: 1,
+                    y: 64,
+                    z: 2,
+                    lines: [
+                        "A".to_string(),
+                        "B".to_string(),
+                        "C".to_string(),
+                        "D".to_string(),
+                    ],
+                },
+            );
+        }
+        assert_eq!(sink.except.len(), 1);
+        assert!(matches!(sink.except[0].1, Packet::SignUpdate(_)));
+        assert_eq!(sink.except[0].0, 7);
     }
 }

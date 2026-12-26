@@ -2,14 +2,87 @@
 //!
 //! PORT-WORLD-044（章程 S1）：启动窗口 + wgpu + 世界主循环。
 //! 无图形环境时退化为 headless 冒烟运行（跑 N tick 后退出）。
+//! PORT-NET-117（阶段 4c）：`--connect` headless 联机入口。
 
 use std::process::ExitCode;
+
+fn next_arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+/// `--connect <host:port> [--name NAME] [--guid N] [--ticks N]`：headless 联机入口（PORT-NET-117）。
+/// 每轮 `session.tick` 驱动 `peer.update` → `run_events` → flush；`--ticks` 为轮数（缺省无限）。
+fn run_connect(args: &[String]) -> ExitCode {
+    let Some(addr) = next_arg(args, "--connect") else {
+        eprintln!("--connect requires host:port");
+        return ExitCode::from(2);
+    };
+    let Some((host, port_str)) = addr.rsplit_once(':') else {
+        eprintln!("--connect requires host:port");
+        return ExitCode::from(2);
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        eprintln!("invalid port: {port_str}");
+        return ExitCode::from(2);
+    };
+    let name = next_arg(args, "--name").unwrap_or("Steve").to_string();
+    let guid: u64 = next_arg(args, "--guid")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2002);
+    let max_ticks: u64 = next_arg(args, "--ticks")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let Some(mut session) =
+        mc_client::multiplayer::MultiplayerSession::connect(host, port, guid, &name)
+    else {
+        eprintln!("failed to start connection to {host}:{port}");
+        return ExitCode::FAILURE;
+    };
+    let start = std::time::Instant::now();
+    let mut ticks = 0u64;
+    loop {
+        let now_ms = start.elapsed().as_millis() as u64;
+        session.tick(now_ms);
+        ticks += 1;
+        if max_ticks > 0 && ticks >= max_ticks {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let seed = session.level().map(|l| l.seed);
+    let chunks = session.level().map(|l| l.chunks.len()).unwrap_or(0);
+    let player = session.level().and_then(|l| {
+        let id = session.client.local_player_entity_id?;
+        l.entities
+            .iter()
+            .find(|p| p.mob.entity.entity_id == id)
+            .map(|p| (p.mob.entity.x, p.mob.entity.y, p.mob.entity.z))
+    });
+    println!(
+        "multiplayer ok: ticks={} logged_in={} seed={:?} chunks={} all_chunks={} player={:?}",
+        ticks,
+        session.is_logged_in(),
+        seed,
+        chunks,
+        session.client.handler.are_all_chunks_loaded(),
+        player
+    );
+    session.disconnect();
+    ExitCode::SUCCESS
+}
 
 fn main() -> ExitCode {
     mc_core::mth::init_mth();
 
-    // --headless [ticks]：无窗口跑主循环（CI/验收用）
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--connect") {
+        return run_connect(&args);
+    }
+
+    // --headless [ticks]：无窗口跑主循环（CI/验收用）
     if args.iter().any(|a| a == "--headless") {
         let ticks: u32 = args
             .iter()

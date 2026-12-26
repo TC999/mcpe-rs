@@ -94,7 +94,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
             `Level::update_neighbors_at`/`on_tile_place` 液体分派；`tickPendingTicks` 通用 `Tile::tick` 分派（heavy →
             tile_heavy，其余 → tick_tile）+ `tick_tile_changes` extend；`pending_tile_changes` → `ServerLevel::tick`
             广播 `UpdateBlock`（修正 PORT-NET-114 测试期望：静态液体被邻居通知 re-dynamicize，源行为）；
-   - **4c（待开卡）**：客户端联机接入（mc-client 连接/StartGame/ChunkData 应用到 Level）。
+   - **4c（PORT-NET-117，已完成；用户指示合并为一张卡，2026-12-27）**：客户端联机接入：
+     `mc-client::multiplayer::MultiplayerSession`（`UdpRakPeer` + `RakNetInstance` + `ClientSideNetworkHandler` 驱动、
+     connect / tick `run_events` / 发包队列 flush；Login → LoginStatus → `is_logged_in`）+ StartGame（客户端 Level =
+     MultiPlayerLevel 语义 + LocalPlayer + `levelGenerated`：Ready CLIENTGENERATION + arrangeRequestChunkOrder + 首个 RequestChunk）+
+     ChunkData/UpdateBlock 应用到 Level（256 块状态机 → Ready REQUESTEDCHUNKS + 缓冲回放）+ `mcpe-rs --connect` headless 入口；
 
 ## 后果
 
@@ -220,3 +224,15 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
   `cargo test -j 2 -p mc-client` 全绿；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 验证（PORT-NET-117）
+
+- `cargo test -j 2 -p mc-client` 全绿：新集成 `multiplayer_loopback` **9/9**（连接启动/失败、Login 报文、LoginStatus Success/Failed 文案、
+  StartGame 创建客户端 Level（is_client_side/seed=1234/spawn=(8,64,8)/LocalPlayer owner=2002/entityId=50/pos=(4,66,5)/creative abilities）
+  + `Ready(CLIENTGENERATION)` + 首个 `RequestChunk(0,0)`、256 块 `ChunkData` 应用到 Level（(3,20,5)=1 data=2、`chunks.len()==256`、
+  `Ready(REQUESTEDCHUNKS)`）、StartGame 前忽略（SetTime/ChunkData/UpdateBlock）、SetTime、UpdateBlock 已加载直接写入 / 未加载缓冲回放、
+  `onDisconnect` 清理、主动 `disconnect()`）；既有 `s1_play` 25/25 等全绿；
+- 真实 UDP 联调：`mcpe-rs-server --port 18080 --seed 42` + `mcpe-rs --connect 127.0.0.1:18080 --name Steve --guid 2002 --ticks 3000` →
+  `multiplayer ok: ticks=3000 logged_in=true seed=Some(42) chunks=256 all_chunks=true player=Some((128.5, 80.759995, 128.5))`；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203, inputs=1）通过。

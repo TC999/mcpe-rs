@@ -84,6 +84,7 @@ pub mod liquid_flow;
 pub mod liquid_height;
 pub mod liquid_texture;
 pub mod liquid_tile;
+pub mod multiplayer;
 pub mod neighbor_update;
 pub mod option_button;
 pub mod options;

@@ -1,0 +1,515 @@
+//! PORT-NET-117（ADR-002 阶段 4c）：「MultiplayerSession」真实 UDP loopback 集成测试。
+//!
+//! 测试内最小服务端（`UdpRakPeer` + `RakNetInstance::host` + 最小 `NetEventCallback`），
+//! 不依赖 `mc-server`。
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use mc_client::multiplayer::MultiplayerSession;
+use mc_net::net_event_callback::NetEventCallback;
+use mc_net::packet::*;
+use mc_net::raknet::udp_peer::UdpRakPeer;
+use mc_net::raknet_instance::RakNetInstance;
+use mc_world::level::Level;
+use mc_world::level_data::GameType;
+
+/// 测试内最小服务端的状态（回调）。
+#[derive(Default)]
+struct ServerState {
+    logins: Vec<LoginPacket>,
+    ready_types: Vec<i8>,
+    requested: Vec<(i32, i32)>,
+    outbox: Vec<(u64, Packet)>,
+    /// 收到 Login 后回的 LoginStatus 状态码（None = 不回）。
+    login_status: Option<i32>,
+    /// 登录成功时是否附带 StartGame。
+    send_start_game: bool,
+    start_game: StartGamePacket,
+    /// 收到 RequestChunk 时是否回 ChunkData。
+    answer_chunks: bool,
+    chunk_packets: BTreeMap<(i32, i32), ChunkDataPacket>,
+    /// 收到第 N 个 RequestChunk 后额外注入的 UpdateBlock（用于缓冲回放用例）。
+    inject_update_block: Option<(usize, UpdateBlockPacket)>,
+    /// 登录成功时（StartGame 之前）附带发送的包。
+    pre_start_packets: Vec<Packet>,
+}
+
+impl NetEventCallback for ServerState {
+    fn handle_login(&mut self, source: u64, packet: &LoginPacket) {
+        self.logins.push(packet.clone());
+        if let Some(status) = self.login_status {
+            self.outbox
+                .push((source, Packet::LoginStatus(LoginStatusPacket { status })));
+        }
+        for packet in &self.pre_start_packets {
+            self.outbox.push((source, packet.clone()));
+        }
+        if self.login_status == Some(login_status::SUCCESS) && self.send_start_game {
+            self.outbox
+                .push((source, Packet::StartGame(self.start_game.clone())));
+        }
+    }
+
+    fn handle_ready(&mut self, _source: u64, packet: &ReadyPacket) {
+        self.ready_types.push(packet.type_);
+    }
+
+    fn handle_request_chunk(&mut self, source: u64, packet: &RequestChunkPacket) {
+        self.requested.push((packet.x, packet.z));
+        if self.answer_chunks {
+            if let Some(chunk) = self.chunk_packets.get(&(packet.x, packet.z)) {
+                self.outbox.push((source, Packet::ChunkData(chunk.clone())));
+            }
+        }
+        if let Some((at, block)) = &self.inject_update_block {
+            if self.requested.len() == *at {
+                self.outbox
+                    .push((source, Packet::UpdateBlock(block.clone())));
+            }
+        }
+    }
+}
+
+struct TestServer {
+    peer: UdpRakPeer,
+    instance: RakNetInstance,
+    state: ServerState,
+}
+
+impl TestServer {
+    fn start(guid: u64) -> Self {
+        let mut peer = UdpRakPeer::new(guid);
+        let mut instance = RakNetInstance::new();
+        assert!(
+            instance.host("Test Server", 0, 4, &mut peer),
+            "test server should bind a UDP port"
+        );
+        TestServer {
+            peer,
+            instance,
+            state: ServerState::default(),
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.peer.local_port().expect("local port")
+    }
+
+    fn tick(&mut self, now_ms: u64) {
+        let TestServer {
+            peer,
+            instance,
+            state,
+            ..
+        } = self;
+        peer.update(now_ms as u32);
+        instance.run_events(Some(state as &mut dyn NetEventCallback), peer, now_ms);
+        let out = std::mem::take(&mut state.outbox);
+        for (guid, packet) in out {
+            instance.send_to(guid, &packet, peer);
+        }
+    }
+
+    fn send(&mut self, guid: u64, packet: Packet) {
+        self.instance.send_to(guid, &packet, &mut self.peer);
+    }
+}
+
+fn pump(server: &mut TestServer, client: &mut MultiplayerSession, now: &mut u64) {
+    server.tick(*now);
+    client.tick(*now);
+    *now += 10;
+    std::thread::sleep(Duration::from_millis(1));
+}
+
+fn pump_until(
+    server: &mut TestServer,
+    client: &mut MultiplayerSession,
+    now: &mut u64,
+    mut done: impl FnMut(&TestServer, &MultiplayerSession) -> bool,
+    what: &str,
+) {
+    for _ in 0..2000 {
+        pump(server, client, now);
+        if done(server, client) {
+            return;
+        }
+    }
+    panic!("timeout waiting for {what}");
+}
+
+/// 预生成 256 块 ChunkData；(0,0) 含 (3,20,5) tile=1 data=2，其余为空区块。
+fn build_chunk_packets() -> BTreeMap<(i32, i32), ChunkDataPacket> {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile_and_data(3, 20, 5, 1, 2));
+    let mut map = BTreeMap::new();
+    for x in 0..16 {
+        for z in 0..16 {
+            let chunk = level.ensure_chunk(x, z);
+            map.insert(
+                (x, z),
+                ChunkDataPacket::from_chunk(x, z, &chunk.data, &chunk.update_map),
+            );
+        }
+    }
+    map
+}
+
+fn start_game_packet() -> StartGamePacket {
+    StartGamePacket {
+        level_seed: 1234,
+        level_generator_version: 0,
+        game_type: GameType::Creative.as_int(),
+        entity_id: 50,
+        x: 4.0,
+        y: 66.0,
+        z: 5.0,
+    }
+}
+
+fn configured_server() -> TestServer {
+    let mut server = TestServer::start(1001);
+    server.state.login_status = Some(login_status::SUCCESS);
+    server.state.send_start_game = true;
+    server.state.start_game = start_game_packet();
+    server.state.answer_chunks = true;
+    server.state.chunk_packets = build_chunk_packets();
+    server
+}
+
+#[test]
+fn connect_login_start_game_and_chunk_data_reach_level() {
+    let mut server = configured_server();
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    assert!(!client.instance.is_server);
+    assert!(!client.is_logged_in());
+    assert!(client.is_active());
+    assert!(client.level().is_none());
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |s, _| !s.state.logins.is_empty(),
+        "client login",
+    );
+    assert_eq!(server.state.logins[0].client_name, "Steve");
+    assert_eq!(
+        server.state.logins[0].client_network_version,
+        mc_core::consts::NETWORK_PROTOCOL_VERSION
+    );
+    assert_eq!(
+        server.state.logins[0].client_network_lowest_supported_version,
+        mc_core::consts::NETWORK_PROTOCOL_VERSION
+    );
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.level().is_some(),
+        "start game creates level",
+    );
+    assert!(client.is_logged_in());
+    assert_eq!(client.server_guid(), 1001);
+    assert_eq!(client.instance.server_guid, 1001);
+    assert_eq!(client.client.handler.server_guid, 1001);
+    {
+        let level = client.level().expect("level");
+        assert!(level.is_client_side);
+        assert_eq!(level.seed, 1234);
+        assert_eq!(level.shared_spawn_pos(), (8, 64, 8));
+        assert_eq!(level.entities.len(), 1);
+        let player = &level.entities[0];
+        assert_eq!(player.owner, 2002);
+        assert_eq!(player.mob.entity.entity_id, 50);
+        assert_eq!(
+            (
+                player.mob.entity.x,
+                player.mob.entity.y,
+                player.mob.entity.z
+            ),
+            (4.0, 66.0, 5.0)
+        );
+        assert_eq!(player.mob.entity.x_rot, 0.0);
+        assert!(player.abilities.mayfly && player.abilities.instabuild);
+    }
+    assert_eq!(client.client.local_player_entity_id, Some(50));
+    assert!(client.client.is_creative);
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |s, _| {
+            s.state.ready_types.contains(&ready::CLIENTGENERATION) && !s.state.requested.is_empty()
+        },
+        "ready clientgeneration and first request chunk",
+    );
+    assert_eq!(server.state.requested[0], (0, 0));
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |s, c| {
+            c.client.handler.are_all_chunks_loaded()
+                && s.state.ready_types.contains(&ready::REQUESTEDCHUNKS)
+        },
+        "all chunks loaded and ready requested chunks",
+    );
+    assert_eq!(server.state.requested.len(), 256);
+    let level = client.level().expect("level");
+    assert_eq!(level.chunks.len(), 256);
+    assert_eq!(level.get_tile(3, 20, 5), 1);
+    assert_eq!(level.get_data(3, 20, 5), 2);
+    assert!(client.client.handler.is_chunk_loaded(0, 0));
+}
+
+#[test]
+fn start_game_required_before_level_packets() {
+    let mut server = TestServer::start(1001);
+    server.state.login_status = Some(login_status::SUCCESS);
+    server.state.send_start_game = false;
+    let mut packets = build_chunk_packets();
+    let chunk = packets.remove(&(0, 0)).expect("chunk (0,0)");
+    server.state.pre_start_packets = vec![
+        Packet::SetTime(SetTimePacket { time: 6000 }),
+        Packet::ChunkData(chunk),
+        Packet::UpdateBlock(UpdateBlockPacket {
+            x: 1,
+            z: 1,
+            y: 20,
+            block_id: 3,
+            block_data: 0,
+        }),
+    ];
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.is_logged_in(),
+        "login success",
+    );
+    for _ in 0..10 {
+        pump(&mut server, &mut client, &mut now);
+    }
+    assert!(client.level().is_none(), "StartGame 前没有 Level");
+    assert!(!client.client.handler.is_chunk_loaded(0, 0));
+    assert!(client.client.handler.buffered_block_updates.is_empty());
+    assert_eq!(server.state.logins.len(), 1);
+}
+
+#[test]
+fn set_time_applies_after_start_game() {
+    let mut server = configured_server();
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.level().is_some(),
+        "start game",
+    );
+    server.send(2002, Packet::SetTime(SetTimePacket { time: 6000 }));
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.level().map(|l| l.time) == Some(6000),
+        "set time applied",
+    );
+}
+
+#[test]
+fn buffered_update_block_replayed_when_all_chunks_loaded() {
+    let mut server = configured_server();
+    server.state.inject_update_block = Some((
+        2,
+        UpdateBlockPacket {
+            x: 15 * 16 + 3,
+            z: 15 * 16 + 5,
+            y: 20,
+            block_id: 7,
+            block_data: 1,
+        },
+    ));
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |s, c| {
+            c.client.handler.are_all_chunks_loaded()
+                && s.state.ready_types.contains(&ready::REQUESTEDCHUNKS)
+        },
+        "all chunks loaded",
+    );
+    for _ in 0..5 {
+        pump(&mut server, &mut client, &mut now);
+    }
+    assert_eq!(server.state.requested.len(), 256);
+    let level = client.level().expect("level");
+    assert_eq!(level.get_tile(15 * 16 + 3, 20, 15 * 16 + 5), 7);
+    assert_eq!(level.get_data(15 * 16 + 3, 20, 15 * 16 + 5), 1);
+    assert!(client.client.handler.buffered_block_updates.is_empty());
+}
+
+#[test]
+fn update_block_applies_directly_to_loaded_chunk() {
+    let mut server = configured_server();
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |s, c| {
+            c.client.handler.are_all_chunks_loaded()
+                && s.state.ready_types.contains(&ready::REQUESTEDCHUNKS)
+        },
+        "all chunks loaded",
+    );
+    server.send(
+        2002,
+        Packet::UpdateBlock(UpdateBlockPacket {
+            x: 10,
+            z: 10,
+            y: 20,
+            block_id: 3,
+            block_data: 0,
+        }),
+    );
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.level().map(|l| l.get_tile(10, 20, 10)) == Some(3),
+        "update block applied",
+    );
+}
+
+#[test]
+fn login_failures_set_disconnection_message() {
+    for (status, expected) in [
+        (
+            login_status::FAILED_CLIENT_OLD,
+            "Could not connect: Outdated client!",
+        ),
+        (
+            login_status::FAILED_SERVER_OLD,
+            "Could not connect: Outdated server!",
+        ),
+    ] {
+        let mut server = TestServer::start(1001);
+        server.state.login_status = Some(status);
+        server.state.send_start_game = false;
+        let port = server.port();
+        let mut client =
+            MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+        let mut now = 1000u64;
+        pump_until(
+            &mut server,
+            &mut client,
+            &mut now,
+            |_, c| c.client.handler.disconnection_message.is_some(),
+            "login failure message",
+        );
+        assert_eq!(
+            client.client.handler.disconnection_message.as_deref(),
+            Some(expected)
+        );
+        assert!(!client.is_logged_in());
+        assert!(client.level().is_none());
+    }
+}
+
+#[test]
+fn connection_attempt_failure_sets_unable_to_connect() {
+    let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe socket");
+    let port = probe.local_addr().expect("probe addr").port();
+    drop(probe);
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("attempt starts");
+    assert!(!client.client.unable_to_connect);
+    let mut now = 0u64;
+    for _ in 0..20 {
+        client.tick(now);
+        now += 1000;
+    }
+    assert!(client.client.unable_to_connect);
+}
+
+#[test]
+fn disconnect_clears_client_side_and_keeps_local_player() {
+    let mut server = configured_server();
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.level().is_some(),
+        "start game",
+    );
+    server.send(
+        2002,
+        Packet::AddPlayer(AddPlayerPacket {
+            owner: 3003,
+            name: "Bob".to_string(),
+            entity_id: 60,
+            x: 1.0,
+            y: 66.0,
+            z: 1.0,
+            ..Default::default()
+        }),
+    );
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.level().map(|l| l.entities.len()) == Some(2),
+        "remote player added",
+    );
+    client.client.on_disconnect(0);
+    assert!(client.client.disconnected);
+    let level = client.level().expect("level");
+    assert!(!level.is_client_side);
+    assert_eq!(level.entities.len(), 1);
+    assert_eq!(level.entities[0].mob.entity.entity_id, 50);
+}
+
+#[test]
+fn session_disconnect_clears_login_and_peer() {
+    let mut server = configured_server();
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.is_logged_in(),
+        "login success",
+    );
+    client.disconnect();
+    assert!(!client.is_logged_in());
+    assert!(!client.instance.is_server);
+    assert!(!client.is_active());
+}

@@ -11,6 +11,9 @@
 use crate::multiplayer::MultiplayerSession;
 use crate::tile_texture;
 use mc_core::random::Random;
+use mc_net::packet::{
+    MovePlayerPacket, Packet, PlayerEquipmentPacket, RemoveBlockPacket, UseItemPacket,
+};
 use mc_platform::window::InputEvent;
 use mc_render::chunk_mesh::{rebuild_chunk, ChunkLevel, ChunkMesh, MeshLayer};
 use mc_render::gpu::{GpuContext, RenderPipeline};
@@ -245,6 +248,15 @@ pub struct Game {
     remote_synced: bool,
     /// 会话 `tick(now_ms)` 的计时起点。
     remote_start: Instant,
+    /// 源 `Mob::sentX/sentY/sentZ/sentRotX/sentRotY`（MovePlayer 发包阈值，PORT-NET-123）。
+    remote_sent_x: f32,
+    remote_sent_y: f32,
+    remote_sent_z: f32,
+    remote_sent_rot_x: f32,
+    remote_sent_rot_y: f32,
+    /// 源 `LocalPlayer::sentInventoryItemId/Data`（PlayerEquipment 发包阈值）。
+    remote_sent_item_id: i32,
+    remote_sent_item_data: i32,
 }
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
@@ -314,6 +326,13 @@ impl Game {
             remote: None,
             remote_synced: false,
             remote_start: Instant::now(),
+            remote_sent_x: 0.0,
+            remote_sent_y: 0.0,
+            remote_sent_z: 0.0,
+            remote_sent_rot_x: 0.0,
+            remote_sent_rot_y: 0.0,
+            remote_sent_item_id: 0,
+            remote_sent_item_data: 0,
         }
     }
 
@@ -356,6 +375,13 @@ impl Game {
             remote: Some(session),
             remote_synced: false,
             remote_start: Instant::now(),
+            remote_sent_x: 0.0,
+            remote_sent_y: 0.0,
+            remote_sent_z: 0.0,
+            remote_sent_rot_x: 0.0,
+            remote_sent_rot_y: 0.0,
+            remote_sent_item_id: 0,
+            remote_sent_item_data: 0,
         }
     }
 
@@ -456,8 +482,93 @@ impl Game {
             session.tick_level();
             self.level = session.client.level.take().expect("session level");
         }
+        // 源 `LocalPlayer::tick`（在 `level->tickEntities()` 内）的 MovePlayer/PlayerEquipment 发包（PORT-NET-123）。
+        self.send_remote_updates();
         self.tick += 1;
         self.hit = self.pick();
+    }
+
+    fn remote_entity_id(&self) -> Option<i32> {
+        self.remote.as_ref()?.client.local_player_entity_id
+    }
+
+    /// 源 `minecraft->raknetInstance->send(packet)`（客户端单播；非联机模式 no-op）。
+    fn send_remote(&mut self, packet: Packet) {
+        if let Some(session) = self.remote.as_mut() {
+            session.send_packet(packet);
+        }
+    }
+
+    /// 源 `GameMode::destroyBlock` 的 `RemoveBlockPacket`（GameMode.cpp:79-82，PORT-NET-123）。
+    fn send_remove_block_at(&mut self, x: i32, y: i32, z: i32) {
+        if let Some(entity_id) = self.remote_entity_id() {
+            self.send_remote(Packet::RemoveBlock(RemoveBlockPacket {
+                entity_id,
+                x,
+                z,
+                y: y as u8,
+            }));
+        }
+    }
+
+    /// 源 `LocalPlayer::tick`（LocalPlayer.cpp:117-142）：位置/旋转超过阈值发 `MovePlayerPacket`（y 减 heightOffset、
+    /// 记录原 y），选中物品 id/aux 变化发 `PlayerEquipmentPacket`。
+    fn send_remote_updates(&mut self) {
+        let Some(entity_id) = self.remote_entity_id() else {
+            return;
+        };
+        let Some(player) = self
+            .level
+            .entities
+            .iter()
+            .find(|p| p.mob.entity.entity_id == entity_id)
+        else {
+            return;
+        };
+        let (x, y, z, x_rot, y_rot, height_offset) = {
+            let e = &player.mob.entity;
+            (e.x, e.y, e.z, e.x_rot, e.y_rot, e.height_offset)
+        };
+        let selected = player.inventory.get_selected();
+        let (item_id, item_data) = match selected {
+            Some(it) if it.count > 0 => (it.id, it.aux()),
+            _ => (0, 0),
+        };
+        let mut packets = Vec::new();
+        if (x - self.remote_sent_x).abs() > 0.1
+            || (y - self.remote_sent_y).abs() > 0.01
+            || (z - self.remote_sent_z).abs() > 0.1
+            || (self.remote_sent_rot_x - x_rot).abs() > 1.0
+            || (self.remote_sent_rot_y - y_rot).abs() > 1.0
+        {
+            packets.push(Packet::MovePlayer(MovePlayerPacket {
+                entity_id,
+                x,
+                y: y - height_offset,
+                z,
+                x_rot,
+                y_rot,
+            }));
+            self.remote_sent_x = x;
+            self.remote_sent_y = y;
+            self.remote_sent_z = z;
+            self.remote_sent_rot_x = x_rot;
+            self.remote_sent_rot_y = y_rot;
+        }
+        if item_id != self.remote_sent_item_id || item_data != self.remote_sent_item_data {
+            self.remote_sent_item_id = item_id;
+            self.remote_sent_item_data = item_data;
+            packets.push(Packet::PlayerEquipment(PlayerEquipmentPacket {
+                entity_id,
+                item_id: item_id as u16,
+                item_aux_value: item_data as u16,
+            }));
+        }
+        if let Some(session) = self.remote.as_mut() {
+            for packet in packets {
+                session.send_packet(packet);
+            }
+        }
     }
 
     /// 本地输入/预测/UI 侧（单机与联机共用）：鼠标转头、输入移动、破坏进度、粒子/声音/快捷栏 tick。
@@ -514,6 +625,8 @@ impl Game {
                             mc_world::item_instance::ItemInstance::new(block_id, 1, block_data);
                         self.player_mut().inventory.add(&mut item);
                     }
+                    // 源 `GameMode::destroyBlock`（GameMode.cpp:79-82）：破坏成功 → RemoveBlockPacket。
+                    self.send_remove_block_at(x, y, z);
                 }
             }
         } else {
@@ -672,9 +785,18 @@ impl Game {
             if self.game_mode.creative {
                 if self.game_mode.destroy_block(&mut self.level, x, y, z, face) {
                     self.geometry_dirty = true;
+                    self.send_remove_block_at(x, y, z);
                 }
-            } else {
-                survival_continue_destroy(&mut self.level, &self.game_mode, 0.0, x, y, z, face);
+            } else if survival_continue_destroy(
+                &mut self.level,
+                &self.game_mode,
+                0.0,
+                x,
+                y,
+                z,
+                face,
+            ) {
+                self.send_remove_block_at(x, y, z);
             }
         }
     }
@@ -684,6 +806,27 @@ impl Game {
         let Some((x, y, z, face)) = self.hit else {
             return;
         };
+        // 源 `GameMode::useItemOn`（GameMode.cpp:92-95）：客户端先发 UseItemPacket（物品可为空）。
+        if let Some(entity_id) = self.remote_entity_id() {
+            let item = self
+                .player()
+                .inventory
+                .get_selected()
+                .unwrap_or_else(mc_world::item_instance::ItemInstance::null);
+            self.send_remote(Packet::UseItem(UseItemPacket {
+                x,
+                y,
+                z,
+                face,
+                click_x: 0.5,
+                click_y: 0.5,
+                click_z: 0.5,
+                entity_id,
+                item_id: item.id as i16,
+                item_data: item.aux() as u8,
+                item,
+            }));
+        }
         let selected = self.player().inventory.get_selected();
         let Some(item) = selected else {
             return;

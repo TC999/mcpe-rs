@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use mc_client::multiplayer::MultiplayerSession;
+use mc_client::play::Game;
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::*;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -33,6 +34,11 @@ struct ServerState {
     inject_update_block: Option<(usize, UpdateBlockPacket)>,
     /// 登录成功时（StartGame 之前）附带发送的包。
     pre_start_packets: Vec<Packet>,
+    // PORT-NET-123：客户端动作包记录。
+    move_players: Vec<MovePlayerPacket>,
+    equipment: Vec<PlayerEquipmentPacket>,
+    removed: Vec<RemoveBlockPacket>,
+    use_items: Vec<UseItemPacket>,
 }
 
 impl NetEventCallback for ServerState {
@@ -68,6 +74,22 @@ impl NetEventCallback for ServerState {
                     .push((source, Packet::UpdateBlock(block.clone())));
             }
         }
+    }
+
+    fn handle_move_player(&mut self, _source: u64, packet: &MovePlayerPacket) {
+        self.move_players.push(packet.clone());
+    }
+
+    fn handle_player_equipment(&mut self, _source: u64, packet: &PlayerEquipmentPacket) {
+        self.equipment.push(packet.clone());
+    }
+
+    fn handle_remove_block(&mut self, _source: u64, packet: &RemoveBlockPacket) {
+        self.removed.push(packet.clone());
+    }
+
+    fn handle_use_item(&mut self, _source: u64, packet: &UseItemPacket) {
+        self.use_items.push(packet.clone());
     }
 }
 
@@ -612,4 +634,96 @@ fn discovery_join_connects_to_selected_server() {
         "discovery join login",
     );
     assert_eq!(server.state.logins[0].client_name, "Steve");
+}
+
+fn pump_game(server: &mut TestServer, game: &mut Game, now: &mut u64) {
+    server.tick(*now);
+    game.tick_network();
+    game.tick();
+    *now += 10;
+    std::thread::sleep(Duration::from_millis(1));
+}
+
+#[test]
+fn remote_game_sends_move_equipment_remove_and_use_item_packets() {
+    use mc_world::item_instance::ItemInstance;
+
+    let mut server = configured_server();
+    let port = server.port();
+    let session =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut game = Game::new_remote(session);
+    let mut now = 1000u64;
+    for _ in 0..2000 {
+        pump_game(&mut server, &mut game, &mut now);
+        let all_chunks = game
+            .remote
+            .as_ref()
+            .map(|s| s.client.handler.are_all_chunks_loaded())
+            .unwrap_or(false);
+        if game.level.seed == 1234 && game.level.chunks.len() == 256 && all_chunks {
+            break;
+        }
+    }
+    assert_eq!(game.level.seed, 1234);
+    assert_eq!(game.level.chunks.len(), 256);
+    assert!(!server.state.move_players.is_empty(), "MovePlayer sent");
+    // 位置/旋转变化 → MovePlayer（y - heightOffset；实体 id=50）
+    for _ in 0..10 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let e = game.level.entities[game.player_index].mob.entity.clone();
+    let mp = server
+        .state
+        .move_players
+        .last()
+        .expect("move player")
+        .clone();
+    assert_eq!(mp.entity_id, 50);
+    assert_eq!(mp.x, e.x);
+    assert_eq!(mp.y, e.y - e.height_offset);
+    assert_eq!(mp.z, e.z);
+    assert_eq!(mp.x_rot, e.x_rot);
+    assert_eq!(mp.y_rot, e.y_rot);
+    // 装备变化 → PlayerEquipmentPacket
+    let item = ItemInstance::new(1, 1, 0);
+    {
+        let p = game.player_mut();
+        p.inventory.base.set_item(0, Some(&item));
+        p.inventory.select_slot(0);
+    }
+    for _ in 0..10 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    assert!(
+        server
+            .state
+            .equipment
+            .iter()
+            .any(|p| p.entity_id == 50 && p.item_id == 1),
+        "PlayerEquipment sent: {:?}",
+        server.state.equipment
+    );
+    // UseItem：右键（命中方块）→ UseItemPacket
+    game.selected_slot = 0;
+    game.player_mut().inventory.select_slot(0);
+    game.hit = Some((1, 20, 1, 1));
+    game.use_item_on();
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let ui = server.state.use_items.last().expect("use item");
+    assert_eq!((ui.x, ui.y, ui.z, ui.face), (1, 20, 1, 1));
+    assert_eq!(ui.entity_id, 50);
+    assert_eq!(ui.item_id, 1);
+    assert_eq!((ui.click_x, ui.click_y, ui.click_z), (0.5, 0.5, 0.5));
+    // 破坏方块（创造）→ RemoveBlockPacket
+    game.hit = Some((3, 20, 5, 1));
+    game.start_destroy();
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let rb = server.state.removed.last().expect("remove block");
+    assert_eq!((rb.x, rb.y, rb.z), (3, 20, 5));
+    assert_eq!(rb.entity_id, 50);
 }

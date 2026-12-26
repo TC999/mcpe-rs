@@ -423,6 +423,11 @@ impl MultiplayerSession {
         while level.update_lights() {}
     }
 
+    /// 源 `minecraft->raknetInstance->send(packet)`（RakNetInstance.cpp:265-278）：客户端单播给 serverGuid。
+    pub fn send_packet(&mut self, packet: Packet) {
+        self.instance.send(&packet, &mut self.peer);
+    }
+
     /// 源 `RakNetInstance::disconnect`（RakNetInstance.cpp:101-110）。
     pub fn disconnect(&mut self) {
         self.instance.disconnect(&mut self.peer);

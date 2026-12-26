@@ -106,6 +106,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-3（PORT-NET-120，已完成）**：服务器发现/`JoinGameScreen`（`ServerDiscovery`：locate/tick/cancel/visible_servers/join；`JoinGameScreen` 模型：tick 过滤/按地址恢复选择/刷新、Join/Back 动作）；
      - **4c-follow-4（PORT-NET-121，已完成）**：窗口联机主循环入口（`RemoteWindowApp`：winit/wgpu + `MultiplayerSession` 每帧 `runEvents` + 20Hz `tick_level` + 已加载区块渲染；`--connect` 默认窗口、`--connect --headless` 保留 headless）；
      - **4c-follow-5（PORT-NET-122，已完成）**：窗口联机并入 `PlayApp`/`WindowApp`（复用 HUD/粒子/音效/输入/渲染；`Game::tick_network` 每帧 `runEvents` + `tick_remote` 20Hz 世界 tick；`level_dirty` 脏标记；`PlayApp::camera()` 帧插值；删除 `RemoteWindowApp`）；
+     - **4c-follow-6（PORT-NET-123，已完成）**：联机本地输入发包（`MultiplayerSession::send_packet`；`MovePlayer`/`PlayerEquipment` 阈值发包；`RemoveBlock` 破坏成功发包；`UseItem` 命中先发）；
 
 ## 后果
 
@@ -281,5 +282,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 
 - `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **58/58**（+1 `play::remote_mesh_tests::remote_game_syncs_level_and_ticks_after_start_game`）、
   `multiplayer_loopback` **11/11**；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-6 验证（PORT-NET-123）
+
+- `cargo test -j 2 -p mc-client` 全绿：`multiplayer_loopback` **12/12**（+1 `remote_game_sends_move_equipment_remove_and_use_item_packets`：
+  真实 UDP 记录并断言 MovePlayer / PlayerEquipment / RemoveBlock / UseItem 字段）；`mc-client --lib` **58/58**；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

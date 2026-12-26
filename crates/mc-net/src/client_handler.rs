@@ -1152,11 +1152,22 @@ impl ClientSideNetworkHandler {
     /// `if (!level) return; Explosion explosion(level, NULL, x, y, z, r);
     ///  explosion.toBlow.insert(packet->toBlow.begin(), packet->toBlow.end()); explosion.finalizeExplosion();`
     ///
-    /// 差异登记：Explosion（射线破坏方块/实体冲击/粒子与爆炸音效）未移植 → 仅保留 level 判空（no-op）。
-    pub fn handle_explode(&mut self, level: Option<&mut Level>, _packet: &ExplodePacket) {
-        let Some(_level) = level else {
+    /// 映射：`Explosion::new` + `toBlow.insert(packet->toBlow...)` + `finalizeExplosion`
+    /// → `mc_world::explosion::Explosion::new(x, y, z, r)` + 逐点 `insert_to_blow` +
+    /// `finalize_explosion(level)`（PORT-NET-087）。
+    ///
+    /// 差异登记：客户端 `finalizeExplosion` 不调用 `spawnResources`（源 `!level->isClientSide` 守卫），
+    /// 但粒子随机消耗照常执行（保持 RNG 序列）；粒子/音效无 headless 后端，不建模。
+    pub fn handle_explode(&mut self, level: Option<&mut Level>, packet: &ExplodePacket) {
+        let Some(level) = level else {
             return;
         };
+        let mut explosion =
+            mc_world::explosion::Explosion::new(packet.x, packet.y, packet.z, packet.r);
+        for tp in &packet.to_blow {
+            explosion.insert_to_blow(tp.x, tp.y, tp.z);
+        }
+        explosion.finalize_explosion(level);
     }
 
     /// 源 `handle(TileEventPacket*)`（ClientSideNetworkHandler.cpp:447-450）：
@@ -4356,5 +4367,48 @@ mod tests {
             Some(StoredTileEntity::Chest(chest)) => assert_eq!(chest.open_count, 3),
             _ => panic!("expected Chest"),
         }
+    }
+
+    #[test]
+    fn client_handle_explode_applies_finalize_explosion() {
+        use mc_world::storage::entities_dat::StoredTileEntity;
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        // 客户端：sign(63) 方块 -> 爆炸后移除；源 spawnResources 在客户端被守卫
+        level.set_tile(1, 64, 2, 63);
+        assert!(matches!(
+            level.get_tile_entity(1, 64, 2),
+            Some(StoredTileEntity::Sign(_))
+        ));
+        // 客户端侧：spawnResources 整体跳过（源 !level->isClientSide 守卫）
+        level.is_client_side = true;
+        let pkt = ExplodePacket {
+            x: 1.5,
+            y: 64.5,
+            z: 2.5,
+            r: 4.0,
+            to_blow: vec![
+                TilePos { x: 1, y: 64, z: 2 },
+                TilePos { x: 1, y: 64, z: 2 },
+                TilePos { x: 5, y: 70, z: 5 },
+            ],
+        };
+        // level 缺失 -> no-op
+        h.handle_explode(None, &pkt);
+        assert_eq!(level.get_tile(1, 64, 2), 63);
+        h.handle_explode(Some(&mut level), &pkt);
+        // toBlow 经 TilePos hash 去重（重复坐标只处理一次）后逐块清除
+        assert_eq!(level.get_tile(1, 64, 2), 0);
+        assert!(level.get_tile_entity(1, 64, 2).is_none(), "TE 随方块移除");
+        assert!(level.item_entities.is_empty(), "客户端不落物");
+        // 空气块（5,70,5）不受影响
+        assert_eq!(level.get_tile(5, 70, 5), 0);
+        // 粒子随机消耗：去重后 2 项 -> 仅 j=0 一组 5 次 nextFloat
+        let mut expected = Random::new(0);
+        for _ in 0..5 {
+            expected.next_float();
+        }
+        assert_eq!(level.random.next_float(), expected.next_float());
     }
 }

@@ -9,6 +9,7 @@ pub mod collision;
 pub mod data_layer;
 pub mod entity;
 pub mod entity_move;
+pub mod explosion;
 pub mod feature;
 pub mod filling_container;
 pub mod game_mode;

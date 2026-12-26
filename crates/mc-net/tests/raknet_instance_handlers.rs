@@ -7,12 +7,13 @@ use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
     adventure_flags, player_action, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
     AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket, DropItemPacket,
-    EntityEventPacket, HurtArmorPacket, LevelEventPacket, LoginPacket, LoginStatusPacket,
-    MessagePacket, MoveEntityPacketPosRot, MovePlayerPacket, Packet, PlayerActionPacket,
-    PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket,
-    RemoveEntityPacket, RemovePlayerPacket, RequestChunkPacket, RespawnPacket, SendInventoryPacket,
-    SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket,
-    SetTimePacket, SignUpdatePacket, StartGamePacket, TakeItemEntityPacket, TileEventPacket,
+    EntityEventPacket, ExplodePacket, HurtArmorPacket, LevelEventPacket, LoginPacket,
+    LoginStatusPacket, MessagePacket, MoveEntityPacketPosRot, MovePlayerPacket, Packet,
+    PlayerActionPacket, PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket,
+    RemoveBlockPacket, RemoveEntityPacket, RemovePlayerPacket, RequestChunkPacket, RespawnPacket,
+    SendInventoryPacket, SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket,
+    SetSpawnPositionPacket, SetTimePacket, SignUpdatePacket, StartGamePacket, TakeItemEntityPacket,
+    TileEventPacket, TilePos,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -4148,4 +4149,97 @@ fn sign_update_and_tile_event_after_login() {
         server_applied,
         "server should apply SignUpdate to its tile entity"
     );
+}
+
+#[test]
+fn client_explode_removes_blocks_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧：客户端世界 + sign(63) 方块（爆炸后被清除）
+    let mut client_level = Level::new();
+    client_level.ensure_chunk(0, 0);
+    client_level.is_client_side = true;
+    client_level.set_tile(1, 64, 2, 63);
+    client_level.set_tile(2, 64, 2, 1);
+
+    server_inst.send_to(
+        2002,
+        &Packet::Explode(ExplodePacket {
+            x: 1.5,
+            y: 64.5,
+            z: 2.5,
+            r: 4.0,
+            to_blow: vec![TilePos { x: 1, y: 64, z: 2 }, TilePos { x: 2, y: 64, z: 2 }],
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.get_tile(1, 64, 2) == 0 && client_level.get_tile(2, 64, 2) == 0 {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "client should clear exploded blocks: t1={} t2={}",
+        client_level.get_tile(1, 64, 2),
+        client_level.get_tile(2, 64, 2)
+    );
+    assert!(client_level.item_entities.is_empty(), "客户端不落物");
 }

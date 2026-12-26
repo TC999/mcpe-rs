@@ -2,7 +2,7 @@
 //!
 //! PORT-WORLD-044（章程 S1）：启动窗口 + wgpu + 世界主循环。
 //! 无图形环境时退化为 headless 冒烟运行（跑 N tick 后退出）。
-//! PORT-NET-117（阶段 4c）：`--connect` headless 联机入口。
+//! PORT-NET-117（阶段 4c）：`--connect` 联机入口；PORT-NET-121：默认窗口联机模式（`--headless` 时 headless）。
 
 use std::process::ExitCode;
 
@@ -13,19 +13,19 @@ fn next_arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+/// 解析 `--connect <host:port>`（缺省/格式错误返回 None）。
+fn connect_target(args: &[String]) -> Option<(String, u16)> {
+    let addr = next_arg(args, "--connect")?;
+    let (host, port_str) = addr.rsplit_once(':')?;
+    let port = port_str.parse::<u16>().ok()?;
+    Some((host.to_string(), port))
+}
+
 /// `--connect <host:port> [--name NAME] [--guid N] [--ticks N]`：headless 联机入口（PORT-NET-117）。
 /// 每轮 `session.tick` 驱动 `peer.update` → `run_events` → flush；`--ticks` 为轮数（缺省无限）。
 fn run_connect(args: &[String]) -> ExitCode {
-    let Some(addr) = next_arg(args, "--connect") else {
+    let Some((host, port)) = connect_target(args) else {
         eprintln!("--connect requires host:port");
-        return ExitCode::from(2);
-    };
-    let Some((host, port_str)) = addr.rsplit_once(':') else {
-        eprintln!("--connect requires host:port");
-        return ExitCode::from(2);
-    };
-    let Ok(port) = port_str.parse::<u16>() else {
-        eprintln!("invalid port: {port_str}");
         return ExitCode::from(2);
     };
     let name = next_arg(args, "--name").unwrap_or("Steve").to_string();
@@ -36,7 +36,7 @@ fn run_connect(args: &[String]) -> ExitCode {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let Some(mut session) =
-        mc_client::multiplayer::MultiplayerSession::connect(host, port, guid, &name)
+        mc_client::multiplayer::MultiplayerSession::connect(&host, port, guid, &name)
     else {
         eprintln!("failed to start connection to {host}:{port}");
         return ExitCode::FAILURE;
@@ -79,7 +79,31 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--connect") {
-        return run_connect(&args);
+        if args.iter().any(|a| a == "--headless") {
+            return run_connect(&args);
+        }
+        // PORT-NET-121：窗口联机入口（源 Minecraft 主循环 + winit/wgpu）。
+        let Some((host, port)) = connect_target(&args) else {
+            eprintln!("--connect requires host:port");
+            return ExitCode::from(2);
+        };
+        let name = next_arg(&args, "--name").unwrap_or("Steve").to_string();
+        let guid: u64 = next_arg(&args, "--guid")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2002);
+        let Some(session) =
+            mc_client::multiplayer::MultiplayerSession::connect(&host, port, guid, &name)
+        else {
+            eprintln!("failed to start connection to {host}:{port}");
+            return ExitCode::FAILURE;
+        };
+        return match mc_client::play_window::run_session(session) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("窗口启动失败：{e}（可用 --connect ... --headless 运行无窗口模式）");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     // --headless [ticks]：无窗口跑主循环（CI/验收用）

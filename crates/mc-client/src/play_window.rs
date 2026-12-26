@@ -3,7 +3,10 @@
 //! 源 main.cpp 的 win32 消息循环 + EGL 交换链 + Minecraft::tick/render 编排。
 //! 本模块负责 GPU 与窗口的生命周期；游戏逻辑全在 play::PlayApp。
 
-use crate::play::{ortho_matrix, Camera, ChunkMeshEntry, PlayApp, Renderer};
+use crate::multiplayer::MultiplayerSession;
+use crate::play::{
+    build_remote_meshes, ortho_matrix, Camera, ChunkMeshEntry, FrameClock, PlayApp, Renderer,
+};
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
 use mc_render::transform::mul;
@@ -328,6 +331,229 @@ impl PlatformApp for WindowApp {
     }
 }
 
+/// 联机窗口应用（PORT-NET-121）：源 `Minecraft` 主循环的窗口入口 —— 每帧 `runEvents` + 20Hz 世界 tick + 区块渲染。
+///
+/// 差异：本入口复用 `Renderer` 3D 主通道绘制已加载区块（无 HUD/粒子/音效/输入转发；源窗口模式后续补齐）。
+pub struct RemoteWindowApp {
+    session: MultiplayerSession,
+    ctx: Option<SurfaceContext>,
+    renderer: Option<Renderer>,
+    uploaded: Vec<(i32, i32, MeshBuffers)>,
+    pending_close: bool,
+    textures: crate::textures::Textures,
+    clock: FrameClock,
+    start: std::time::Instant,
+    last_chunk: Option<(i32, i32)>,
+    rebuild_ticks: u32,
+}
+
+impl RemoteWindowApp {
+    /// 用已启动连接的联机会话构造窗口应用。
+    pub fn new(session: MultiplayerSession) -> Self {
+        RemoteWindowApp {
+            session,
+            ctx: None,
+            renderer: None,
+            uploaded: Vec::new(),
+            pending_close: false,
+            textures: crate::textures::Textures::load_default(),
+            clock: FrameClock::new(),
+            start: std::time::Instant::now(),
+            last_chunk: None,
+            rebuild_ticks: 0,
+        }
+    }
+
+    fn local_player_pos(&self) -> Option<(f32, f32, f32)> {
+        let level = self.session.level()?;
+        let id = self.session.client.local_player_entity_id?;
+        level
+            .entities
+            .iter()
+            .find(|p| p.mob.entity.entity_id == id)
+            .map(|p| (p.mob.entity.x, p.mob.entity.y, p.mob.entity.z))
+    }
+
+    /// 一帧：源 `Minecraft::update` 的每帧 `raknetInstance->runEvents(netCallback)` + 20Hz 世界 tick；
+    /// 玩家跨区块或每 20 tick 重建已加载区块网格（源 LevelRenderer 的脏区块重建；本入口以周期近似 ChunkData 到达）。
+    fn update(&mut self) {
+        let now_ms = self.start.elapsed().as_millis() as u64;
+        self.session.tick(now_ms);
+        let ticks = self.clock.poll_ticks();
+        for _ in 0..ticks {
+            self.session.tick_level();
+        }
+        let Some((px, _py, pz)) = self.local_player_pos() else {
+            return;
+        };
+        let pcx = mc_core::mth::floor(px) >> 4;
+        let pcz = mc_core::mth::floor(pz) >> 4;
+        self.rebuild_ticks = self.rebuild_ticks.saturating_add(ticks);
+        let moved = self.last_chunk != Some((pcx, pcz));
+        let periodic = self.rebuild_ticks >= 20;
+        if !moved && !periodic && !self.uploaded.is_empty() {
+            return;
+        }
+        self.last_chunk = Some((pcx, pcz));
+        self.rebuild_ticks = 0;
+        let Some(ctx) = &self.ctx else {
+            return;
+        };
+        let Some(level) = self.session.level() else {
+            return;
+        };
+        let meshes = build_remote_meshes(level, pcx, pcz);
+        self.uploaded.clear();
+        for e in &meshes {
+            let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+            self.uploaded.push((e.cx, e.cz, buffers));
+        }
+    }
+
+    fn render_frame(&mut self, window: &Arc<Window>) {
+        // 相机取本地玩家（源 `_levelGenerated` 的 `cameraTargetPlayer = player`）
+        let cam = self.session.level().and_then(|level| {
+            let id = self.session.client.local_player_entity_id?;
+            level
+                .entities
+                .iter()
+                .find(|p| p.mob.entity.entity_id == id)
+                .map(Camera::from_player)
+        });
+        let Some(ctx) = &mut self.ctx else {
+            return;
+        };
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        let frame = match ctx.surface.get_current_texture() {
+            Ok(f) => f,
+            Err(_) => return,
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        if let Some(cam) = cam {
+            let aspect =
+                window.inner_size().width.max(1) as f32 / window.inner_size().height.max(1) as f32;
+            let proj = cam.projection(aspect);
+            let view_m = cam.view();
+            let mvp = mul(&proj, &view_m);
+            ctx.gpu.set_mvp(&mvp, &renderer.pipeline);
+        }
+        let mut encoder = ctx
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("mc-remote-frame"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mc-remote-main-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.53,
+                            g: 0.70,
+                            b: 1.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &renderer.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_bind_group(0, &renderer.bind_group, &[]);
+            for layer in 0..3usize {
+                let pipeline = match layer {
+                    1 => &renderer.pipeline.alpha_test,
+                    2 => &renderer.pipeline.blend,
+                    _ => &renderer.pipeline.opaque,
+                };
+                pass.set_pipeline(pipeline);
+                for (_, _, buffers) in &self.uploaded {
+                    if let Some((buf, _len)) = &buffers.layers[layer] {
+                        if buffers.layer_vertices[layer] == 0 {
+                            continue;
+                        }
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw(0..buffers.layer_vertices[layer] as u32, 0..1);
+                    }
+                }
+            }
+        }
+        ctx.gpu.queue.submit(Some(encoder.finish()));
+        frame.present();
+    }
+}
+
+impl PlatformApp for RemoteWindowApp {
+    fn on_window_created(&mut self, window: &Arc<Window>) {
+        let Some(ctx) = SurfaceContext::new(window.clone()) else {
+            eprintln!("无法初始化 GPU（无适配器或驱动缺失）");
+            self.pending_close = true;
+            return;
+        };
+        let size = window.inner_size();
+        let renderer = Renderer::new(
+            &ctx.gpu,
+            size.width.max(1),
+            size.height.max(1),
+            ctx.config.format,
+            &self.textures,
+        );
+        self.ctx = Some(ctx);
+        self.renderer = Some(renderer);
+        self.last_chunk = None;
+    }
+
+    fn on_input(&mut self, event: InputEvent) {
+        match &event {
+            InputEvent::Resize { width, height } => {
+                if let Some(ctx) = &mut self.ctx {
+                    ctx.resize(*width, *height);
+                    if let Some(r) = &mut self.renderer {
+                        r.resize(&ctx.gpu, *width, *height);
+                    }
+                }
+            }
+            InputEvent::CloseRequested => {
+                self.pending_close = true;
+            }
+            InputEvent::Redraw => {
+                self.update();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_redraw(&mut self, window: &Arc<Window>) {
+        if self.pending_close {
+            std::process::exit(0);
+        }
+        if self.ctx.is_none() {
+            return;
+        }
+        self.render_frame(window);
+    }
+}
+
+/// 程序入口（联机窗口模式，PORT-NET-121）：`mcpe-rs --connect <host:port> [--name NAME] [--guid N]`。
+pub fn run_session(session: MultiplayerSession) -> Result<(), winit::error::EventLoopError> {
+    let app = RemoteWindowApp::new(session);
+    mc_platform::window::WindowRunner::new(app).run()
+}
 /// 程序入口（源 main.cpp）。
 pub fn run(seed: Option<i64>) -> Result<(), winit::error::EventLoopError> {
     let app = WindowApp::new(seed.unwrap_or(12345));

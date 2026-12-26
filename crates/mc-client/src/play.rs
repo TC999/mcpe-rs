@@ -742,6 +742,27 @@ impl Game {
     }
 }
 
+/// 联机窗口的区块网格构建（PORT-NET-121）：按玩家所在区块构建视距内已加载区块
+/// （源 `LevelRenderer` 只对已加载区块重建网格；`WorldRender` 复用共享渲染适配）。
+pub fn build_remote_meshes(level: &Level, pcx: i32, pcz: i32) -> Vec<ChunkMeshEntry> {
+    let mut out = Vec::new();
+    let render = WorldRender { level };
+    for cx in (pcx - VIEW_CHUNKS)..=(pcx + VIEW_CHUNKS) {
+        for cz in (pcz - VIEW_CHUNKS)..=(pcz + VIEW_CHUNKS) {
+            if !level.has_chunk(cx, cz) {
+                continue;
+            }
+            let mesh = rebuild_chunk(&render, (cx * 16, 0, cz * 16), (16, 128, 16));
+            out.push(ChunkMeshEntry {
+                cx,
+                cz,
+                mesh,
+                buffers: None,
+            });
+        }
+    }
+    out
+}
 /// GUI 2D 的深度跨度（源 `GameRenderer::setupGuiScreen` 的 `glOrthof(..., 2000, 3000)`）。
 pub const HUD_Z_RANGE: f32 = 2000.0;
 
@@ -1229,4 +1250,21 @@ fn create_depth(ctx: &GpuContext, width: u32, height: u32) -> wgpu::TextureView 
         view_formats: &[],
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+#[cfg(test)]
+mod remote_mesh_tests {
+    use super::*;
+
+    #[test]
+    fn build_remote_meshes_only_includes_loaded_chunks() {
+        let mut level = Level::new();
+        assert!(build_remote_meshes(&level, 0, 0).is_empty());
+        level.ensure_chunk(0, 0);
+        level.set_tile(1, 10, 1, 1);
+        let meshes = build_remote_meshes(&level, 0, 0);
+        assert_eq!(meshes.len(), 1);
+        assert_eq!((meshes[0].cx, meshes[0].cz), (0, 0));
+        assert!(meshes[0].buffers.is_none());
+    }
 }

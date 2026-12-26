@@ -32,6 +32,7 @@ pub mod recipes_table;
 pub mod storage;
 pub mod synth;
 pub mod tick_next_tick;
+pub mod tile_door;
 pub mod tile_drop;
 pub mod tile_entity;
 pub mod tile_heavy;

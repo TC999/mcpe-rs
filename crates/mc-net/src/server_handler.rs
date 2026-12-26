@@ -1196,8 +1196,8 @@ impl ServerSideNetworkHandler {
         if tile_id == 95 {
             return;
         }
-        // 源 `if (t && t->use(level, x, y, z, player)) return;`：仅 TNT 方块 use 已移植（PORT-NET-091），
-        // 其余方块（床/箱子/工作台/门等）的 Tile::use 仍未移植 → false（差异登记）。
+        // 源 `if (t && t->use(level, x, y, z, player)) return;`：TNT 方块（PORT-NET-091）与门（PORT-NET-100）
+        // 的 Tile::use 已移植；其余方块（床/箱子/工作台等）仍未移植 → false（差异登记）。
         if tile_id == mc_world::tile_tnt::TNT_TILE_ID {
             let before_tnt = level.primed_tnts.len();
             if mc_world::tile_tnt::use_tile(level, x, y, z, idx, random) {
@@ -1205,6 +1205,31 @@ impl ServerSideNetworkHandler {
                 // 随后 setTile(0) → tileChanged 广播 UpdateBlockPacket（后）。
                 self.announce_new_primed_tnts(level, before_tnt, sink);
                 self.tile_changed(level, x, y, z, sink);
+                return;
+            }
+        }
+        // 源 `if (t && t->use(level, x, y, z, player)) return;`：DoorTile::use（PORT-NET-100）
+        if tile_id == mc_world::tile_door::DOOR_WOOD_ID as i32
+            || tile_id == mc_world::tile_door::DOOR_IRON_ID as i32
+        {
+            let (handled, changed, play_sound) = mc_world::tile_door::use_tile(level, x, y, z);
+            if handled {
+                // 源 setData → tileUpdated → tileChanged（UpdateBlockPacket，坐标=写入的下格）
+                if let Some((cx, cy, cz)) = changed {
+                    self.tile_changed(level, cx, cy, cz, sink);
+                }
+                // 源 levelEvent(player, SOUND_OPEN_DOOR, x, y, z, 0)：原始使用坐标；仅木门
+                if play_sound {
+                    self.level_event(
+                        Some(level.entities[idx].owner),
+                        mc_world::tile_door::SOUND_OPEN_DOOR,
+                        x,
+                        y,
+                        z,
+                        0,
+                        sink,
+                    );
+                }
                 return;
             }
         }
@@ -5327,5 +5352,101 @@ mod tests {
             (add.xa(), add.ya(), add.za())
         );
         assert_eq!(sink.except, vec![(7, Packet::Interact(attack))]);
+    }
+
+    #[test]
+    fn server_use_item_on_door_toggles_and_broadcasts_tile_and_sound() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.owner = 0x7777;
+        level.add_player(p);
+        level.set_tile_and_data(4, 64, 4, mc_world::tile_door::DOOR_WOOD_ID as i32, 0);
+        level.set_tile_and_data(4, 65, 4, mc_world::tile_door::DOOR_WOOD_ID as i32, 8);
+        let pkt = UseItemPacket {
+            x: 4,
+            y: 64,
+            z: 4,
+            face: 1,
+            click_x: 0.5,
+            click_y: 0.5,
+            click_z: 0.5,
+            entity_id: 50,
+            item_id: 0,
+            item_data: 0,
+            item: ItemInstance::null(),
+        };
+        let mut sink = RecordSink::new();
+        // 木门使用：setData → UpdateBlock（下格）；levelEvent(SOUND_OPEN_DOOR) → LevelEvent
+        h.handle_use_item(
+            Some(&mut level),
+            &pkt,
+            false,
+            &mut Random::new(0),
+            &mut sink,
+        );
+        assert_eq!(level.get_data(4, 64, 4), 4, "门打开");
+        assert_eq!(sink.all.len(), 1);
+        match &sink.all[0] {
+            Packet::UpdateBlock(u) => {
+                assert_eq!(
+                    (u.x, u.z, u.y, u.block_id, u.block_data),
+                    (4, 4, 64, mc_world::tile_door::DOOR_WOOD_ID, 4)
+                );
+            }
+            other => panic!("expected UpdateBlock, got {other:?}"),
+        }
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 0x7777, "source=player.owner");
+        match &sink.except[0].1 {
+            Packet::LevelEvent(e) => {
+                assert_eq!((e.event_id, e.x, e.y, e.z, e.data), (1003, 4, 64, 4, 0));
+            }
+            other => panic!("expected LevelEvent, got {other:?}"),
+        }
+        // 从上格使用：UpdateBlock 写向下格 (4,64,4)；LevelEvent 坐标=使用时坐标 (4,65,4)
+        sink.all.clear();
+        sink.except.clear();
+        h.handle_use_item(
+            Some(&mut level),
+            &UseItemPacket {
+                y: 65,
+                ..pkt.clone()
+            },
+            false,
+            &mut Random::new(0),
+            &mut sink,
+        );
+        assert_eq!(level.get_data(4, 64, 4), 0, "门关闭");
+        assert_eq!(sink.all.len(), 1);
+        match &sink.all[0] {
+            Packet::UpdateBlock(u) => {
+                assert_eq!((u.x, u.z, u.y, u.block_data), (4, 4, 64, 0));
+            }
+            other => panic!("expected UpdateBlock, got {other:?}"),
+        }
+        match &sink.except[0].1 {
+            Packet::LevelEvent(e) => {
+                assert_eq!((e.event_id, e.x, e.y, e.z, e.data), (1003, 4, 65, 4, 0));
+            }
+            other => panic!("expected LevelEvent, got {other:?}"),
+        }
+        // 铁门：handled=true 但无切换、无包
+        sink.all.clear();
+        sink.except.clear();
+        level.set_tile_and_data(4, 64, 4, mc_world::tile_door::DOOR_IRON_ID as i32, 0);
+        level.set_tile_and_data(4, 65, 4, mc_world::tile_door::DOOR_IRON_ID as i32, 8);
+        h.handle_use_item(
+            Some(&mut level),
+            &pkt,
+            false,
+            &mut Random::new(0),
+            &mut sink,
+        );
+        assert_eq!(level.get_data(4, 64, 4), 0);
+        assert!(sink.all.is_empty());
+        assert!(sink.except.is_empty());
     }
 }

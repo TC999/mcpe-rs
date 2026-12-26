@@ -7,6 +7,7 @@
 use super::EntityIdCounter;
 use super::{Mob, MobLevel};
 use crate::entity::synched::DataValue;
+use crate::level::Level;
 use mc_core::random::Random;
 
 /// 源 MobTypes（EntityTypes.h:38-54）。
@@ -35,6 +36,8 @@ pub const PORKCHOP_RAW_ID: i32 = 319;
 pub const SHEEP_CLOTH_ID: i32 = 35;
 /// 源 `Sheep::DATA_WOOL_ID`（Sheep.h:25）：char 低 4 位颜色、0x10 剪毛标志。
 pub const DATA_WOOL_ID: i32 = 16;
+/// 源 `Item::shears`（Item.cpp:275 `new ShearsItem(103)`，id = 103 + 256；与 item_table `Shears` 一致）。
+pub const SHEARS_ITEM_ID: i32 = 359;
 
 /// 子类行为数据表（源各类 get* 覆写的静态快照）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -492,6 +495,44 @@ pub fn spawn_sheep(counter: &EntityIdCounter, random: &mut Random) -> Mob {
     // 源 Sheep 构造（Sheep.cpp:36）：`entityData.define(DATA_WOOL_ID, (char) 0)`（颜色/剪毛共用）
     m.entity_data.define(DATA_WOOL_ID, DataValue::Byte(0));
     m
+}
+
+/// 源 `Sheep::interact(Player*)`（Sheep.cpp:87-103）。
+///
+/// 手持 `Item::shears(359)` 且未剪毛且非 baby：
+/// - 非客户端：`setSheared(true)`；`count = 1 + random.nextInt(3)` 个 `spawnAtLocation(ItemInstance(cloth,1,getColor()), 1)`
+///   （每个 ItemEntity 再 `yd += nextFloat()*0.05`、`xd += (nextFloat()-nextFloat())*0.1`、`zd += 同类*0.1`）；
+/// - 无论客户端与否：`item->hurt(1)`；
+/// - 始终返回 `super::interact`（Animal/Entity 基类 false）。
+///
+/// `random` 为源 `Mob::random` 成员 → 使用 `mob.random`（借出后归还）。
+/// 差异：baby 标志（`isBaby()`）未建模 → 视为非 baby；`DyePowderItem::interactEnemy`（染羊）未移植。
+pub fn sheep_interact(level: &mut Level, mob: &mut Mob, player_idx: usize) -> bool {
+    let Some(mut item) = level.entities[player_idx].inventory.get_selected() else {
+        return false;
+    };
+    if item.id != SHEARS_ITEM_ID || mob.sheep_is_sheared() {
+        return false;
+    }
+    if !level.is_client_side {
+        mob.sheep_set_sheared(true);
+        let color = mob.sheep_color();
+        let (x, y, z) = (mob.entity.x, mob.entity.y, mob.entity.z);
+        let mut rng = std::mem::replace(&mut mob.random, Random::new(0));
+        let count = 1 + rng.next_int_bounded(3);
+        for _ in 0..count {
+            let idx = level.spawn_item(x, y + 1.0, z, SHEEP_CLOTH_ID, 1, color, &mut rng);
+            let e = &mut level.item_entities[idx];
+            e.throw_time = 10;
+            e.entity.yd += rng.next_float() * 0.05;
+            e.entity.xd += (rng.next_float() - rng.next_float()) * 0.1;
+            e.entity.zd += (rng.next_float() - rng.next_float()) * 0.1;
+        }
+        mob.random = rng;
+    }
+    item.hurt(1);
+    level.entities[player_idx].set_carried_item(Some(item));
+    false
 }
 
 /// 源 dropDeathLoot 分发（各覆写的物品生成序列）。level.spawn_at_location 收集。

@@ -1,12 +1,17 @@
 //! Monster/Animal kinds golden 测试（PORT-WORLD-039）：构造覆写 + 行为 + 变异。
 
+use mc_core::nbt::Tag;
 use mc_core::random::Random;
 use mc_world::entity::mob::kinds::{
     mob_types, spawn_pig, spawn_zombie, ANIMAL_AMBIENT_INTERVAL, ANIMAL_FLEE_TICKS, FEATHER_ID,
     MONSTER_BASE_ATTACK_DAMAGE, PIG_BEHAVIOR, PORKCHOP_RAW_ID, ZOMBIE_BEHAVIOR,
 };
+use mc_world::entity::mob::player::Player;
 use mc_world::entity::mob::{Mob, MobLevel};
 use mc_world::entity::EntityIdCounter;
+use mc_world::item_instance::ItemInstance;
+use mc_world::level::Level;
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 struct RecLevel {
@@ -465,4 +470,109 @@ fn sheep_drop_death_loot_cloth_unless_sheared() {
     // getDeathLoot 快照 = cloth
     assert_eq!(SHEEP_BEHAVIOR.death_loot, SHEEP_CLOTH_ID);
     assert_eq!(SHEEP_BEHAVIOR.death_loot, 35);
+}
+
+/// PORT-NET-096：`Sheep::interact`（Sheep.cpp:87-103）手持剪刀剪毛 → cloth×count（速度扰动）+ hurt(1)。
+#[test]
+fn sheep_interact_shears_and_drops_cloth() {
+    let mut level = Level::new();
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(1);
+    let player = Player::new(&counter, &mut rng, false, (0, 64, 0));
+    level.add_player(player);
+    level.entities[0]
+        .inventory
+        .base
+        .set_item(40, Some(&ItemInstance::new(359, 1, 0)));
+    assert!(level.entities[0].inventory.move_to_selected_slot(40, false));
+    let mut sheep = spawn_with(spawn_sheep);
+    sheep.entity.set_pos(2.5, 64.0, 2.5);
+    sheep.random = Random::new(7);
+    assert!(!sheep.sheep_is_sheared());
+    let ret = mc_world::entity::mob::kinds::sheep_interact(&mut level, &mut sheep, 0);
+    assert!(!ret, "源返回 super::interact = false");
+    assert!(sheep.sheep_is_sheared());
+    assert!(
+        (1..=3).contains(&level.item_entities.len()),
+        "count = 1 + nextInt(3): {}",
+        level.item_entities.len()
+    );
+    for it in &level.item_entities {
+        assert_eq!(it.item.id, 35);
+        assert_eq!(it.item.count, 1);
+        assert_eq!(it.item.aux_value, 0);
+        assert_eq!(it.throw_time, 10);
+        assert_eq!((it.entity.x, it.entity.y, it.entity.z), (2.5, 65.0, 2.5));
+    }
+    assert_eq!(
+        level.entities[0]
+            .inventory
+            .get_selected()
+            .unwrap()
+            .aux_value,
+        1,
+        "shears hurt(1)"
+    );
+    // 已剪毛 → 不生成、不再消耗剪刀
+    let before = level.item_entities.len();
+    let aux = level.entities[0]
+        .inventory
+        .get_selected()
+        .unwrap()
+        .aux_value;
+    assert!(!mc_world::entity::mob::kinds::sheep_interact(
+        &mut level, &mut sheep, 0
+    ));
+    assert_eq!(level.item_entities.len(), before);
+    assert_eq!(
+        level.entities[0]
+            .inventory
+            .get_selected()
+            .unwrap()
+            .aux_value,
+        aux
+    );
+}
+
+/// PORT-NET-096：非剪刀 → 无剪毛副作用。
+#[test]
+fn sheep_interact_requires_shears() {
+    let mut level = Level::new();
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(1);
+    let player = Player::new(&counter, &mut rng, false, (0, 64, 0));
+    level.add_player(player);
+    level.entities[0]
+        .inventory
+        .base
+        .set_item(40, Some(&ItemInstance::new(3, 1, 0)));
+    assert!(level.entities[0].inventory.move_to_selected_slot(40, false));
+    let mut sheep = spawn_with(spawn_sheep);
+    assert!(!mc_world::entity::mob::kinds::sheep_interact(
+        &mut level, &mut sheep, 0
+    ));
+    assert!(!sheep.sheep_is_sheared());
+    assert!(level.item_entities.is_empty());
+}
+
+/// PORT-NET-096：`Sheep` NBT `Sheared`/`Color`（Sheep.cpp:108-120）。
+#[test]
+fn sheep_nbt_roundtrip_sheared_and_color() {
+    let mut s = spawn_with(spawn_sheep);
+    s.sheep_set_color(5);
+    s.sheep_set_sheared(true);
+    let mut tag = BTreeMap::new();
+    s.add_additional_save_data(&mut tag);
+    assert_eq!(tag.get("Sheared"), Some(&Tag::Byte(1)));
+    assert_eq!(tag.get("Color"), Some(&Tag::Byte(5)));
+    let mut loaded = spawn_with(spawn_sheep);
+    loaded.read_additional_save_data(&tag);
+    assert!(loaded.sheep_is_sheared());
+    assert_eq!(loaded.sheep_color(), 5);
+    // 非羊不写这两个字段
+    let pig = spawn_with(spawn_pig);
+    let mut pig_tag = BTreeMap::new();
+    pig.add_additional_save_data(&mut pig_tag);
+    assert!(!pig_tag.contains_key("Sheared"));
+    assert!(!pig_tag.contains_key("Color"));
 }

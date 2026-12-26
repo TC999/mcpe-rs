@@ -637,6 +637,15 @@ impl Mob {
             "AttackTime".to_string(),
             Tag::Short(self.attack_time as i16),
         );
+        // 源 Sheep::addAdditionalSaveData（Sheep.cpp:108-113）：putBoolean("Sheared") + putByte("Color")
+        // （Tag 无 Boolean → 以 Byte 0/1 表达，差异登记）
+        if self.entity.entity_type == kinds::mob_types::SHEEP {
+            entity_tag.insert(
+                "Sheared".to_string(),
+                Tag::Byte(self.sheep_is_sheared() as i8),
+            );
+            entity_tag.insert("Color".to_string(), Tag::Byte(self.sheep_color() as i8));
+        }
     }
 
     /// 源 readAdditionalSaveData(tag)（:662-670）。
@@ -652,6 +661,15 @@ impl Mob {
         }
         if let Some(Tag::Short(v)) = tag.get("AttackTime") {
             self.attack_time = *v as i32;
+        }
+        // 源 Sheep::readAdditionalSaveData（Sheep.cpp:115-120）
+        if self.entity.entity_type == kinds::mob_types::SHEEP {
+            if let Some(Tag::Byte(v)) = tag.get("Sheared") {
+                self.sheep_set_sheared(*v != 0);
+            }
+            if let Some(Tag::Byte(v)) = tag.get("Color") {
+                self.sheep_set_color(*v as i32);
+            }
         }
     }
 }

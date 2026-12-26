@@ -961,9 +961,11 @@ impl ServerSideNetworkHandler {
     ///   目标 ItemEntity：`Entity::hurt(dmg)`（仅 markHurt，源基类同）；
     ///   `item != NULL && target->isMob() && abilities.instabuild != true` → `item.hurt_enemy()` 写回 aux，
     ///   `count <= 0` → `clearSlot(inventory.selected)`；
-    /// - `GameMode::interact` → `player->interact(entity)`：`entity->interact(this)`（Cow/Pig/Sheep/
-    ///   HangingEntity/PigZombie/TripodCamera 覆写）未移植 → 等价 false；`item->interactEnemy(mob)`
-    ///   （Item::interactEnemy 虚拟）未移植 → 无效果（差异登记；count<=0 clear 分支不可达）；
+    /// - `GameMode::interact` → `player->interact(entity)`（Player.cpp:696-706）：`entity->interact(this)`
+    ///   仅 `Sheep::interact`（剪毛）已移植；Pig/PigZombie 显式 false、Cow 委托基类 false、
+    ///   Player/ItemEntity 为 `Entity::interact` 基类 false → 无副作用。若未 true，则
+    ///   `item->interactEnemy((Mob*)entity)`（Item 基类空；`DyePowderItem` 染羊未移植）→ 仅
+    ///   `item->count <= 0` 清选中槽；
     /// - `getEntity` 统一表 → Rust：src 必须在 players 表；target 按 players→mobs→item_entities 查找；
     /// - `redistributePacket(packet, source)` → `send_except(packet.clone(), source)`（src&&entity&&src-is-player
     ///   成立时必然执行，即使 action 不是 Attack/Interact）。
@@ -975,6 +977,7 @@ impl ServerSideNetworkHandler {
         sink: &mut dyn ServerPacketSink,
         random: &mut Random,
     ) {
+        #[derive(Clone, Copy)]
         enum Target {
             Player(usize),
             Mob(usize),
@@ -1083,8 +1086,28 @@ impl ServerSideNetworkHandler {
         if packet.action == crate::packet::interact::INTERACT {
             // 源 `player->swing(); minecraft->gameMode->interact(player, entity);`
             level.entities[src_idx].mob.swing();
-            // 源 `player->interact(entity)`：`entity->interact(this)` 与 `item->interactEnemy(mob)` 未移植
-            // → 等价仅 swing（差异登记）。
+            // 源 `Player::interact(entity)`（Player.cpp:696-706）：
+            // `if (entity->interact(this)) return;` → 仅 `Sheep::interact`（剪毛）已移植；
+            // 随后 `item != NULL && entity->isMob()` → `item->interactEnemy(mob)`（Item 基类空；
+            // DyePowderItem 染羊未移植）→ `item->count <= 0` 清选中槽。
+            match target {
+                Target::Mob(mi) => {
+                    let mut mob = level.mobs[mi].clone();
+                    if mob.entity.entity_type == mc_world::entity::mob::kinds::mob_types::SHEEP {
+                        // Sheep::interact 恒返回 super::interact(false)，但仍执行剪毛副作用
+                        mc_world::entity::mob::kinds::sheep_interact(level, &mut mob, src_idx);
+                    }
+                    level.mobs[mi] = mob;
+                    if let Some(item) = level.entities[src_idx].inventory.get_selected() {
+                        if item.count <= 0 {
+                            let sel = level.entities[src_idx].inventory.selected;
+                            level.entities[src_idx].inventory.base.clear_slot(sel);
+                        }
+                    }
+                }
+                // Entity::interact 基类 false（Player/ItemEntity 无覆写）→ 仅 swing
+                Target::Player(_) | Target::Item(_) => {}
+            }
         }
         // 源 `redistributePacket(packet, source);`
         sink.send_except(Packet::Interact(packet.clone()), source);
@@ -4954,5 +4977,115 @@ mod tests {
             .expect("AddEntity for FallingTile");
         assert_eq!((pkt.type_, pkt.data), (66, -12));
         assert_eq!((pkt.x, pkt.y, pkt.z), (8.5, 70.5, 8.5));
+    }
+
+    #[test]
+    fn handle_interact_shears_sheep_with_shears_and_forwards() {
+        use crate::packet::interact;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut a = make_player(11, "Alex");
+        a.mob.entity.entity_id = 50;
+        a.mob.entity.set_pos(2.5, 64.0, 2.5);
+        level.add_player(a);
+        level.entities[0]
+            .inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(359, 1, 0)));
+        assert!(level.entities[0].inventory.move_to_selected_slot(40, false));
+        let mut sheep =
+            mc_world::entity::mob::kinds::spawn_sheep(&EntityIdCounter::new(), &mut Random::new(3));
+        sheep.entity.entity_id = 201;
+        sheep.entity.set_pos(2.5, 64.0, 2.5);
+        sheep.random = Random::new(7);
+        level.add_mob(sheep);
+        let mut pig =
+            mc_world::entity::mob::kinds::spawn_pig(&EntityIdCounter::new(), &mut Random::new(4));
+        pig.entity.entity_id = 202;
+        level.add_mob(pig);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(6);
+        let inter = InteractPacket {
+            action: interact::INTERACT,
+            source_id: 50,
+            target_id: 201,
+        };
+        // level 缺失 -> no-op
+        h.handle_interact(None, 7, &inter, &mut sink, &mut rng);
+        assert!(!level.mobs[0].sheep_is_sheared());
+        // 目标 Player -> Entity::interact 基类 false，仅 swing + 转发
+        sink.except.clear();
+        sink.all.clear();
+        h.handle_interact(
+            Some(&mut level),
+            7,
+            &InteractPacket {
+                target_id: 50,
+                ..inter.clone()
+            },
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(
+            sink.except,
+            vec![(
+                7,
+                Packet::Interact(InteractPacket {
+                    target_id: 50,
+                    ..inter.clone()
+                })
+            )]
+        );
+        assert!(sink.all.is_empty());
+        // 命中羊：剪毛 → cloth×count（throwTime=10）；剪刀 hurt(1)；仅转发
+        sink.except.clear();
+        h.handle_interact(Some(&mut level), 7, &inter, &mut sink, &mut rng);
+        assert!(level.mobs[0].sheep_is_sheared());
+        assert!((1..=3).contains(&level.item_entities.len()));
+        for it in &level.item_entities {
+            assert_eq!(it.item.id, 35);
+            assert_eq!(it.item.count, 1);
+            assert_eq!(it.throw_time, 10);
+        }
+        assert_eq!(
+            level.entities[0]
+                .inventory
+                .get_selected()
+                .unwrap()
+                .aux_value,
+            1,
+            "shears hurt(1)"
+        );
+        assert!(sink.all.is_empty());
+        assert_eq!(sink.except, vec![(7, Packet::Interact(inter.clone()))]);
+        // 已剪毛再次交互：不再掉落/消耗
+        let before = level.item_entities.len();
+        let aux = level.entities[0]
+            .inventory
+            .get_selected()
+            .unwrap()
+            .aux_value;
+        sink.except.clear();
+        h.handle_interact(Some(&mut level), 7, &inter, &mut sink, &mut rng);
+        assert_eq!(level.item_entities.len(), before);
+        assert_eq!(
+            level.entities[0]
+                .inventory
+                .get_selected()
+                .unwrap()
+                .aux_value,
+            aux
+        );
+        assert_eq!(sink.except.len(), 1);
+        // Pig::interact 显式 false → 无副作用，仅转发
+        sink.except.clear();
+        let pig_inter = InteractPacket {
+            action: interact::INTERACT,
+            source_id: 50,
+            target_id: 202,
+        };
+        h.handle_interact(Some(&mut level), 7, &pig_inter, &mut sink, &mut rng);
+        assert_eq!(level.item_entities.len(), before);
+        assert_eq!(sink.except, vec![(7, Packet::Interact(pig_inter))]);
     }
 }

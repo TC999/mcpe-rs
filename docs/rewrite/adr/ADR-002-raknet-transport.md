@@ -84,8 +84,10 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
              - **4b-3c-3c-2（PORT-NET-114，已完成）**：LiquidTileDynamic 8/10 流动 tick（getDepth/getHighest/getSpread/
                getSlopeDistance/trySpreadTo/setStatic；Material 值相等无法区分 water/lava → tile id 集合等价；
                `shouldTick` 20 id 全部实现）；
-         - **4b-3c-4（待开卡）**：`ChunkSource::tick` / tileEntities tick / `tickEntities` 的
-           pendingRemoved 清理；
+         - **4b-3c-4（PORT-NET-115，已完成）**：tileEntities tick（`Level::tick_tile_entities`：Furnace/Chest tick、
+           removed 清理与回写）+ `TileEventPacket` 广播 + `furnace_no_drop`；`ChunkSource::tick` 源
+           `RandomLevelSource::tick()=false` → no-op；pendingRemoved 分表 retain 已有（`_pendingPlayerRemovals`
+           16 tick 延迟为既有差异）；
    - **4c（待开卡）**：客户端联机接入（mc-client 连接/StartGame/ChunkData 应用到 Level）。
 
 ## 后果
@@ -195,5 +197,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 
 - `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_tile_tick` 20/20（+4 LiquidTileDynamic 8/10）、
   `mc-world --lib` 83/83；`cargo test -j 2 -p mc-client` 全绿；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4b-3c-4 验证（PORT-NET-115）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_level` 32/32（+1 Furnace/Chest/removed TE）、
+  `mc-net --lib` 303/303（+2 TileEvent 广播 / tickEntities TE 接线）；`cargo test -j 2 -p mc-client` 全绿；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

@@ -930,3 +930,102 @@ fn tick_tiles_schedules_20_samples_per_chunk_in_bounds() {
     level2.tick();
     assert_ne!(level2.rand_value, before, "Level::tick must run tickTiles");
 }
+
+#[test]
+fn tick_tile_entities_runs_furnace_and_chest_and_removes_removed() {
+    use mc_world::item_instance::ItemInstance;
+    use mc_world::storage::entities_dat::StoredTileEntity;
+
+    // Furnace：铁矿 + 煤 → 点燃（61 → 62），燃料消耗 1，TE 保留。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 61));
+    {
+        let te = level
+            .get_tile_entity_mut(8, 63, 8)
+            .expect("furnace TE created for 61");
+        match te {
+            StoredTileEntity::Furnace(f) => {
+                f.items[0] = ItemInstance::new(15, 1, 0); // iron ore
+                f.items[1] = ItemInstance::new(263, 1, 0); // coal
+            }
+            _ => panic!("expected furnace TE"),
+        }
+    }
+    level.tick_tile_entities();
+    assert_eq!(level.get_tile(8, 63, 8), 62, "furnace 61 → furnace_lit 62");
+    match level.get_tile_entity(8, 63, 8).expect("furnace TE kept") {
+        StoredTileEntity::Furnace(f) => {
+            assert!(f.is_lit(), "lit_time > 0");
+            assert!(f.items[1].is_null(), "coal consumed by 1 → null slot");
+            assert_eq!(f.items[0].id, 15, "ingredient remains until burned");
+        }
+        _ => panic!("expected furnace TE"),
+    }
+
+    // 熄灭 + noDrop：lit_time=1、无燃料无原料 → set_lit(false) 62 → 61；内容物不掉落（furnace_no_drop）。
+    {
+        let te = level.get_tile_entity_mut(8, 63, 8).unwrap();
+        match te {
+            StoredTileEntity::Furnace(f) => {
+                f.lit_time = 1;
+                f.items[0] = ItemInstance::null();
+                f.items[1] = ItemInstance::null();
+                f.items[2] = ItemInstance::new(265, 1, 0); // iron ingot in result slot
+            }
+            _ => panic!("expected furnace TE"),
+        }
+    }
+    level.tick_tile_entities();
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        61,
+        "furnace_lit → furnace when fuel gone"
+    );
+    match level.get_tile_entity(8, 63, 8).expect("furnace TE kept") {
+        StoredTileEntity::Furnace(f) => {
+            assert!(!f.is_lit());
+            assert_eq!(f.items[2].id, 265, "result slot preserved (noDrop)");
+        }
+        _ => panic!("expected furnace TE"),
+    }
+    assert!(
+        level.item_entities.is_empty(),
+        "setLit noDrop suppresses drops"
+    );
+
+    // Chest：openCount=1（玩家开箱）→ openness 每 tick +0.1；80 tick 发一次 tileEvent(1, openCount)。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(2, 63, 2, 54));
+    match level.get_tile_entity_mut(2, 63, 2).expect("chest TE") {
+        StoredTileEntity::Chest(c) => c.open_count = 1,
+        _ => panic!("expected chest TE"),
+    }
+    for _ in 0..80 {
+        level.tick_tile_entities();
+    }
+    assert_eq!(
+        level.pending_tile_events,
+        vec![(2, 63, 2, 1, 1)],
+        "EVENT_SET_OPEN_COUNT every 4s"
+    );
+    match level.get_tile_entity(2, 63, 2).unwrap() {
+        StoredTileEntity::Chest(c) => assert_eq!(c.openness, 1.0, "openness clamped to 1"),
+        _ => panic!("expected chest TE"),
+    }
+
+    // removed TE → 从区块 map 移除，不再 tick。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(3, 63, 3, 54));
+    {
+        let te = level.get_tile_entity_mut(3, 63, 3).unwrap();
+        te.base_mut().removed = true;
+    }
+    level.tick_tile_entities();
+    assert!(
+        level.get_tile_entity(3, 63, 3).is_none(),
+        "removed TE erased from chunk"
+    );
+}

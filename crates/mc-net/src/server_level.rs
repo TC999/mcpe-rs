@@ -14,7 +14,7 @@ use mc_world::level::{Level, TICKS_PER_DAY};
 
 use crate::client_handler::ALL_PLAYERS_SLEEPING;
 use crate::packet::{
-    LevelEventPacket, Packet, SetEntityDataPacket, SetHealthPacket, SetTimePacket,
+    LevelEventPacket, Packet, SetEntityDataPacket, SetHealthPacket, SetTimePacket, TileEventPacket,
     UpdateBlockPacket,
 };
 use crate::server_handler::ServerPacketSink;
@@ -145,6 +145,13 @@ impl ServerLevel {
         server_players: &mut HashMap<u64, ServerPlayer>,
         sink: &mut dyn ServerPacketSink,
     ) {
+        // 源 `Level::tickEntities`（tileEntities 段）的 `ChestTileEntity::tick` → `level->tileEvent(x,y,z,1,openCount)`
+        // → ServerSideNetworkHandler::tileEvent → `TileEventPacket` 广播（PORT-NET-115）。
+        // Rust 在 tickEntities 阶段记录到 `level.pending_tile_events`，此处广播并清空
+        // （源 TE tick 在 tickEntities、level.tick 之前 → 广播先于 Level::tick 的 SetTime 等）。
+        for (x, y, z, b0, b1) in std::mem::take(&mut level.pending_tile_events) {
+            sink.send_all(Packet::TileEvent(TileEventPacket { x, y, z, b0, b1 }));
+        }
         // 源 `super::tick()`（Level::tick）。
         // 源 Level::tick 开头的 MobSpawner 段（Level.cpp:185-195；time 尚未 +1）。
         level.tick_mob_spawner();
@@ -420,6 +427,53 @@ mod tests {
         assert!(
             level.tick_tile_changes.is_empty(),
             "changes cleared after broadcast"
+        );
+    }
+
+    #[test]
+    fn tick_broadcasts_pending_tile_events() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        level.pending_tile_events.push((1, 2, 3, 1, 5));
+        let mut server_level = ServerLevel::new();
+        let mut server_players = HashMap::new();
+        let mut sink = RecordSink::default();
+        server_level.tick(&mut level, &mut server_players, &mut sink);
+        assert!(
+            sink.all.iter().any(|p| matches!(p, Packet::TileEvent(e)
+                if e.x == 1 && e.y == 2 && e.z == 3 && e.b0 == 1 && e.b1 == 5)),
+            "TileEvent must be broadcast: {:?}",
+            sink.all
+        );
+        assert!(
+            level.pending_tile_events.is_empty(),
+            "tile events cleared after broadcast"
+        );
+    }
+
+    #[test]
+    fn tick_entities_only_runs_tile_entity_ticks() {
+        use mc_world::item_instance::ItemInstance;
+        use mc_world::storage::entities_dat::StoredTileEntity;
+
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile(8, 63, 8, 61));
+        match level.get_tile_entity_mut(8, 63, 8).expect("furnace TE") {
+            StoredTileEntity::Furnace(f) => {
+                f.items[0] = ItemInstance::new(15, 1, 0);
+                f.items[1] = ItemInstance::new(263, 1, 0);
+            }
+            _ => panic!("expected furnace TE"),
+        }
+        let handler = crate::server_handler::ServerSideNetworkHandler::new();
+        let mut sink = RecordSink::default();
+        let mut rng = Random::new(0);
+        handler.tick_entities_only(Some(&mut level), &mut sink, &mut rng);
+        assert_eq!(
+            level.get_tile(8, 63, 8),
+            62,
+            "furnace lit in tickEntities TE segment"
         );
     }
 }

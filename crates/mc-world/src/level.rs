@@ -24,6 +24,7 @@ use crate::pos::Pos;
 use crate::storage::entities_dat::{ChunkEntities, StoredTileEntity};
 use crate::tick_next_tick::TickNextTickData;
 use crate::tile_entity;
+use crate::tile_entity::chest::ChestLevel;
 use crate::tile_table;
 use crate::travel_support::WorldEntityLevel;
 use mc_core::random::Random;
@@ -130,6 +131,11 @@ pub struct Level {
     /// 本 tick `tickTiles` 中 `Tile::tick` 造成的 `set_tile` 变更坐标（源 `setTile` → `tileChanged` 监听；
     /// PORT-NET-110 由 `ServerLevel::tick` 广播 `UpdateBlock` 后清空）。
     pub tick_tile_changes: Vec<(i32, i32, i32)>,
+    /// 源 `Level::tileEvent(x, y, z, b0, b1)`（PORT-NET-115）：TE tick 期间（ChestTileEntity 每 4s 的
+    /// `EVENT_SET_OPEN_COUNT`）记录，`ServerLevel::tick` 取出广播 `TileEventPacket` 并清空。
+    pub pending_tile_events: Vec<(i32, i32, i32, i32, i32)>,
+    /// 源 `FurnaceTile::noDrop` 静态标志（FurnaceTile.cpp:96-99）→ Level 字段：`set_lit` 切换 61/62 期间抑制掉落。
+    pub furnace_no_drop: bool,
     /// 源 Level 的光照更新队列（Level.h:330 _lightUpdates）。
     pub light_updates: Vec<crate::lighting::LightUpdate>,
     /// 源 _maxRecurse（Level.cpp:1790）。
@@ -209,6 +215,8 @@ impl Level {
             mob_spawn_tick: 0,
             rand_value: RAND_VALUE_INIT,
             tick_tile_changes: Vec::new(),
+            pending_tile_events: Vec::new(),
+            furnace_no_drop: false,
             light_updates: Vec::new(),
             max_recurse: 0,
             lights_enabled: true,
@@ -618,8 +626,15 @@ impl Level {
     /// `ItemEntity` 构造的随机消耗顺序与源 ctor 不同（既有差异，PORT-NET-079）。
     fn on_tile_remove(&mut self, x: i32, y: i32, z: i32, tile: i32) {
         match tile {
-            54 | 61 | 62 => {
+            54 => {
                 self.drop_tile_entity_contents(x, y, z, tile);
+                self.remove_tile_entity(x, y, z);
+            }
+            61 | 62 => {
+                // 源 `FurnaceTile::onRemove`：`if (!noDrop) drop...`（`noDrop` 由 `setLit` 置位）。
+                if !self.furnace_no_drop {
+                    self.drop_tile_entity_contents(x, y, z, tile);
+                }
                 self.remove_tile_entity(x, y, z);
             }
             63 | 68 | 247 => {
@@ -944,7 +959,53 @@ impl Level {
         self.tick_mobs(random);
         let explosions = self.tick_primed_tnts(random, mob_level);
         self.tick_falling_tiles();
+        // 源 `Level::tickEntities` 的 tileEntities 段（Level.cpp:1405-1432；PORT-NET-115）
+        self.tick_tile_entities();
         explosions
+    }
+
+    /// 源 `Level::tickEntities` 的 tileEntities 段（Level.cpp:1405-1432）：
+    /// `for te in tileEntities { if (!removed && level != NULL && hasChunkAt(x,y,z)) te->tick();
+    ///   if (removed) { 移除列表项 + chunk.removeTileEntity(x&15,y,z&15) } }`。
+    ///
+    /// Rust：TE 存于各区块 `chunk.entities.tile_entities`（无源全局 `tileEntities`/`pendingTileEntities`
+    /// 列表，既有差异）；遍历键（BTreeMap 顺序；源为插入序，差异登记）。
+    /// dispatch：Furnace → `FurnaceTileEntity::tick`（13 条 `FurnaceRecipes::init()`）；Chest → `ChestTileEntity::tick`；
+    /// Sign 基类 tick 空；NetherReactor tick 未移植（差异登记）。
+    /// 取放：先 `remove` 取出 TE（避免 `&mut self` 冲突），tick 后 `!removed` 回写原位；`removed` → 丢弃
+    /// （= 源 erase + chunk.removeTileEntity）。
+    pub fn tick_tile_entities(&mut self) {
+        let recipes = crate::tile_entity::FurnaceRecipes::init();
+        type TeKey = ((i32, i32), (i32, i32, i32));
+        let keys: Vec<TeKey> = self
+            .chunks
+            .iter()
+            .flat_map(|(ck, c)| c.entities.tile_entities.keys().map(move |lk| (*ck, *lk)))
+            .collect();
+        for (ck, (lx, y, lz)) in keys {
+            let x = ck.0 * 16 + lx;
+            let z = ck.1 * 16 + lz;
+            let Some(mut te) = self
+                .chunks
+                .get_mut(&ck)
+                .and_then(|c| c.entities.tile_entities.remove(&(lx, y, lz)))
+            else {
+                continue;
+            };
+            if !te.is_removed() && self.has_chunk_at(x, y, z) {
+                match &mut te {
+                    StoredTileEntity::Furnace(f) => f.tick(self, &recipes),
+                    StoredTileEntity::Chest(c) => c.tick(self, x, y, z),
+                    // Sign：TileEntity::tick 基类空；NetherReactor：tick 未移植（差异登记）。
+                    _ => {}
+                }
+            }
+            if !te.is_removed() {
+                if let Some(c) = self.chunks.get_mut(&ck) {
+                    c.entities.tile_entities.insert((lx, y, lz), te);
+                }
+            }
+        }
     }
 
     /// 源 `Level::tickEntities` 中 PrimedTnt 的 `Entity::tick`（PrimedTnt.cpp:47-73）。
@@ -2106,4 +2167,60 @@ impl crate::feature::BlockWorld for Level {
     fn can_see_sky(&self, x: i32, y: i32, z: i32) -> bool {
         can_see_sky(self, x, y, z)
     }
+}
+
+// ===== TileEntity tick 所需的 Level 交互钩子（PORT-NET-115 · 4b-3c-4） =====
+
+impl crate::tile_entity::FurnaceLevel for Level {
+    fn is_client_side(&self) -> bool {
+        self.is_client_side
+    }
+
+    /// 源 `FurnaceTile::setLit(bool lit, Level*, x, y, z)`（FurnaceTile.cpp:91-109）：
+    /// `noDrop = true; setTile(lit ? 62 : 61); noDrop = false; setData(data); te->clearRemoved + setTileEntity(te)`。
+    ///
+    /// 差异：源 `noDrop` 为静态（跨 Level）；Rust 以 `Level.furnace_no_drop` 字段承载。源在 `setTile` 前
+    /// `te = getTileEntity(x,y,z)` 并于末尾恢复；`tick_tile_entities` 期间 TE 已从 map 取出（防 `&mut self` 冲突）
+    /// → 此处 `saved` 为 None（`setTile` 的 onPlace 会先建默认 TE），tick 结束时由 `tick_tile_entities`
+    /// 回写更新后的原 TE（终态等价源恢复 `te`）。
+    fn set_lit(&mut self, lit: bool, x: i32, y: i32, z: i32) {
+        let data = self.get_data(x, y, z);
+        let saved = self.get_tile_entity(x, y, z).cloned();
+        self.furnace_no_drop = true;
+        self.set_tile(x, y, z, if lit { 62 } else { 61 });
+        self.furnace_no_drop = false;
+        self.set_data(x, y, z, data);
+        if let Some(mut te) = saved {
+            te.clear_removed();
+            self.set_tile_entity(x, y, z, te);
+        }
+    }
+
+    /// 源 `TileEntity::setChanged()`（TileEntity.cpp:124-130）：`data = level->getData; level->tileEntityChanged(...)`。
+    /// `tileEntityChanged` 只通知 LevelListener（ServerSideNetworkHandler 未覆写）→ 无服务端可观测效果。
+    fn on_changed(&mut self) {}
+}
+
+impl ChestLevel for Level {
+    /// 源 `ChestLevel::isChestAt`：`level->getTile(x,y,z) == Tile::chest->id(54)`。
+    fn is_chest_at(&self, x: i32, y: i32, z: i32) -> bool {
+        self.get_tile(x, y, z) == 54
+    }
+
+    /// 源 `level->getTileEntity(x,y,z)` 邻位箱子指针（大箱子 n/e/w/s 合并）：Rust 返回该处是否为 Chest TE。
+    fn chest_at(&self, x: i32, y: i32, z: i32) -> Option<()> {
+        self.get_tile_entity(x, y, z)
+            .filter(|te| matches!(te, StoredTileEntity::Chest(_)))
+            .map(|_| ())
+    }
+
+    /// 源 `level->tileEvent(x, y, z, ChestTile::EVENT_SET_OPEN_COUNT(=1), openCount)`
+    /// （ChestTileEntity.cpp:173-176）→ ServerSideNetworkHandler::tileEvent → TileEventPacket 广播；
+    /// Rust 记录到 `pending_tile_events`，由 `ServerLevel::tick` 广播并清空。
+    fn tile_event_open_count(&mut self, x: i32, y: i32, z: i32, count: i32) {
+        self.pending_tile_events.push((x, y, z, 1, count));
+    }
+
+    /// 服务端 LevelListener::playSound 默认空（ServerSideNetworkHandler 未覆写）→ no-op。
+    fn play_sound(&mut self, _name: &str) {}
 }

@@ -618,7 +618,8 @@ impl ServerSideNetworkHandler {
                     random,
                 );
             }
-            // 源 :365 oldTile->destroy(level, x, y, z, data)：基类空（TntTile 引燃分支差异登记）。
+            // 源 :365 `oldTile->destroy(level, x, y, z, data)`（Tile::destroy 基类空；TntTile 的 EXPLODE_BIT 引燃，PORT-NET-091）
+            mc_world::tile_tnt::destroy(level, x, y, z, data, random);
         }
     }
 
@@ -921,6 +922,7 @@ impl ServerSideNetworkHandler {
         level: Option<&mut Level>,
         packet: &UseItemPacket,
         is_creative: bool,
+        random: &mut Random,
     ) {
         let Some(level) = level else {
             return;
@@ -938,7 +940,13 @@ impl ServerSideNetworkHandler {
         if tile_id == 95 {
             return;
         }
-        // 源 `if (t && t->use(level, x, y, z, player)) return;`：Tile::use 未移植 → false（差异登记）。
+        // 源 `if (t && t->use(level, x, y, z, player)) return;`：仅 TNT 方块 use 已移植（PORT-NET-091），
+        // 其余方块（床/箱子/工作台/门等）的 Tile::use 仍未移植 → false（差异登记）。
+        if tile_id == mc_world::tile_tnt::TNT_TILE_ID
+            && mc_world::tile_tnt::use_tile(level, x, y, z, idx, random)
+        {
+            return;
+        }
         if packet.item.is_null() {
             return;
         }
@@ -1521,7 +1529,7 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
     fn handle_use_item(&mut self, _source: u64, packet: &UseItemPacket) {
         let level = self.level.as_deref_mut();
         self.handler
-            .handle_use_item(level, packet, self.is_creative);
+            .handle_use_item(level, packet, self.is_creative, &mut self.event_random);
     }
 
     /// 源 `ServerSideNetworkHandler::handle(SendInventoryPacket*)`（:566-579）。
@@ -3761,7 +3769,7 @@ mod tests {
             item: ItemInstance::new(3, 2, 0),
         };
         // level 缺失 -> no-op
-        h.handle_use_item(None, &pkt, false);
+        h.handle_use_item(None, &pkt, false, &mut Random::new(0));
         assert_eq!(level.get_tile(4, 65, 4), 0);
         // entity 未命中 -> no-op
         h.handle_use_item(
@@ -3771,11 +3779,12 @@ mod tests {
                 ..pkt.clone()
             },
             false,
+            &mut Random::new(0),
         );
         assert_eq!(level.get_tile(4, 65, 4), 0);
         // invisible_bedrock(95) -> early return（源 :511）
         level.set_tile(4, 64, 4, 95);
-        h.handle_use_item(Some(&mut level), &pkt, false);
+        h.handle_use_item(Some(&mut level), &pkt, false, &mut Random::new(0));
         assert_eq!(level.get_tile(4, 65, 4), 0, "invisible bedrock guard");
         level.set_tile(4, 64, 4, 0);
         // item null -> return
@@ -3786,6 +3795,7 @@ mod tests {
                 ..pkt.clone()
             },
             false,
+            &mut Random::new(0),
         );
         assert_eq!(level.get_tile(4, 65, 4), 0);
         // 网络路径：read 由 itemId/itemData 构造 item（源 :74-76）
@@ -3807,7 +3817,7 @@ mod tests {
             (3, 1, 0)
         );
         // face != 255: GameMode::useItemOn -> tile (4,65,4) 放置、carried count 2->1 写回
-        h.handle_use_item(Some(&mut level), &read_pkt, false);
+        h.handle_use_item(Some(&mut level), &read_pkt, false, &mut Random::new(0));
         assert_eq!(level.get_tile(4, 65, 4), 3);
         assert_eq!(level.get_tile(4, 64, 4), 0, "clicked block untouched");
         assert_eq!(
@@ -3825,7 +3835,7 @@ mod tests {
             item: ItemInstance::new(3, 1, 0),
             ..pkt.clone()
         };
-        h.handle_use_item(Some(&mut level), &creative_pkt, true);
+        h.handle_use_item(Some(&mut level), &creative_pkt, true, &mut Random::new(0));
         assert_eq!(level.get_tile(5, 65, 4), 3);
         assert_eq!(level.entities[0].inventory.get_selected().unwrap().count, 1);
         // face == 255: aim_direction = (x/32768, y/32768, z/32768)
@@ -3838,7 +3848,7 @@ mod tests {
             item: ItemInstance::new(3, 1, 0),
             ..pkt.clone()
         };
-        h.handle_use_item(Some(&mut level), &aim_pkt, false);
+        h.handle_use_item(Some(&mut level), &aim_pkt, false, &mut Random::new(0));
         assert_eq!(level.entities[0].mob.aim_direction, (0.5, 0.0, -0.5));
     }
 
@@ -4354,5 +4364,109 @@ mod tests {
             p,
             Packet::EntityEvent(e) if e.entity_id == 202 && e.event_id == entity_event::DEATH as u8
         )));
+    }
+
+    #[test]
+    fn server_use_item_on_tnt_with_flint_and_steel_ignites_primed_tnt() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        level.set_tile(4, 64, 4, mc_world::tile_tnt::TNT_TILE_ID);
+        level.entities[0]
+            .inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(259, 1, 0)));
+        assert!(level.entities[0].inventory.move_to_selected_slot(40, false));
+        let pkt = UseItemPacket {
+            x: 4,
+            y: 64,
+            z: 4,
+            face: 1,
+            click_x: 0.5,
+            click_y: 0.5,
+            click_z: 0.5,
+            entity_id: 50,
+            item_id: 259,
+            item_data: 0,
+            item: ItemInstance::new(259, 1, 0),
+        };
+        let mut rng = Random::new(0);
+        h.handle_use_item(Some(&mut level), &pkt, false, &mut rng);
+        assert_eq!(level.get_tile(4, 64, 4), 0, "TNT removed");
+        assert_eq!(level.primed_tnts.len(), 1);
+        assert_eq!(
+            (
+                level.primed_tnts[0].entity.x,
+                level.primed_tnts[0].entity.y,
+                level.primed_tnts[0].entity.z
+            ),
+            (4.5, 64.5, 4.5)
+        );
+        assert_eq!(
+            level.entities[0]
+                .inventory
+                .get_selected()
+                .unwrap()
+                .aux_value,
+            1,
+            "flintAndSteel hurt(1)"
+        );
+        // 非 flintAndSteel → TNT 保留、无 primed_tnt
+        let mut level2 = Level::new();
+        level2.ensure_chunk(0, 0);
+        let mut p2 = make_player(12, "Bob");
+        p2.mob.entity.entity_id = 51;
+        level2.add_player(p2);
+        level2.set_tile(4, 64, 4, mc_world::tile_tnt::TNT_TILE_ID);
+        level2.entities[0]
+            .inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(3, 1, 0)));
+        assert!(level2.entities[0]
+            .inventory
+            .move_to_selected_slot(40, false));
+        let pkt2 = UseItemPacket {
+            entity_id: 51,
+            item: ItemInstance::new(3, 1, 0),
+            ..pkt
+        };
+        h.handle_use_item(Some(&mut level2), &pkt2, false, &mut rng);
+        assert_eq!(level2.get_tile(4, 64, 4), 46);
+        assert!(level2.primed_tnts.is_empty());
+    }
+
+    #[test]
+    fn handle_remove_block_tnt_destroy_hook_ignites_only_with_explode_bit() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        level.add_player(p);
+        level.set_tile_and_data(4, 64, 4, mc_world::tile_tnt::TNT_TILE_ID, 1);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(7);
+        let pkt = RemoveBlockPacket {
+            entity_id: 0,
+            x: 4,
+            y: 64,
+            z: 4,
+        };
+        h.handle_remove_block(Some(&mut level), 11, &pkt, &mut sink, false, &mut rng);
+        assert_eq!(level.get_tile(4, 64, 4), 0);
+        assert_eq!(level.primed_tnts.len(), 1, "data & EXPLODE_BIT → PrimedTnt");
+        // data=0 → 不引燃
+        let mut level2 = Level::new();
+        level2.ensure_chunk(0, 0);
+        let mut p2 = make_player(12, "Bob");
+        p2.mob.entity.entity_id = 51;
+        level2.add_player(p2);
+        level2.set_tile_and_data(4, 64, 4, mc_world::tile_tnt::TNT_TILE_ID, 0);
+        h.handle_remove_block(Some(&mut level2), 12, &pkt, &mut sink, false, &mut rng);
+        assert_eq!(level2.get_tile(4, 64, 4), 0);
+        assert!(level2.primed_tnts.is_empty());
     }
 }

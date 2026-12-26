@@ -1167,7 +1167,9 @@ impl ClientSideNetworkHandler {
         for tp in &packet.to_blow {
             explosion.insert_to_blow(tp.x, tp.y, tp.z);
         }
-        explosion.finalize_explosion(level);
+        // 客户端 `isClientSide=true`：`wasExploded` 分支不执行（无需 Mth::random 消费）
+        let mut rng = Random::new(0);
+        explosion.finalize_explosion(level, &mut rng);
     }
 
     /// 源 `handle(TileEventPacket*)`（ClientSideNetworkHandler.cpp:447-450）：

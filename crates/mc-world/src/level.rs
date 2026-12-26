@@ -81,6 +81,8 @@ pub struct Level {
     pub item_entities: Vec<crate::entity::item::ItemEntity>,
     /// 生物实体（源 Level::entities 中的 Mob）。
     pub mobs: Vec<crate::entity::mob::Mob>,
+    /// 点亮的 TNT 实体（源 Level::entities 中的 PrimedTnt，PORT-NET-091）。
+    pub primed_tnts: Vec<crate::entity::primed_tnt::PrimedTnt>,
     /// 源 levelData.getTime()。
     pub time: i64,
     /// 源 `levelData` 的 spawn 字段（LevelData 默认 128/64/128）。
@@ -155,6 +157,7 @@ impl Level {
             entities: Vec::new(),
             item_entities: Vec::new(),
             mobs: Vec::new(),
+            primed_tnts: Vec::new(),
             time: 0,
             spawn_x: 128,
             spawn_y: 64,
@@ -743,7 +746,12 @@ impl Level {
     }
 
     /// 源 Level::tickEntities（:1330-1380）的 headless 子集：逐实体 tick，跳过 removed。
-    pub fn tick_entities(&mut self, random: &mut Random) {
+    ///
+    /// `mob_level` 供 `PrimedTnt::tick` 的 `level->explode` 副作用注入（源 `Level` 自身即 MobListener；
+    /// Rust 无该回环 → 参数注入，同 PORT-NET-088/089）。
+    /// 差异：源 `entities` 单表按插入序遍历；Rust 按 players → item_entities → mobs → primed_tnts 分表
+    /// （既有分表差异，PORT-NET-091 追加 primed_tnts）。
+    pub fn tick_entities(&mut self, random: &mut Random, mob_level: &mut impl MobLevel) {
         for player in self.entities.iter_mut() {
             if player.mob.entity.removed {
                 continue;
@@ -756,6 +764,30 @@ impl Level {
         }
         self.tick_item_entities(random);
         self.tick_mobs(random);
+        self.tick_primed_tnts(random, mob_level);
+    }
+
+    /// 源 `Level::tickEntities` 中 PrimedTnt 的 `Entity::tick`（PrimedTnt.cpp:47-73）。
+    /// 实体在 tick 内被引燃/爆炸新增时（`TntTile::wasExploded`/`destroy`）追加到列表尾部，
+    /// 由下一 tick 处理（源同表可能本轮继续遍历 → 顺序差异登记）。
+    pub fn tick_primed_tnts(&mut self, random: &mut Random, mob_level: &mut impl MobLevel) {
+        let mut tnts = std::mem::take(&mut self.primed_tnts);
+        for tnt in tnts.iter_mut() {
+            if tnt.entity.removed {
+                continue;
+            }
+            tnt.tick(self, mob_level, random);
+        }
+        tnts.retain(|t| !t.entity.removed);
+        // 本 tick 内新加的 PrimedTnt（爆炸引燃）已在 self.primed_tnts 中，保留在尾部
+        let added = std::mem::take(&mut self.primed_tnts);
+        tnts.extend(added);
+        self.primed_tnts = tnts;
+    }
+
+    /// 源 `Level::addEntity(PrimedTnt)`（Level.cpp:1004-1030）的世界侧子集。
+    pub fn add_primed_tnt(&mut self, tnt: crate::entity::primed_tnt::PrimedTnt) {
+        self.primed_tnts.push(tnt);
     }
 
     /// 生物 tick（源 Level::tickEntities 对 Mob 的 Entity::tick + aiStep）。
@@ -778,7 +810,7 @@ impl Level {
     }
 
     /// 源 `Level::getEntity(int entityId)`（Level.cpp:1032-1045，`entityIdLookup`）的 headless 等价。
-    /// Rust Level 按 players → mobs → item_entities 分表存储，按此顺序查找 `entity_id`。
+    /// Rust Level 按 players → mobs → item_entities → primed_tnts 分表存储，按此顺序查找 `entity_id`。
     pub fn get_entity_mut(&mut self, entity_id: i32) -> Option<&mut crate::entity::Entity> {
         if let Some(p) = self
             .entities
@@ -793,6 +825,13 @@ impl Level {
             .find(|m| m.entity.entity_id == entity_id)
         {
             return Some(&mut m.entity);
+        }
+        if let Some(t) = self
+            .primed_tnts
+            .iter_mut()
+            .find(|t| t.entity.entity_id == entity_id)
+        {
+            return Some(&mut t.entity);
         }
         self.item_entities
             .iter_mut()
@@ -864,6 +903,14 @@ impl Level {
             .find(|it| it.entity.entity_id == entity_id)
         {
             it.entity.removed = true;
+            return true;
+        }
+        if let Some(t) = self
+            .primed_tnts
+            .iter_mut()
+            .find(|t| t.entity.entity_id == entity_id)
+        {
+            t.entity.removed = true;
             return true;
         }
         false
@@ -976,7 +1023,7 @@ impl Level {
         explosion.fire = fire;
         explosion.source = source;
         explosion.explode(self, mob_level, random);
-        explosion.finalize_explosion(self);
+        explosion.finalize_explosion(self, random);
         Some(explosion.to_blow.values().copied().collect())
     }
 

@@ -47,7 +47,7 @@ fn finalize_explosion_on_client_removes_tiles_without_drops() {
     let mut e = Explosion::new(1.5, 64.5, 2.5, 4.0);
     e.insert_to_blow(1, 64, 2);
     e.insert_to_blow(2, 64, 2);
-    e.finalize_explosion(&mut level);
+    e.finalize_explosion(&mut level, &mut Random::new(0));
     assert_eq!(level.get_tile(1, 64, 2), 0);
     assert_eq!(level.get_tile(2, 64, 2), 0);
     assert!(level.item_entities.is_empty(), "客户端不落物");
@@ -74,7 +74,7 @@ fn finalize_explosion_on_server_drops_and_removes_containers() {
     }
     let mut e = Explosion::new(1.5, 64.5, 2.5, 4.0);
     e.insert_to_blow(1, 64, 2);
-    e.finalize_explosion(&mut level);
+    e.finalize_explosion(&mut level, &mut Random::new(0));
     assert_eq!(level.get_tile(1, 64, 2), 0);
     assert!(level.get_tile_entity(1, 64, 2).is_none(), "TE 随方块移除");
     let sum_264: i32 = level
@@ -92,7 +92,7 @@ fn finalize_explosion_ignores_empty_tiles() {
     level.ensure_chunk(0, 0);
     let mut e = Explosion::new(0.0, 64.0, 0.0, 2.0);
     e.insert_to_blow(3, 70, 3); // 空气
-    e.finalize_explosion(&mut level);
+    e.finalize_explosion(&mut level, &mut Random::new(0));
     assert_eq!(level.get_tile(3, 70, 3), 0);
     assert!(level.item_entities.is_empty());
 }
@@ -127,7 +127,7 @@ fn explode_ray_shell_collects_and_finalize_clears_blocks() {
         // 射线最远 = r*1.3/0.225*0.3 ≈ 1.733r < 2r，取 2r 上界
         assert!((p.x - 8).abs() <= 8 && (p.y - 64).abs() <= 8 && (p.z - 8).abs() <= 8);
     }
-    explosion.finalize_explosion(&mut level);
+    explosion.finalize_explosion(&mut level, &mut Random::new(0));
     assert_eq!(level.get_tile(8, 64, 8), 0, "命中方块被清除");
     assert_eq!(level.get_tile(15, 64, 15), 1, "远处方块保留");
 }

@@ -104,11 +104,11 @@ fn level_tick_entities_skips_removed() {
     new_player(&mut level, 5.5, 65.0, 5.5);
     let mut rng = Random::new(1);
     let before = level.entities[0].mob.entity.tick_count;
-    level.tick_entities(&mut rng);
+    level.tick_entities(&mut rng, &mut mc_world::entity::mob::NoMobLevel);
     assert_eq!(level.entities[0].mob.entity.tick_count, before + 1);
     level.entities[0].mob.entity.remove();
     let after = level.entities[0].mob.entity.tick_count;
-    level.tick_entities(&mut rng);
+    level.tick_entities(&mut rng, &mut mc_world::entity::mob::NoMobLevel);
     assert_eq!(
         level.entities[0].mob.entity.tick_count, after,
         "removed 实体不再 tick（源 :1358）"
@@ -236,7 +236,7 @@ fn mutation_tick_entities_advances_tick_count() {
     new_player(&mut level, 5.5, 65.0, 5.5);
     let mut rng = Random::new(1);
     let before = level.entities[0].mob.entity.tick_count;
-    level.tick_entities(&mut rng);
+    level.tick_entities(&mut rng, &mut mc_world::entity::mob::NoMobLevel);
     assert_ne!(level.entities[0].mob.entity.tick_count, before);
 }
 

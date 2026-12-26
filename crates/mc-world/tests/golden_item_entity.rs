@@ -170,7 +170,7 @@ fn level_tick_spawns_and_picks_up_items() {
     let idx = world.spawn_item(8.5, 65.0, 8.5, 1, 2, 0, &mut rng);
     assert_eq!(world.item_entities.len(), 1);
     for _ in 0..40 {
-        world.tick_entities(&mut rng);
+        world.tick_entities(&mut rng, &mut mc_world::entity::mob::NoMobLevel);
     }
     // 玩家重叠 → 拾取移除
     assert!(world.item_entities.is_empty(), "掉落物被拾取");

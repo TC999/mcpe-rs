@@ -422,7 +422,10 @@ impl Game {
         }
 
         // 源 level->tickEntities + level->tick
-        self.level.tick_entities(&mut self.random);
+        self.level.tick_entities(
+            &mut self.random,
+            &mut mc_world::entity::mob::ClientSideMobLevel,
+        );
         self.level.tick();
         self.tick += 1;
 

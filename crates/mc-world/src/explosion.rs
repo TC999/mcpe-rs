@@ -280,8 +280,12 @@ impl Explosion {
     /// 2. 源 `setTileNoUpdate` 走 `LevelChunk::setTile`（含 onRemove/onPlace 钩子与光照/高度图）；
     ///    Rust `set_tile_no_update` 只写方块，等价语义改用 `set_tile`（钩子 + `on_block_changed`）；
     ///    `updateNeighborsAt` / `setTileDirty` 依赖 LevelListener（headless 无监听者）→ 不建模；
-    /// 3. `wasExploded` 仅 `TntTile`（生成 PrimedTnt，未移植）与 `StairTile`（委托基类空）覆写 → 不建模。
-    pub fn finalize_explosion(&mut self, level: &mut Level) {
+    /// 3. `wasExploded` 仅 `TntTile`（生成 PrimedTnt，PORT-NET-091 已移植）与 `StairTile`（委托基类空）覆写 →
+    ///    对 `TNT_TILE_ID` 调 `tile_tnt::was_exploded`；基线 `Tile::wasExploded` 为空。
+    ///    `mth_random` 等价源 `new PrimedTnt` 的 `Mth::random()`（TNT 引信实体的随机初速度）；`level.random`
+    ///    被本函数借出为局部 `rng`，其状态依次被粒子 / spawn_resources / `was_exploded` 的
+    ///    `level->random.nextInt(life/4)` 消费（顺序同源）。
+    pub fn finalize_explosion(&mut self, level: &mut Level, mth_random: &mut Random) {
         // 源 :118 playSound(x, y, z, "random.explode", 4, ...)：headless 无音频后端（不消耗 random）
         let mut rng = std::mem::replace(&mut level.random, Random::new(0));
         let positions: Vec<Pos> = self.to_blow.values().copied().collect();
@@ -310,6 +314,11 @@ impl Explosion {
                 }
                 // 源 :158-160：setTileNoUpdate(0) + updateNeighborsAt + setTileDirty（后两者无监听者）
                 level.set_tile(tp.x, tp.y, tp.z, 0);
+                // 源 :162 `if (!level->isClientSide) Tile::tiles[t]->wasExploded(level, xt, yt, zt);`
+                // → 仅 `TntTile` 覆写（TntTile.h:38-44），其余为基类空
+                if !level.is_client_side && t == crate::tile_tnt::TNT_TILE_ID {
+                    crate::tile_tnt::was_exploded(level, tp.x, tp.y, tp.z, mth_random, &mut rng);
+                }
             }
         }
         level.random = rng;

@@ -331,3 +331,54 @@ fn stem_tick_grows_and_spawns_melon() {
     level.random = Random::new(seed_with_roll(n, 0));
     assert!(tick_tile(&mut level, 105, 2, 63, 2).is_empty());
 }
+
+#[test]
+fn leaf_tick_decays_without_wood_and_clears_update_bit_with_wood() {
+    // 无树原木：UPDATE_LEAF_BIT(4) 的树叶 → die（setTile 0）+ 变更坐标。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 18));
+    assert!(level.set_data(8, 63, 8, 4));
+    level.random = Random::new(1);
+    let changed = tick_tile(&mut level, 18, 8, 63, 8);
+    assert_eq!(changed, vec![(8, 63, 8)]);
+    assert_eq!(level.get_tile(8, 63, 8), 0, "leaf decays without wood");
+
+    // 距离 1 的树原木（17）：洪泛 mid>=0 → 清 UPDATE_LEAF_BIT（4 → 0）；源 setDataNoUpdate 不广播。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 7, 17)); // wood at (x, y, z-1)
+    assert!(level.set_tile(8, 63, 8, 18));
+    assert!(level.set_data(8, 63, 8, 4));
+    let changed = tick_tile(&mut level, 18, 8, 63, 8);
+    assert!(changed.is_empty(), "data-only clear must not broadcast");
+    assert_eq!(level.get_tile(8, 63, 8), 18);
+    assert_eq!(level.get_data(8, 63, 8), 0, "UPDATE_LEAF_BIT cleared");
+
+    // 距离 5（r=4 之外）的原木 → 不在洪泛范围 → 仍 die。
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 3, 17)); // z-5
+    assert!(level.set_tile(8, 63, 8, 18));
+    assert!(level.set_data(8, 63, 8, 4));
+    level.random = Random::new(1);
+    let changed = tick_tile(&mut level, 18, 8, 63, 8);
+    assert_eq!(changed, vec![(8, 63, 8)]);
+    assert_eq!(level.get_tile(8, 63, 8), 0);
+}
+
+#[test]
+fn leaf_tick_ignores_persistent_and_non_update_leaves() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    // PERSISTENT_LEAF_BIT(8) | UPDATE_LEAF_BIT(4) → 玩家放置，不参与衰变。
+    assert!(level.set_tile(8, 63, 8, 18));
+    assert!(level.set_data(8, 63, 8, 12));
+    assert!(tick_tile(&mut level, 18, 8, 63, 8).is_empty());
+    assert_eq!(level.get_tile(8, 63, 8), 18);
+    assert_eq!(level.get_data(8, 63, 8), 12);
+    // 无 UPDATE_LEAF_BIT → 不检查。
+    assert!(level.set_data(8, 63, 8, 0));
+    assert!(tick_tile(&mut level, 18, 8, 63, 8).is_empty());
+    assert_eq!(level.get_tile(8, 63, 8), 18);
+}

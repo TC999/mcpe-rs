@@ -76,7 +76,8 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
            - **4b-3c-3b（PORT-NET-111+）**：拆批：
              - **4b-3c-3b-1（PORT-NET-111，已完成）**：Grass 2 / Torch 50 / Crop 59 / Farm 60 / Stem 105
                + `growth_speed`（Crop/Stem 共用）；
-             - **4b-3c-3b-2（待开卡）**：LeafTile 18/254（`checkBuffer` 6 邻洪泛 + `die`）；
+             - **4b-3c-3b-2（PORT-NET-112，已完成）**：LeafTile 18/254（`UPDATE_LEAF_BIT`/`PERSISTENT_LEAF_BIT` 条件 +
+               `checkBuffer` 32³ 6 邻洪泛 + `die`）；
            - **4b-3c-3c（待开卡）**：Cactus / Reed / Bush / LiquidTile 流动；
          - **4b-3c-4（待开卡）**：`ChunkSource::tick` / tileEntities tick / `tickEntities` 的
            pendingRemoved 清理；
@@ -167,6 +168,13 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 ### 阶段 4b-3c-3b-1 验证（PORT-NET-111）
 
 - `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_tile_tick` 11/11（+5 Grass/Torch/Farm/Crop/Stem）、
+  `mc-world --lib` 83/83；`cargo test -j 2 -p mc-client` 全绿；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4b-3c-3b-2 验证（PORT-NET-112）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_tile_tick` 13/13（+2 LeafTile）、
   `mc-world --lib` 83/83；`cargo test -j 2 -p mc-client` 全绿；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

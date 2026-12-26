@@ -1,12 +1,12 @@
 //! 源 `Tile::tick` 虚派发与 `Tile::shouldTick[]` 表（PORT-NET-109；覆写实现 PORT-NET-110）。
 //!
 //! `should_tick` = 源 `Tile::shouldTick[id]`（`Tile.cpp:55` `bool Tile::shouldTick[] = {false};`，
-//! `setTicking(true)`（`Tile.cpp:694-697`）注册的 21 个 id）；`tick_tile` = `Tile::tiles[id]->tick(...)` 分派点。
+//! `setTicking(true)`（`Tile.cpp:694-697`）注册的 20 个 id）；`tick_tile` = `Tile::tiles[id]->tick(...)` 分派点。
 //!
 //! 已移植（4b-3c-3a）：RedStoneOreTile 74 → 73、IceTile 79 → 9、SnowTile 80 → 0、
 //! TopSnowTile 78 → 0、Mushroom 39/40 扩散。4b-3c-3b-1（PORT-NET-111）：GrassTile 2、TorchTile 50、
-//! CropTile 59、FarmTile 60、StemTile 105。其余 `shouldTick` 方块（Leaf/Cactus/Reed/Bush/Liquid/
-//! Cactus/Reed/Bush/Liquid）留后续卡（4b-3c-3b/3c），当前 `tick_tile` 返回空。
+//! CropTile 59、FarmTile 60、StemTile 105。4b-3c-3b-2（PORT-NET-112）：LeafTile 18/254（checkBuffer 洪泛 + die）。
+//! 其余 `shouldTick` 方块（Cactus/Reed/Bush/Liquid）留后续卡（4b-3c-3c），当前 `tick_tile` 返回空。
 
 use mc_core::random::Random;
 
@@ -55,6 +55,7 @@ pub fn should_tick(id: i32) -> bool {
 pub fn tick_tile(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
     match id {
         2 => grass_tick(level, x, y, z),
+        18 | 254 => leaf_tick(level, x, y, z),
         50 => torch_tick(level, x, y, z),
         59 => crop_tick(level, x, y, z),
         60 => farm_tick(level, x, y, z),
@@ -449,6 +450,90 @@ fn stem_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> 
         }
     }
     changed
+}
+
+/// 源 `LeafTile::REQUIRED_WOOD_RANGE`（LeafTile.h:21）。
+const REQUIRED_WOOD_RANGE: i32 = 4;
+/// 源 `LeafTile::UPDATE_LEAF_BIT`（LeafTile.h:26；源注释：注释里的 PERSISTENT/UPDATE 位相对桌面版相反）。
+const UPDATE_LEAF_BIT: i32 = 4;
+/// 源 `LeafTile::PERSISTENT_LEAF_BIT`（LeafTile.h:25，玩家放置）。
+const PERSISTENT_LEAF_BIT: i32 = 8;
+
+/// 源 `LeafTile::tick`（LeafTile.h:80-143）：
+/// `(data & UPDATE_LEAF_BIT) != 0 && (data & PERSISTENT_LEAF_BIT) == 0` 时，以 `checkBuffer`（32³，中心 WO=16）
+/// 在 `REQUIRED_WOOD_RANGE(4)` 的 ± 4 立方内做 6 邻洪泛：`treeTrunk(17) → 0`、`leaves(18) → -2`、其余 `-1`；
+/// `i=1..=4` 把 `== i-1` 的 6 邻中 `== -2` 的格置 `i`；中心 `mid >= 0` → `setDataNoUpdate(data & ~UPDATE_LEAF_BIT)`，
+/// 否则 `die`（`spawnResources(data & LEAF_TYPE_MASK, odds=0)` + `setTile(0)`）。
+///
+/// 差异登记：源 `checkBuffer` 为成员 `new int[W*W*W]` 未清零（UB）；Rust 每次 tick 以 0 初始化，且
+/// 不跨调用保留（外圈 11/21 索引源为未初始化值，本实现恒 0）。
+fn leaf_tick(level: &mut Level, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    if level.is_client_side {
+        return Vec::new();
+    }
+    let current_data = level.get_data(x, y, z);
+    if (current_data & UPDATE_LEAF_BIT) == 0 || (current_data & PERSISTENT_LEAF_BIT) != 0 {
+        return Vec::new();
+    }
+    let r = REQUIRED_WOOD_RANGE;
+    let r2 = r + 1;
+    let w = 32i32;
+    let ww = w * w;
+    let wo = w / 2;
+    let mut check_buffer = vec![0i32; (w * w * w) as usize];
+    if level.has_chunks_at_box(x - r2, y - r2, z - r2, x + r2, y + r2, z + r2) {
+        for xo in -r..=r {
+            for yo in -r..=r {
+                for zo in -r..=r {
+                    let t = level.get_tile(x + xo, y + yo, z + zo);
+                    let idx = ((xo + wo) * ww + (yo + wo) * w + (zo + wo)) as usize;
+                    check_buffer[idx] = if t == 17 {
+                        0
+                    } else if t == 18 {
+                        -2
+                    } else {
+                        -1
+                    };
+                }
+            }
+        }
+        for i in 1..=REQUIRED_WOOD_RANGE {
+            for xo in -r..=r {
+                for yo in -r..=r {
+                    for zo in -r..=r {
+                        let idx = ((xo + wo) * ww + (yo + wo) * w + (zo + wo)) as usize;
+                        if check_buffer[idx] == i - 1 {
+                            let base = (xo + wo) * ww + (yo + wo) * w + (zo + wo);
+                            for n in [base - ww, base + ww, base - w, base + w, base - 1, base + 1]
+                            {
+                                let ni = n as usize;
+                                if check_buffer[ni] == -2 {
+                                    check_buffer[ni] = i;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mid = check_buffer[(wo * ww + wo * w + wo) as usize];
+    if mid >= 0 {
+        // 源 `setDataNoUpdate`（不触发 tileChanged 广播）→ 不收集到 changed。
+        level.set_data(x, y, z, current_data & !UPDATE_LEAF_BIT);
+        Vec::new()
+    } else {
+        // 源 `LeafTile::die`（LeafTile.h:200-203）：spawnResources(data & LEAF_TYPE_MASK, 0) + setTile(0)。
+        let data = level.get_data(x, y, z) & crate::tile_drop::LEAF_TYPE_MASK;
+        let mut random = std::mem::replace(&mut level.random, Random::new(0));
+        crate::tile_drop::spawn_resources(level, 18, x, y, z, data, 0.0, &mut random);
+        level.random = random;
+        if level.set_tile(x, y, z, 0) {
+            vec![(x, y, z)]
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -114,3 +114,52 @@ pub fn use_tile(
         _ => (false, None, false),
     }
 }
+
+/// 源 `Tile::redStoneOre`（Tile.cpp:186 附近；id 73，未点亮）。
+pub const REDSTONE_ORE_ID: u8 = 73;
+/// 源 `Tile::redStoneOre_lit`（id 74，点亮态；30 tick 后 `tick` 复原，未接线）。
+pub const REDSTONE_ORE_LIT_ID: u8 = 74;
+/// 源 `Tile::chest`（Tile.cpp:205：`ChestTile(54)`）。
+pub const CHEST_ID: u8 = 54;
+/// 源 `Tile::workBench`（Tile.cpp:209：`WorkbenchTile(58)`）。
+pub const WORKBENCH_ID: u8 = 58;
+/// 源 `Tile::furnace`（Tile.cpp:212：`FurnaceTile(61, false)`）。
+pub const FURNACE_ID: u8 = 61;
+/// 源 `Tile::furnace_lit`（Tile.cpp:213：`FurnaceTile(62, true)`）。
+pub const FURNACE_LIT_ID: u8 = 62;
+/// 源 `Tile::stonecutterBench`（Tile.cpp:261：`StonecutterTile(245)`）。
+pub const STONECUTTER_ID: u8 = 245;
+
+/// 源 `RedStoneOreTile::interact(Level*, x, y, z)`（RedStoneOreTile.h:62-67）：
+/// `poofParticles`（粒子由客户端 `addParticle` 表现，Rust Level 无粒子队列 → 差异 no-op）；
+/// 若 id == `redStoneOre`(73) → `level->setTile(x,y,z, redStoneOre_lit(74))`。
+/// 返回是否发生方块变化（供网络层广播 UpdateBlock）。
+pub fn redstone_ore_interact(level: &mut Level, x: i32, y: i32, z: i32) -> bool {
+    if level.get_tile(x, y, z) != REDSTONE_ORE_ID as i32 {
+        return false;
+    }
+    level.set_tile(x, y, z, REDSTONE_ORE_LIT_ID as i32)
+}
+
+/// 源 `RedStoneOreTile::use(Level*, x, y, z, Player*)`（RedStoneOreTile.h:40-45）：
+/// `interact(...)` 后返回 `Tile::use(...)` = false（不吞掉物品使用）。
+pub fn redstone_ore_use(level: &mut Level, x: i32, y: i32, z: i32) -> bool {
+    redstone_ore_interact(level, x, y, z);
+    false
+}
+
+/// 源 `Tile::use` 的容器/工作台类覆写（`ChestTile::use` :275-307、`WorkbenchTile::use` :28-31、
+/// `FurnaceTile::use` :80-88、`StonecutterTile::use` :26-29）。
+///
+/// 源 `Player::openContainer`（Player.cpp:802-804）、`startCrafting`（:640-641）、`openFurnace`（:646-647）、
+/// `startStonecutting`（:643-644）在本平台实现均为空桩 → 这些 `use` 的可观测行为只剩「返回 true」（吞掉物品使用）。
+pub fn container_use_tile(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    matches!(
+        level.get_tile(x, y, z),
+        id if id == CHEST_ID as i32
+            || id == WORKBENCH_ID as i32
+            || id == FURNACE_ID as i32
+            || id == FURNACE_LIT_ID as i32
+            || id == STONECUTTER_ID as i32
+    )
+}

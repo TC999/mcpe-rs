@@ -1258,6 +1258,18 @@ impl ServerSideNetworkHandler {
                 return;
             }
         }
+        // 源 `Tile::use` 子集 3（PORT-NET-102）：
+        // 容器/工作台/熔炉/切石机（源 openContainer/startCrafting/openFurnace/startStonecutting 为空桩）→ use 返回 true；
+        // 红石矿 → interact（点亮）后返回基类 false（继续物品使用）。
+        if mc_world::tile_use::container_use_tile(level, x, y, z) {
+            return;
+        }
+        if (tile_id == mc_world::tile_use::REDSTONE_ORE_ID as i32
+            || tile_id == mc_world::tile_use::REDSTONE_ORE_LIT_ID as i32)
+            && mc_world::tile_use::redstone_ore_interact(level, x, y, z)
+        {
+            self.tile_changed(level, x, y, z, sink);
+        }
         if packet.item.is_null() {
             return;
         }
@@ -5577,5 +5589,99 @@ mod tests {
             other => panic!("expected UpdateBlock, got {other:?}"),
         }
         assert_eq!(sink.except.len(), 1);
+    }
+
+    #[test]
+    fn server_use_item_on_redstone_ore_lights_and_containers_consume_use() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.owner = 0x7777;
+        level.add_player(p);
+        fn give_stone(level: &mut Level) {
+            level.entities[0]
+                .inventory
+                .base
+                .set_item(40, Some(&ItemInstance::new(1, 1, 0)));
+            // 第一次调用后 selected 已是 40，后续调用返回 false → 忽略
+            let _ = level.entities[0].inventory.move_to_selected_slot(40, false);
+        }
+        let pkt = UseItemPacket {
+            x: 4,
+            y: 64,
+            z: 4,
+            face: 1,
+            click_x: 0.5,
+            click_y: 0.5,
+            click_z: 0.5,
+            entity_id: 50,
+            item_id: 1,
+            item_data: 0,
+            item: ItemInstance::new(1, 1, 0),
+        };
+        let mut sink = RecordSink::new();
+        // 红石矿 use：interact 点亮 → UpdateBlock；基类 false → 继续 useItemOn（放置石头）
+        level.set_tile_and_data(4, 64, 4, mc_world::tile_use::REDSTONE_ORE_ID as i32, 0);
+        give_stone(&mut level);
+        h.handle_use_item(
+            Some(&mut level),
+            &pkt,
+            false,
+            &mut Random::new(0),
+            &mut sink,
+        );
+        assert_eq!(
+            level.get_tile(4, 64, 4),
+            mc_world::tile_use::REDSTONE_ORE_LIT_ID as i32
+        );
+        assert_eq!(level.get_tile(4, 65, 4), 1, "use 返回 false → 物品放置继续");
+        assert_eq!(
+            sink.all.len(),
+            1,
+            "仅点亮 UpdateBlock（放置广播为既有差异）"
+        );
+        match &sink.all[0] {
+            Packet::UpdateBlock(u) => {
+                assert_eq!(
+                    (u.x, u.z, u.y, u.block_id, u.block_data),
+                    (4, 4, 64, mc_world::tile_use::REDSTONE_ORE_LIT_ID, 0)
+                );
+            }
+            other => panic!("expected UpdateBlock, got {other:?}"),
+        }
+        // 容器类 use 返回 true → 吞掉物品使用：不放置、无包、物品不消耗
+        for (i, id) in [
+            mc_world::tile_use::CHEST_ID,
+            mc_world::tile_use::WORKBENCH_ID,
+            mc_world::tile_use::FURNACE_ID,
+            mc_world::tile_use::FURNACE_LIT_ID,
+            mc_world::tile_use::STONECUTTER_ID,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 5 + i as i32;
+            level.set_tile_and_data(x, 64, 4, *id as i32, 0);
+            give_stone(&mut level);
+            sink.all.clear();
+            sink.except.clear();
+            h.handle_use_item(
+                Some(&mut level),
+                &UseItemPacket { x, ..pkt.clone() },
+                false,
+                &mut Random::new(0),
+                &mut sink,
+            );
+            assert_eq!(level.get_tile(x, 65, 4), 0, "id {id} use=true 不放置");
+            assert_eq!(
+                level.entities[0].inventory.get_selected().unwrap().count,
+                1,
+                "id {id} 物品不消耗"
+            );
+            assert!(sink.all.is_empty(), "id {id} 无广播");
+            assert!(sink.except.is_empty(), "id {id} 无单播");
+        }
     }
 }

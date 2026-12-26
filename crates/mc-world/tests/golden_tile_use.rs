@@ -98,3 +98,40 @@ fn use_tile_dispatches_only_trapdoor_and_fence_gate() {
     level.set_tile_and_data(6, 64, 4, 64, 0);
     assert_eq!(use_tile(&mut level, 6, 64, 4, 0.0), (false, None, false));
 }
+
+/// PORT-NET-102：`RedStoneOreTile::interact`/`use`（RedStoneOreTile.h:40-67）。
+#[test]
+fn redstone_ore_interact_lights_and_use_returns_false() {
+    let mut level = lvl();
+    level.set_tile_and_data(4, 64, 4, REDSTONE_ORE_ID as i32, 0);
+    assert!(redstone_ore_interact(&mut level, 4, 64, 4));
+    assert_eq!(level.get_tile(4, 64, 4), REDSTONE_ORE_LIT_ID as i32);
+    // 已点亮 → interact 不改方块
+    assert!(!redstone_ore_interact(&mut level, 4, 64, 4));
+    // use：interact 后返回基类 false（不吞掉物品使用）
+    let mut level2 = lvl();
+    level2.set_tile_and_data(5, 64, 4, REDSTONE_ORE_ID as i32, 0);
+    assert!(!redstone_ore_use(&mut level2, 5, 64, 4));
+    assert_eq!(level2.get_tile(5, 64, 4), REDSTONE_ORE_LIT_ID as i32);
+}
+
+/// PORT-NET-102：容器类 `Tile::use`（源 openContainer/startCrafting/openFurnace/startStonecutting 空桩）→ true。
+#[test]
+fn container_use_tile_covers_container_ids() {
+    let mut level = lvl();
+    for (i, id) in [
+        CHEST_ID,
+        WORKBENCH_ID,
+        FURNACE_ID,
+        FURNACE_LIT_ID,
+        STONECUTTER_ID,
+    ]
+    .iter()
+    .enumerate()
+    {
+        level.set_tile_and_data(4 + i as i32, 64, 4, *id as i32, 0);
+        assert!(container_use_tile(&level, 4 + i as i32, 64, 4), "id {id}");
+    }
+    level.set_tile_and_data(12, 64, 4, 54 + 1, 0);
+    assert!(!container_use_tile(&level, 12, 64, 4));
+}

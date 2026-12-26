@@ -527,6 +527,52 @@ impl Level {
         None
     }
 
+    /// 源 `Level::removeEntity(Entity* e)`（Level.cpp:1067-1072）：
+    /// `e->remove(); if (e->isPlayer() && e->reallyRemoveIfPlayer) Util::remove(players, (Player*)e);`
+    ///
+    /// Rust：按 `entity_id` 依次在 players / mobs / item_entities 查找并置 `removed = true`；
+    /// 玩家且 `really_remove_if_player` → 从 `entities`（players 列表）移除并同步移除区块实体段条目
+    /// （源在下一 `tickEntities` 清理 chunk 实体段 Level.cpp:1367-1377；Rust 即时移除，差异同 PORT-NET-058）。
+    /// 非玩家实体仅置 removed（列表清理待 tickEntities；源同）。返回是否找到。
+    pub fn remove_entity(&mut self, entity_id: i32) -> bool {
+        if let Some(i) = self
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == entity_id)
+        {
+            let e = &mut self.entities[i].mob.entity;
+            e.removed = true;
+            let really = e.really_remove_if_player;
+            let (x, y, z) = (e.x, e.y, e.z);
+            if really {
+                self.entities.remove(i);
+                let key = ((x as i32) >> 4, (z as i32) >> 4);
+                if let Some(chunk) = self.chunks.get_mut(&key) {
+                    let yc = chunk.entities.y_block(y);
+                    chunk.entities.remove_entity(entity_id, yc);
+                }
+            }
+            return true;
+        }
+        if let Some(m) = self
+            .mobs
+            .iter_mut()
+            .find(|m| m.entity.entity_id == entity_id)
+        {
+            m.entity.removed = true;
+            return true;
+        }
+        if let Some(it) = self
+            .item_entities
+            .iter_mut()
+            .find(|it| it.entity.entity_id == entity_id)
+        {
+            it.entity.removed = true;
+            return true;
+        }
+        false
+    }
+
     /// 源 Level::countInstanceOfType（:2159-2165）。
     pub fn count_instance_of_type(&self, type_id: i32) -> i32 {
         self.mobs

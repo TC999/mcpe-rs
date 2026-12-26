@@ -451,3 +451,52 @@ fn level_get_entity_data_mut_finds_players_and_mobs_only() {
     assert!(level.get_entity_data_mut(301).is_none());
     assert!(level.get_entity_data_mut(9999).is_none());
 }
+#[test]
+fn level_remove_entity_marks_and_removes_really_remove_players() {
+    use mc_world::entity::item::ItemEntity;
+    use mc_world::item_instance::ItemInstance;
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(3);
+    let mut p1 = Player::new(&counter, &mut rng, false, (0, 64, 0));
+    p1.mob.entity.entity_id = 50;
+    p1.mob.entity.set_pos(2.5, 65.0, 2.5);
+    level.add_player(p1);
+    let mut p2 = Player::new(&counter, &mut rng, false, (0, 64, 0));
+    p2.mob.entity.entity_id = 51;
+    p2.mob.entity.set_pos(4.5, 65.0, 4.5);
+    p2.mob.entity.really_remove_if_player = true;
+    level.add_player(p2);
+    let mut mob = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+    mob.entity.entity_id = 201;
+    level.add_mob(mob);
+    let mut item_e = mc_world::entity::Entity::new(&counter);
+    item_e.entity_id = 301;
+    let it = ItemEntity::new_at(item_e, 0.5, 65.0, 0.5, ItemInstance::new(1, 1, 0), &mut rng);
+    level.item_entities.push(it);
+    // unknown -> false
+    assert!(!level.remove_entity(999));
+    // player without really flag -> removed=true, stays in list
+    assert!(level.remove_entity(50));
+    assert!(level
+        .entities
+        .iter()
+        .any(|p| p.mob.entity.entity_id == 50 && p.mob.entity.removed));
+    // mob -> removed=true (stays in list)
+    assert!(level.remove_entity(201));
+    assert!(level.mobs[0].entity.removed);
+    // item -> removed=true
+    assert!(level.remove_entity(301));
+    assert!(level.item_entities[0].entity.removed);
+    // really_remove_if_player player -> removed from players + chunk entity segment
+    let before_count = level.chunks.get(&(0, 0)).unwrap().entities.count_entities();
+    assert!(level.remove_entity(51));
+    assert!(!level.entities.iter().any(|p| p.mob.entity.entity_id == 51));
+    let after_count = level.chunks.get(&(0, 0)).unwrap().entities.count_entities();
+    assert_eq!(
+        after_count,
+        before_count - 1,
+        "chunk entity segment entry removed"
+    );
+}

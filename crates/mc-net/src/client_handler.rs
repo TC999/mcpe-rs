@@ -19,6 +19,7 @@ use mc_core::random::Random;
 use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
 use mc_world::entity::mob::player::Player;
 use mc_world::entity::mob::ClientSideMobLevel;
+use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
 use mc_world::tile_table::transform_to_valid_block_id;
 
@@ -180,6 +181,26 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
         let level = self.level.as_deref_mut();
         self.handler
             .handle_animate(level, packet, self.local_player_entity_id);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(PlayerEquipmentPacket*)`（:653-688）。
+    fn handle_player_equipment(&mut self, _source: u64, packet: &PlayerEquipmentPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_player_equipment(level, self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(PlayerArmorEquipmentPacket*)`（:690-706）。
+    fn handle_player_armor_equipment(&mut self, _source: u64, packet: &PlayerArmorEquipmentPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_player_armor_equipment(level, self.local_player_entity_id, packet);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(RemoveEntityPacket*)`（:321-330）。
+    fn handle_remove_entity(&mut self, _source: u64, packet: &RemoveEntityPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler.handle_remove_entity(level, packet);
     }
 
     /// 源 `ClientSideNetworkHandler::handle(LevelEventPacket*)`（:437-445）。
@@ -639,6 +660,89 @@ impl ClientSideNetworkHandler {
             // 源 default: LOGW("Unknown Animate action: %d\n", ...) → 无行为。
             _ => {}
         }
+    }
+
+    /// 源 `handle(PlayerEquipmentPacket*)`（ClientSideNetworkHandler.cpp:653-688）：
+    /// `if (!level) return; Entity* e = level->getEntity(packet->entityId); if (!e || !e->isPlayer()) return;
+    ///  Player* player = (Player*)e; if (player->owner == rakPeer->GetMyGUID()) { printf; return; }
+    ///  int slot = Inventory::MAX_SELECTION_SIZE(9); if (packet->itemId == 0) player->inventory->clearSlot(slot);
+    ///  else { ItemInstance newItem(packet->itemId, 63, packet->itemAuxValue); player->inventory->replaceSlot(slot, &newItem); }
+    ///  player->inventory->moveToSelectedSlot(slot, true);`
+    ///
+    /// 差异：源 `player->owner == rakPeer->GetMyGUID()`（本机玩家）→ Rust 以
+    /// `Some(packet.entity_id) == local_player_entity_id`（本机玩家实体 id）表达；`getEntity && isPlayer`
+    /// 统一表 → 仅 players 表；printf 日志不建模。
+    pub fn handle_player_equipment(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &PlayerEquipmentPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        if Some(packet.entity_id) == local_player_entity_id {
+            return;
+        }
+        let player = &mut level.entities[idx];
+        // 源 `int slot = Inventory::MAX_SELECTION_SIZE;`（9）
+        let slot = mc_world::inventory::MAX_SELECTION_SIZE as i32;
+        if packet.item_id == 0 {
+            player.inventory.base.clear_slot(slot);
+        } else {
+            let new_item =
+                ItemInstance::new(packet.item_id as i32, 63, packet.item_aux_value as i32);
+            player.inventory.base.replace_slot(slot, Some(new_item));
+        }
+        player.inventory.move_to_selected_slot(slot, true);
+    }
+
+    /// 源 `handle(PlayerArmorEquipmentPacket*)`（ClientSideNetworkHandler.cpp:690-706）：
+    /// `if (!level) return; Entity* e = level->getEntity(packet->entityId); if (!e || !e->isPlayer()) return;
+    ///  Player* player = (Player*)e; if (player->owner == rakPeer->GetMyGUID()) { printf; return; }
+    ///  packet->fillIn(player);`
+    ///
+    /// 差异同 PlayerEquipment：本机玩家以 `local_player_entity_id` 表达；仅 players 表。
+    pub fn handle_player_armor_equipment(
+        &mut self,
+        level: Option<&mut Level>,
+        local_player_entity_id: Option<i32>,
+        packet: &PlayerArmorEquipmentPacket,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let Some(idx) = level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == packet.entity_id)
+        else {
+            return;
+        };
+        if Some(packet.entity_id) == local_player_entity_id {
+            return;
+        }
+        packet.fill_in(&mut level.entities[idx]);
+    }
+
+    /// 源 `handle(RemoveEntityPacket*)`（ClientSideNetworkHandler.cpp:321-330）：
+    /// `if (!level) return; Entity* entity = level->getEntity(packet->entityId);
+    ///  LOGI(...); if (!entity) return; level->removeEntity(entity);`
+    ///
+    /// `Level::removeEntity`（Level.cpp:1067-1072）：`e->remove()`；玩家且 `reallyRemoveIfPlayer` →
+    /// 从 players 移除（Rust `Level::remove_entity` 同步清 chunk 实体段，差异同 PORT-NET-058）。
+    pub fn handle_remove_entity(&mut self, level: Option<&mut Level>, packet: &RemoveEntityPacket) {
+        let Some(level) = level else {
+            return;
+        };
+        level.remove_entity(packet.entity_id);
     }
 
     /// 源 `handle(LevelEventPacket*)`（ClientSideNetworkHandler.cpp:437-445）：
@@ -2364,6 +2468,194 @@ mod tests {
         }
         assert!(level.entities[0].mob.swinging);
         assert_eq!(level.entities[0].mob.swing_time, -1);
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn client_player_equipment_and_armor_update_remote_player() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        level.add_player(make_client_test_player(51, "Alex"));
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let eq = PlayerEquipmentPacket {
+            entity_id: 51,
+            item_id: 264,
+            item_aux_value: 3,
+        };
+        // 源 :655-656 level 缺失 -> no-op
+        h.handle_player_equipment(None, None, &eq);
+        assert!(level.entities[1].inventory.get_selected().is_none());
+        // 未命中 / 非玩家（mob 201）-> no-op
+        h.handle_player_equipment(
+            Some(&mut level),
+            None,
+            &PlayerEquipmentPacket {
+                entity_id: 999,
+                ..eq.clone()
+            },
+        );
+        h.handle_player_equipment(
+            Some(&mut level),
+            None,
+            &PlayerEquipmentPacket {
+                entity_id: 201,
+                ..eq.clone()
+            },
+        );
+        assert!(level.entities[1].inventory.get_selected().is_none());
+        // 本机玩家（local_player_entity_id == entity_id）-> 忽略
+        h.handle_player_equipment(Some(&mut level), Some(51), &eq);
+        assert!(level.entities[1].inventory.get_selected().is_none());
+        // 远程玩家：槽 9 = (itemId, 63, aux)，moveToSelectedSlot(9,true) 链接 selected
+        h.handle_player_equipment(Some(&mut level), Some(50), &eq);
+        assert_eq!(
+            level.entities[1].inventory.base.get_item(9),
+            Some(ItemInstance::new(264, 63, 3))
+        );
+        assert_eq!(
+            level.entities[1].inventory.get_selected(),
+            Some(ItemInstance::new(264, 63, 3))
+        );
+        // itemId == 0 -> clearSlot(9)
+        h.handle_player_equipment(
+            Some(&mut level),
+            Some(50),
+            &PlayerEquipmentPacket {
+                entity_id: 51,
+                item_id: 0,
+                item_aux_value: 0,
+            },
+        );
+        assert_eq!(level.entities[1].inventory.base.get_item(9), None);
+        // Armor：level 缺失/未命中/本机 -> 不变；远程 -> fillIn
+        let armor = PlayerArmorEquipmentPacket {
+            entity_id: 51,
+            head: 54,
+            torso: -1,
+            legs: -1,
+            feet: 9,
+        };
+        h.handle_player_armor_equipment(None, None, &armor);
+        assert!(level.entities[1].get_armor(0).is_null());
+        h.handle_player_armor_equipment(
+            Some(&mut level),
+            None,
+            &PlayerArmorEquipmentPacket {
+                entity_id: 999,
+                ..armor.clone()
+            },
+        );
+        h.handle_player_armor_equipment(Some(&mut level), Some(51), &armor);
+        assert!(level.entities[1].get_armor(0).is_null());
+        h.handle_player_armor_equipment(Some(&mut level), Some(50), &armor);
+        assert_eq!(level.entities[1].get_armor(0), ItemInstance::new(310, 1, 0));
+        assert!(level.entities[1].get_armor(1).is_null());
+        assert!(level.entities[1].get_armor(2).is_null());
+        assert_eq!(level.entities[1].get_armor(3), ItemInstance::new(265, 1, 0));
+    }
+
+    #[test]
+    fn client_remove_entity_marks_or_removes_entities() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p1 = make_client_test_player(50, "Me");
+        p1.mob.entity.set_pos(2.5, 65.0, 2.5);
+        level.add_player(p1);
+        let mut p2 = make_client_test_player(51, "Alex");
+        p2.mob.entity.set_pos(4.5, 65.0, 4.5);
+        p2.mob.entity.really_remove_if_player = true;
+        level.add_player(p2);
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        let mut item_e = mc_world::entity::Entity::new(&EntityIdCounter::new());
+        item_e.entity_id = 301;
+        let it = mc_world::entity::item::ItemEntity::new_at(
+            item_e,
+            0.5,
+            65.0,
+            0.5,
+            ItemInstance::new(1, 1, 0),
+            &mut Random::new(3),
+        );
+        level.item_entities.push(it);
+        // level 缺失 -> no-op
+        h.handle_remove_entity(None, &RemoveEntityPacket { entity_id: 201 });
+        assert!(!level.mobs[0].entity.removed);
+        // 未命中 -> 无变化
+        h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 999 });
+        // 普通玩家（really_remove_if_player=false）-> removed=true，仍在列表
+        h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 50 });
+        assert!(level
+            .entities
+            .iter()
+            .any(|p| p.mob.entity.entity_id == 50 && p.mob.entity.removed));
+        // mob / item -> removed=true
+        h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 201 });
+        assert!(level.mobs[0].entity.removed);
+        h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 301 });
+        assert!(level.item_entities[0].entity.removed);
+        // really_remove_if_player=true 的玩家 -> 从 players 列表移除 + 区块实体段条目移除
+        let before = level.chunks.get(&(0, 0)).unwrap().entities.count_entities();
+        h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 51 });
+        assert!(!level.entities.iter().any(|p| p.mob.entity.entity_id == 51));
+        let after = level.chunks.get(&(0, 0)).unwrap().entities.count_entities();
+        assert_eq!(after, before - 1);
+    }
+
+    #[test]
+    fn client_network_callback_forwards_equipment_and_remove_entity() {
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        level.add_player(make_client_test_player(50, "Me"));
+        level.add_player(make_client_test_player(51, "Alex"));
+        let mut zombie = mc_world::entity::mob::kinds::spawn_zombie(
+            &EntityIdCounter::new(),
+            &mut Random::new(3),
+        );
+        zombie.entity.entity_id = 201;
+        level.add_mob(zombie);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.local_player_entity_id = Some(50);
+            cb.handle_player_equipment(
+                7,
+                &PlayerEquipmentPacket {
+                    entity_id: 51,
+                    item_id: 264,
+                    item_aux_value: 1,
+                },
+            );
+            cb.handle_player_armor_equipment(
+                7,
+                &PlayerArmorEquipmentPacket {
+                    entity_id: 51,
+                    head: 54,
+                    torso: -1,
+                    legs: -1,
+                    feet: -1,
+                },
+            );
+            cb.handle_remove_entity(7, &RemoveEntityPacket { entity_id: 201 });
+        }
+        assert_eq!(
+            level.entities[1].inventory.get_selected(),
+            Some(ItemInstance::new(264, 63, 1))
+        );
+        assert_eq!(level.entities[1].get_armor(0), ItemInstance::new(310, 1, 0));
+        assert!(level.mobs[0].entity.removed);
         assert!(sink.sent.is_empty());
     }
 }

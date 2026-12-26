@@ -3726,3 +3726,131 @@ fn client_item_entity_add_and_take_after_login() {
             .any(|it| it.id == 264)
     );
 }
+#[test]
+fn client_add_mob_and_player_after_login() {
+    use mc_world::entity::mob::kinds::mob_types;
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // client 侧初始为空 level
+    let mut client_level = Level::new();
+    // server 单播 AddMob(zombie 201) + AddPlayer(Alex 51)
+    server_inst.send_to(
+        2002,
+        &Packet::AddMob(AddMobPacket {
+            entity_id: 201,
+            type_: mob_types::ZOMBIE,
+            x: 7.0,
+            y: 65.0,
+            z: 8.0,
+            x_rot: 0.0,
+            y_rot: 0.0,
+            entity_data: Default::default(),
+            unpack: Vec::new(),
+        }),
+        &mut server_peer,
+    );
+    server_inst.send_to(
+        2002,
+        &Packet::AddPlayer(AddPlayerPacket {
+            owner: 77,
+            name: "Alex".to_string(),
+            entity_id: 51,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+            x_rot: 0.0,
+            y_rot: 0.0,
+            carried_item_id: 264,
+            carried_item_aux_value: 3,
+            entity_data: Default::default(),
+            unpack: Vec::new(),
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.mobs.len() == 1 && client_level.entities.len() == 1 {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        applied,
+        "client should add mob and player: mobs={} players={}",
+        client_level.mobs.len(),
+        client_level.entities.len()
+    );
+    let m = &client_level.mobs[0];
+    assert_eq!(m.entity.entity_id, 201);
+    assert_eq!(m.entity.entity_type, mob_types::ZOMBIE);
+    assert_eq!((m.entity.x, m.entity.y, m.entity.z), (7.0, 65.0, 8.0));
+    assert_eq!(m.health, 12);
+    let p = &client_level.entities[0];
+    assert_eq!(p.name, "Alex");
+    assert_eq!(p.owner, 77);
+    assert_eq!(p.mob.entity.entity_id, 51);
+    assert_eq!(
+        (p.mob.entity.x, p.mob.entity.y, p.mob.entity.z),
+        (4.0, 66.0, 5.0)
+    );
+    assert_eq!(
+        p.inventory.get_selected(),
+        Some(ItemInstance::new(264, 1, 3))
+    );
+    assert_eq!(handler.messages[0], "Alex joined the game");
+}

@@ -17,8 +17,10 @@ use crate::packet::*;
 use mc_core::consts::NETWORK_PROTOCOL_VERSION;
 use mc_core::random::Random;
 use mc_world::data_layer::{CHUNK_COLUMNS, CHUNK_WIDTH, LEVEL_HEIGHT};
+use mc_world::entity::mob::kinds::{self, mob_types};
 use mc_world::entity::mob::player::Player;
 use mc_world::entity::mob::ClientSideMobLevel;
+use mc_world::game_mode::GameMode;
 use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
 use mc_world::tile_table::transform_to_valid_block_id;
@@ -58,6 +60,8 @@ pub struct ClientNetworkCallback<'a> {
     pub local_player_entity_id: Option<i32>,
     /// 客户端实体事件处理随机源（源 `Mth::random()` 注入，PORT-NET-070）。
     pub event_random: Random,
+    /// 源 `minecraft->isCreativeMode()`（AddPlayer 的 RemotePlayer 构造与 initAbilities，PORT-NET-082）。
+    pub is_creative: bool,
 }
 
 impl<'a> ClientNetworkCallback<'a> {
@@ -75,6 +79,7 @@ impl<'a> ClientNetworkCallback<'a> {
             level: None,
             local_player_entity_id: None,
             event_random: Random::new(0),
+            is_creative: false,
         }
     }
 }
@@ -183,6 +188,19 @@ impl NetEventCallback for ClientNetworkCallback<'_> {
             .handle_animate(level, packet, self.local_player_entity_id);
     }
 
+    /// 源 `ClientSideNetworkHandler::handle(AddMobPacket*)`（:238-262）。
+    fn handle_add_mob(&mut self, _source: u64, packet: &AddMobPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_add_mob(level, packet, &mut self.event_random);
+    }
+
+    /// 源 `ClientSideNetworkHandler::handle(AddPlayerPacket*)`（:264-296）。
+    fn handle_add_player(&mut self, _source: u64, packet: &AddPlayerPacket) {
+        let level = self.level.as_deref_mut();
+        self.handler
+            .handle_add_player(level, packet, self.is_creative, &mut self.event_random);
+    }
     /// 源 `ClientSideNetworkHandler::handle(PlayerEquipmentPacket*)`（:653-688）。
     fn handle_player_equipment(&mut self, _source: u64, packet: &PlayerEquipmentPacket) {
         let level = self.level.as_deref_mut();
@@ -749,6 +767,127 @@ impl ClientSideNetworkHandler {
         packet.fill_in(&mut level.entities[idx]);
     }
 
+    /// 源 `handle(AddMobPacket*)`（ClientSideNetworkHandler.cpp:238-262）：
+    /// `if (!level) { LOGW; return; } if (!packet->type) { LOGE; return; }
+    ///  Mob* mob = MobFactory::CreateMob(packet->type, level); if (!mob) { LOGE unknown; return; }
+    ///  mob->entityId = packet->entityId; mob->moveTo(packet->x, packet->y, packet->z, packet->yRot, packet->xRot);
+    ///  mob->getEntityData()->assignValues(&packet->unpack); level->addEntity(mob);`
+    ///
+    /// 映射/差异：
+    /// - `MobFactory::CreateMob`：Rust 按 `packet.type_` 匹配已移植子类 spawn 函数（zombie/pig/skeleton/
+    ///   spider/pig_zombie/cow/chicken/sheep，见 kinds.rs）；type==0 或未知/未移植类型 → return（源对未知 LOGE return）；
+    /// - `moveTo` → `mob.entity.move_to`；`getEntityData()->assignValues` → `entity_data.assign_values`
+    ///   （Rust Mob 仅 define DATA_SHARED_FLAGS_ID/DATA_AIR_SUPPLY_ID；未 define 的 id 经 set 忽略——差异）；
+    /// - `level->addEntity(mob)` → `level.add_mob(mob)`（chunk 实体段未登记，差异同 PORT-NET-081）；
+    /// - 日志 LOGI/LOGW/LOGE 不建模；spawn 的 Mob 构造随机经 `random` 注入（源 Mth::random）。
+    pub fn handle_add_mob(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &AddMobPacket,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        if packet.type_ == 0 {
+            return;
+        }
+        let mut mob = match packet.type_ {
+            mob_types::ZOMBIE => kinds::spawn_zombie(&level.counter, random),
+            mob_types::PIG => kinds::spawn_pig(&level.counter, random),
+            mob_types::SKELETON => kinds::spawn_skeleton(&level.counter, random),
+            mob_types::SPIDER => kinds::spawn_spider(&level.counter, random),
+            mob_types::PIG_ZOMBIE => kinds::spawn_pig_zombie(&level.counter, random),
+            mob_types::COW => kinds::spawn_cow(&level.counter, random),
+            mob_types::CHICKEN => kinds::spawn_chicken(&level.counter, random),
+            mob_types::SHEEP => kinds::spawn_sheep(&level.counter, random),
+            _ => return,
+        };
+        mob.entity.entity_id = packet.entity_id;
+        mob.entity
+            .move_to(packet.x, packet.y, packet.z, packet.y_rot, packet.x_rot);
+        mob.entity_data.assign_values(&packet.unpack);
+        level.add_mob(mob);
+    }
+
+    /// 源 `handle(AddPlayerPacket*)`（ClientSideNetworkHandler.cpp:264-296）：
+    /// `if (!level) return; Player* player = new RemotePlayer(level, minecraft->isCreativeMode());
+    ///  minecraft->gameMode->initAbilities(player->abilities); player->entityId = packet->entityId;
+    ///  level->addEntity(player); player->moveTo(packet->x, packet->y, packet->z, packet->yRot, packet->xRot);
+    ///  player->name = packet->name; player->owner = packet->owner;
+    ///  player->getEntityData()->assignValues(&packet->unpack); int slot = MAX_SELECTION_SIZE;
+    ///  if (packet->carriedItemId == 0) clearSlot(slot);
+    ///  else replaceSlot(slot, ItemInstance(carriedItemId, 1, carriedItemAuxValue));
+    ///  player->inventory->moveToSelectedSlot(slot, true);
+    ///  gui.addMessage(name + " joined the game");`
+    ///
+    /// 映射/差异：
+    /// - `RemotePlayer(level, isCreative)`：Rust `Player::new(&level.counter, random, is_creative,
+    ///   level.shared_spawn_pos())`（统一 Player 类型，无 RemotePlayer 子类，沿用既有差异）；随后
+    ///   `GameMode::init_abilities`（is_creative 经参数注入）；
+    /// - `level->addEntity(player)` → `level.add_player(player)`（chunk 实体段按 spawn 坐标登记，随后 moveTo）；
+    /// - `getEntityData()->assignValues` → `entity_data.assign_values`；槽 9（MAX_SELECTION_SIZE）：
+    ///   `clear_slot(9)` / `replace_slot(9, ItemInstance(carriedItemId, 1, carriedItemAuxValue))` →
+    ///   `move_to_selected_slot(9, true)`；
+    /// - `gui.addMessage(name + " joined the game")` → `self.push_gui_message(...)`（Gui 队列，PORT-NET-066）；
+    /// - 日志 LOGI 不建模。
+    pub fn handle_add_player(
+        &mut self,
+        level: Option<&mut Level>,
+        packet: &AddPlayerPacket,
+        is_creative: bool,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let mut player = Player::new(
+            &level.counter,
+            random,
+            is_creative,
+            level.shared_spawn_pos(),
+        );
+        let game_mode = GameMode {
+            creative: is_creative,
+            immutable_world: false,
+        };
+        game_mode.init_abilities(&mut player.abilities);
+        player.mob.entity.entity_id = packet.entity_id;
+        // 源 level->addEntity(player) 先于 moveTo
+        level.add_player(player);
+        let idx = level.entities.len() - 1;
+        level.entities[idx].mob.entity.move_to(
+            packet.x,
+            packet.y,
+            packet.z,
+            packet.y_rot,
+            packet.x_rot,
+        );
+        level.entities[idx].name = packet.name.clone();
+        level.entities[idx].owner = packet.owner;
+        level.entities[idx]
+            .mob
+            .entity_data
+            .assign_values(&packet.unpack);
+        let slot = mc_world::inventory::MAX_SELECTION_SIZE as i32;
+        let carried_id = packet.carried_item_id as i32;
+        if carried_id == 0 {
+            level.entities[idx].inventory.base.clear_slot(slot);
+        } else {
+            level.entities[idx].inventory.base.replace_slot(
+                slot,
+                Some(ItemInstance::new(
+                    carried_id,
+                    1,
+                    packet.carried_item_aux_value as i32,
+                )),
+            );
+        }
+        level.entities[idx]
+            .inventory
+            .move_to_selected_slot(slot, true);
+        self.push_gui_message(format!("{} joined the game", packet.name));
+    }
     /// 源 `handle(RemoveEntityPacket*)`（ClientSideNetworkHandler.cpp:321-330）：
     /// `if (!level) return; Entity* entity = level->getEntity(packet->entityId);
     ///  LOGI(...); if (!entity) return; level->removeEntity(entity);`
@@ -2930,6 +3069,199 @@ mod tests {
             .iter()
             .flatten()
             .any(|it| it.id == 264 && it.count == 2));
+        assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn client_add_mob_spawns_mob_by_type_and_assigns_data() {
+        use mc_world::entity::mob::kinds::mob_types;
+        use mc_world::entity::synched::{DataItem, DataValue};
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut rng = Random::new(4);
+        // level 缺失 -> no-op
+        h.handle_add_mob(
+            None,
+            &AddMobPacket {
+                entity_id: 201,
+                type_: mob_types::ZOMBIE,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert!(level.mobs.is_empty());
+        // type == 0 -> no-op
+        h.handle_add_mob(
+            Some(&mut level),
+            &AddMobPacket {
+                entity_id: 201,
+                type_: 0,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert!(level.mobs.is_empty());
+        // unknown type -> no-op
+        h.handle_add_mob(
+            Some(&mut level),
+            &AddMobPacket {
+                entity_id: 201,
+                type_: 99,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert!(level.mobs.is_empty());
+        // zombie
+        let pkt = AddMobPacket {
+            entity_id: 201,
+            type_: mob_types::ZOMBIE,
+            x: 7.0,
+            y: 65.0,
+            z: 8.0,
+            x_rot: 10.0,
+            y_rot: 20.0,
+            entity_data: Default::default(),
+            unpack: vec![DataItem::new(1, DataValue::Short(123))],
+        };
+        h.handle_add_mob(Some(&mut level), &pkt, &mut rng);
+        assert_eq!(level.mobs.len(), 1);
+        let m = &level.mobs[0];
+        assert_eq!(m.entity.entity_type, mob_types::ZOMBIE);
+        assert_eq!(m.entity.entity_id, 201);
+        assert_eq!((m.entity.x, m.entity.y, m.entity.z), (7.0, 65.0, 8.0));
+        assert_eq!((m.entity.y_rot, m.entity.x_rot), (20.0, 10.0));
+        assert_eq!(m.entity_data.get_short(1), 123);
+        assert_eq!(m.health, 12, "Zombie max health");
+        // spider dispatch (another type)
+        h.handle_add_mob(
+            Some(&mut level),
+            &AddMobPacket {
+                entity_id: 202,
+                type_: mob_types::SPIDER,
+                ..pkt.clone()
+            },
+            &mut rng,
+        );
+        assert_eq!(level.mobs.len(), 2);
+        assert_eq!(level.mobs[1].entity.entity_type, mob_types::SPIDER);
+        assert_eq!(level.mobs[1].health, 8);
+    }
+
+    #[test]
+    fn client_add_player_creates_player_inventory_and_message() {
+        use mc_world::entity::synched::{DataItem, DataValue};
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut rng = Random::new(5);
+        let pkt = AddPlayerPacket {
+            owner: 77,
+            name: "Alex".to_string(),
+            entity_id: 51,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+            x_rot: 10.0,
+            y_rot: 30.0,
+            carried_item_id: 264,
+            carried_item_aux_value: 3,
+            entity_data: Default::default(),
+            unpack: vec![DataItem::new(16, DataValue::Byte(2))],
+        };
+        // level 缺失 -> no-op
+        h.handle_add_player(None, &pkt, false, &mut rng);
+        assert!(level.entities.is_empty());
+        assert!(h.messages.is_empty());
+        h.handle_add_player(Some(&mut level), &pkt, false, &mut rng);
+        assert_eq!(level.entities.len(), 1);
+        let p = &level.entities[0];
+        assert_eq!(p.name, "Alex");
+        assert_eq!(p.owner, 77);
+        assert_eq!(p.mob.entity.entity_id, 51);
+        assert_eq!(
+            (p.mob.entity.x, p.mob.entity.y, p.mob.entity.z),
+            (4.0, 66.0, 5.0)
+        );
+        assert_eq!((p.mob.entity.y_rot, p.mob.entity.x_rot), (30.0, 10.0));
+        assert_eq!(p.mob.entity_data.get_byte(16), 2);
+        assert_eq!(
+            p.inventory.base.get_item(9),
+            Some(ItemInstance::new(264, 1, 3))
+        );
+        assert_eq!(
+            p.inventory.get_selected(),
+            Some(ItemInstance::new(264, 1, 3))
+        );
+        assert!(!p.abilities.mayfly);
+        assert!(!p.abilities.instabuild);
+        assert!(!p.abilities.invulnerable);
+        assert_eq!(h.messages[0], "Alex joined the game");
+        // carriedItemId == 0 -> clearSlot(9) & get_selected None; creative -> initAbilities flags
+        let pkt2 = AddPlayerPacket {
+            entity_id: 52,
+            name: "Bob".to_string(),
+            owner: 78,
+            carried_item_id: 0,
+            carried_item_aux_value: 0,
+            ..pkt
+        };
+        h.handle_add_player(Some(&mut level), &pkt2, true, &mut rng);
+        let p2 = &level.entities[1];
+        assert_eq!(p2.inventory.base.get_item(9), None);
+        assert_eq!(p2.inventory.get_selected(), None);
+        assert!(p2.abilities.mayfly && p2.abilities.instabuild && p2.abilities.invulnerable);
+        assert_eq!(h.messages[0], "Bob joined the game");
+    }
+
+    #[test]
+    fn client_network_callback_forwards_add_mob_and_add_player() {
+        use mc_world::entity::mob::kinds::mob_types;
+        let mut handler = ClientSideNetworkHandler::new();
+        let mut sink = RecordSink { sent: Vec::new() };
+        let mut level = Level::new();
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut level);
+            cb.is_creative = true;
+            cb.handle_add_mob(
+                7,
+                &AddMobPacket {
+                    entity_id: 201,
+                    type_: mob_types::ZOMBIE,
+                    x: 1.0,
+                    y: 65.0,
+                    z: 2.0,
+                    ..Default::default()
+                },
+            );
+            cb.handle_add_player(
+                7,
+                &AddPlayerPacket {
+                    owner: 77,
+                    name: "Alex".to_string(),
+                    entity_id: 51,
+                    x: 4.0,
+                    y: 66.0,
+                    z: 5.0,
+                    x_rot: 0.0,
+                    y_rot: 0.0,
+                    carried_item_id: 264,
+                    carried_item_aux_value: 1,
+                    entity_data: Default::default(),
+                    unpack: Vec::new(),
+                },
+            );
+        }
+        assert_eq!(level.mobs.len(), 1);
+        assert_eq!(level.entities.len(), 1);
+        let p = &level.entities[0];
+        assert_eq!(p.name, "Alex");
+        assert_eq!(
+            p.inventory.get_selected(),
+            Some(ItemInstance::new(264, 1, 1))
+        );
+        assert!(p.abilities.mayfly, "is_creative forwarded");
+        assert_eq!(handler.messages[0], "Alex joined the game");
         assert!(sink.sent.is_empty());
     }
 }

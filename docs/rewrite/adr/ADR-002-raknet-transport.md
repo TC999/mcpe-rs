@@ -102,7 +102,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
    - **4c 后续（PORT-NET-118+）**：客户端 `MultiPlayerLevel` 语义补齐，逐项提交：
      - **4c-follow-1（PORT-NET-118，已完成）**：客户端世界 tick（`level->tickEntities()` + `MultiPlayerLevel::tick`；
        `addToTickNextTick`/`tickPendingTicks`/`tickTiles` 覆写；`MultiplayerSession::tick_level`）；
-     - **4c-follow-2（PORT-NET-119，待开卡）**：本地预测/`updatesToReset`（`setDataNoUpdate`/`setTile*NoUpdate`、`doSetTileAndData`/`clearResetRegion`、tick 回滚）；
+     - **4c-follow-2（PORT-NET-119，已完成）**：本地预测/`updatesToReset`（`ClientTileReset` + `client_set_data_no_update`/`client_set_tile_no_update`/`client_set_tile_and_data_no_update`/`client_do_set_tile_and_data`/`clear_reset_region`；客户端 tick 80 tick 回滚）；
      - **4c-follow-3（PORT-NET-120，待开卡）**：服务器发现/`JoinGameScreen` UI（`pingForHosts`/`stopPingForHosts`、服务器列表维护与选择）；
      - **4c-follow-4（PORT-NET-121，待开卡）**：窗口联机主循环入口（`Game`/winit 窗口模式接入 `MultiplayerSession`）；
 
@@ -248,5 +248,13 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-world -p mc-net -p mc-server -p mc-client` 全绿：`mc-client` `multiplayer_loopback` **10/10**
   （+1 `client_world_tick_advances_time_and_sky_darken_only`：时间 +1 / skyDarken / 玩家 baseTick / `doTickTime=false` 不推进 /
   `addToTickNextTick`/`tickPendingTicks`/`tickTiles` 客户端覆写 no-op）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过（`multiplayer_client` 默认 false，单机/服务端行为不变）。
+
+### 阶段 4c 后续-2 验证（PORT-NET-119）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-server -p mc-client` 全绿：`mc-world` `golden_level` **37/37**
+  （+1 `client_multiplayer_level_reset_mechanism_matches_source`：记录旧 tile/data · 79 tick 未回滚 · 第 80 tick 回滚 ·
+  `setDataNoUpdate`/`setTileAndDataNoUpdate` 旧值 · `doSetTileAndData` 清同格回滚项 · `clearResetRegion` 盒）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过（`multiplayer_client` 默认 false，单机/服务端行为不变）。

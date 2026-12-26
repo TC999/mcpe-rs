@@ -1170,3 +1170,78 @@ fn liquid_scheduled_tick_runs_via_pending_ticks() {
     assert!(level.tick_tile_changes.contains(&(8, 62, 8)));
     assert!(level.tick_tile_changes.contains(&(8, 63, 8)));
 }
+
+#[test]
+fn client_multiplayer_level_reset_mechanism_matches_source() {
+    use mc_world::level::CLIENT_RESET_TICKS;
+
+    // 1) setTileNoUpdate：记录旧 tile/data；第 80 tick 回滚（源 MultiPlayerLevel::tick :68-76）。
+    let mut level = Level::new();
+    level.multiplayer_client = true;
+    level.ensure_chunk(0, 0);
+    assert!(level.client_set_tile_no_update(1, 10, 2, 7));
+    assert_eq!(level.get_tile(1, 10, 2), 7);
+    assert_eq!(level.client_update_resets.len(), 1);
+    let r = level.client_update_resets[0];
+    assert_eq!(
+        (r.x, r.y, r.z, r.ticks, r.tile, r.data),
+        (1, 10, 2, CLIENT_RESET_TICKS, 0, 0)
+    );
+    for _ in 0..CLIENT_RESET_TICKS - 1 {
+        level.tick();
+    }
+    assert_eq!(level.get_tile(1, 10, 2), 7, "第 79 tick 尚未回滚");
+    assert_eq!(level.client_update_resets.len(), 1);
+    level.tick();
+    assert_eq!(level.get_tile(1, 10, 2), 0, "第 80 tick 回滚旧 tile");
+    assert!(level.client_update_resets.is_empty());
+
+    // 2) setDataNoUpdate：记录旧 tile/data，回滚恢复旧值。
+    let mut level = Level::new();
+    level.multiplayer_client = true;
+    level.ensure_chunk(0, 0);
+    level.set_tile_and_data(2, 5, 2, 3, 1);
+    assert!(level.client_set_data_no_update(2, 5, 2, 9));
+    assert_eq!(level.get_data(2, 5, 2), 9);
+    assert_eq!(
+        (
+            level.client_update_resets[0].tile,
+            level.client_update_resets[0].data
+        ),
+        (3, 1)
+    );
+    for _ in 0..CLIENT_RESET_TICKS {
+        level.tick();
+    }
+    assert_eq!((level.get_tile(2, 5, 2), level.get_data(2, 5, 2)), (3, 1));
+
+    // 3) setTileAndDataNoUpdate：记录旧 tile/data。
+    assert!(level.client_set_tile_and_data_no_update(2, 5, 2, 4, 3));
+    assert_eq!((level.get_tile(2, 5, 2), level.get_data(2, 5, 2)), (4, 3));
+    assert_eq!(
+        (
+            level.client_update_resets[0].tile,
+            level.client_update_resets[0].data
+        ),
+        (3, 1)
+    );
+
+    // 4) doSetTileAndData：clearResetRegion(同格) 后写入，不产生新回滚项。
+    let mut level = Level::new();
+    level.multiplayer_client = true;
+    level.ensure_chunk(0, 0);
+    level.set_tile(4, 6, 1, 3);
+    assert!(level.client_set_tile_no_update(4, 6, 1, 6));
+    assert_eq!(level.client_update_resets.len(), 1);
+    assert!(level.client_do_set_tile_and_data(4, 6, 1, 5, 1));
+    assert!(level.client_update_resets.is_empty(), "同格回滚项被清除");
+    assert_eq!((level.get_tile(4, 6, 1), level.get_data(4, 6, 1)), (5, 1));
+
+    // 5) clearResetRegion：只移除盒内项。
+    assert!(level.client_set_tile_no_update(1, 10, 2, 7));
+    assert!(level.client_set_tile_no_update(3, 10, 2, 7));
+    assert_eq!(level.client_update_resets.len(), 2);
+    level.clear_reset_region(1, 10, 2, 1, 10, 2);
+    assert_eq!(level.client_update_resets.len(), 1);
+    assert_eq!(level.client_update_resets[0].x, 3);
+}

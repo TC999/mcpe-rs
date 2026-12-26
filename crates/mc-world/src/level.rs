@@ -90,6 +90,20 @@ impl LoadedChunk {
     }
 }
 
+/// 源 `MultiPlayerLevel::ResetInfo`（MultiPlayerLevel.h:24-36，PORT-NET-119）：本地预测方块的回滚项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientTileReset {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub ticks: i32,
+    pub tile: i32,
+    pub data: i32,
+}
+
+/// 源 `MultiPlayerLevel::TICKS_BEFORE_RESET = SharedConstants::TicksPerSecond * 4`（MultiPlayerLevel.h:22）。
+pub const CLIENT_RESET_TICKS: i32 = 80;
+
 /// 源 Level 的 headless 子集（客户端与服务端共用）。
 pub struct Level {
     pub chunks: BTreeMap<(i32, i32), LoadedChunk>,
@@ -120,6 +134,8 @@ pub struct Level {
     /// 源 `MultiPlayerLevel` 子类标记（PORT-NET-118）：客户端联机 Level 的 tick/方块写入语义
     /// （`MultiPlayerLevel::tick`、`addToTickNextTick`/`tickPendingTicks`/`tickTiles` 覆写；PORT-NET-119 追加本地预测重置）。
     pub multiplayer_client: bool,
+    /// 源 `MultiPlayerLevel::updatesToReset`（MultiPlayerLevel.h:256，PORT-NET-119）：客户端本地预测待回滚列表。
+    pub client_update_resets: Vec<ClientTileReset>,
     pub counter: EntityIdCounter,
     pub difficulty_peaceful: bool,
     pub spawn_mobs: bool,
@@ -214,6 +230,7 @@ impl Level {
             sky_darken: 0,
             is_client_side: false,
             multiplayer_client: false,
+            client_update_resets: Vec::new(),
             counter: EntityIdCounter::new(),
             difficulty_peaceful: false,
             spawn_mobs: true,
@@ -622,6 +639,91 @@ impl Level {
         true
     }
 
+    /// 源 `MultiPlayerLevel::setDataNoUpdate`（MultiPlayerLevel.h:155-163，PORT-NET-119）：
+    /// `super::setDataNoUpdate` 成功后把旧 tile/data 压入 `updatesToReset`。
+    pub fn client_set_data_no_update(&mut self, x: i32, y: i32, z: i32, data: i32) -> bool {
+        let old_tile = self.get_tile(x, y, z);
+        let old_data = self.get_data(x, y, z);
+        if self.set_data(x, y, z, data) {
+            self.client_update_resets.push(ClientTileReset {
+                x,
+                y,
+                z,
+                ticks: CLIENT_RESET_TICKS,
+                tile: old_tile,
+                data: old_data,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 源 `MultiPlayerLevel::setTileAndDataNoUpdate`（MultiPlayerLevel.h:165-173，PORT-NET-119）。
+    pub fn client_set_tile_and_data_no_update(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: i32,
+        data: i32,
+    ) -> bool {
+        let old_tile = self.get_tile(x, y, z);
+        let old_data = self.get_data(x, y, z);
+        if self.set_tile_and_data(x, y, z, tile, data) {
+            self.client_update_resets.push(ClientTileReset {
+                x,
+                y,
+                z,
+                ticks: CLIENT_RESET_TICKS,
+                tile: old_tile,
+                data: old_data,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 源 `MultiPlayerLevel::setTileNoUpdate`（MultiPlayerLevel.h:175-183，PORT-NET-119）。
+    pub fn client_set_tile_no_update(&mut self, x: i32, y: i32, z: i32, tile: i32) -> bool {
+        let old_tile = self.get_tile(x, y, z);
+        let old_data = self.get_data(x, y, z);
+        if self.set_tile_no_update(x, y, z, tile) {
+            self.client_update_resets.push(ClientTileReset {
+                x,
+                y,
+                z,
+                ticks: CLIENT_RESET_TICKS,
+                tile: old_tile,
+                data: old_data,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 源 `MultiPlayerLevel::doSetTileAndData`（MultiPlayerLevel.h:185-194，PORT-NET-119）：
+    /// `clearResetRegion(x,y,z,x,y,z)` 后写入（不记录新回滚项）。
+    pub fn client_do_set_tile_and_data(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: i32,
+        data: i32,
+    ) -> bool {
+        self.clear_reset_region(x, y, z, x, y, z);
+        self.set_tile_and_data(x, y, z, tile, data)
+    }
+
+    /// 源 `MultiPlayerLevel::clearResetRegion`（MultiPlayerLevel.h:79-87，PORT-NET-119）：移除盒内回滚项。
+    pub fn clear_reset_region(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) {
+        self.client_update_resets.retain(|r| {
+            !(r.x >= x0 && r.y >= y0 && r.z >= z0 && r.x <= x1 && r.y <= y1 && r.z <= z1)
+        });
+    }
     /// 源 `Tile` 子类 `onRemove` 分派（PORT-NET-086）：
     /// - 54：`ChestTile::onRemove`（ChestTile.cpp:241-276）→ 服务端掉落箱内全部物品 →
     ///   `super::onRemove`（EntityTile.cpp:12-16 → `Level::removeTileEntity`）；
@@ -929,6 +1031,18 @@ impl Level {
                 self.time += TIME_STEP;
             }
             self.update_sky_darken();
+            // 源 `MultiPlayerLevel::tick`（:68-76，PORT-NET-119）：`updatesToReset` 每 tick `--ticks`，到 0 时
+            // `super::setTileAndDataNoUpdate(old)` + `sendTileUpdated`（Rust 无 listener）→ 本地预测回滚。
+            let mut i = 0;
+            while i < self.client_update_resets.len() {
+                self.client_update_resets[i].ticks -= 1;
+                if self.client_update_resets[i].ticks == 0 {
+                    let r = self.client_update_resets.remove(i);
+                    self.set_tile_and_data(r.x, r.y, r.z, r.tile, r.data);
+                } else {
+                    i += 1;
+                }
+            }
             return;
         }
         self.time += TIME_STEP;

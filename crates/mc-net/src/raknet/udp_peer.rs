@@ -1195,11 +1195,10 @@ impl RakPeer for UdpRakPeer {
             return false;
         };
         let target = PeerAddress::new(u32::from_le_bytes(ip.octets()), port, SYSTEM_INDEX_NONE);
+        // 源 `RakNetInstance::connect`（RakNetInstance.cpp:93）：`Connect(host, port, NULL, 0, NULL, 0, 12, 500, 0)`
+        // → sendConnectionAttemptCount=12、timeBetweenSendConnectionAttemptsMS=500（PORT-NET-124 修正原 6×1000）。
         self.requested.push(RequestedConnectionAttempt::new_connect(
-            target,
-            6,
-            1000,
-            self.now_ms,
+            target, 12, 500, self.now_ms,
         ));
         true
     }

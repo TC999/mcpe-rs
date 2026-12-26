@@ -827,3 +827,58 @@ fn level_tile_hooks_recalc_lock_dir_for_chest_and_furnace() {
     assert_eq!(level.get_data(9, 64, 2), 2, "client 不重算 lockDir");
     level.is_client_side = false;
 }
+
+#[test]
+fn mob_spawner_tick_schedule_and_conditions() {
+    let mut level = Level::new();
+    assert!(level.spawn_enemies && level.spawn_friendlies);
+    assert_eq!(level.mob_spawn_tick, 0);
+
+    // 无人时 tick_spawner 立即返回；验证每 2 tick 调度 + 计数器归零。
+    level.tick_mob_spawner();
+    assert_eq!(level.mob_spawn_tick, 1);
+    level.tick_mob_spawner();
+    assert_eq!(level.mob_spawn_tick, 0);
+
+    // 客户端 / spawn_mobs=false → 不计数。
+    level.is_client_side = true;
+    level.tick_mob_spawner();
+    assert_eq!(level.mob_spawn_tick, 0);
+    level.is_client_side = false;
+    level.spawn_mobs = false;
+    level.tick_mob_spawner();
+    assert_eq!(level.mob_spawn_tick, 0);
+    level.spawn_mobs = true;
+
+    // 有玩家 + spawn_enemies=false → tick_spawner 立即返回，不消耗 level.random。
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(3);
+    let p = Player::new(&counter, &mut rng, false, (100, 64, 100));
+    level.add_player(p);
+    level.random = Random::new(7);
+    level.set_spawn_settings(false, true);
+    level.tick_mob_spawner();
+    level.tick_mob_spawner();
+    let after_disabled = level.random.next_int();
+    assert_eq!(
+        after_disabled,
+        Random::new(7).next_int(),
+        "spawn_enemies=false 时不进入刷怪循环"
+    );
+
+    // spawn_enemies=true → 进入刷怪循环（消耗随机数）。
+    level.random = Random::new(7);
+    level.set_spawn_settings(true, true);
+    level.tick_mob_spawner();
+    level.tick_mob_spawner();
+    let after_enabled = level.random.next_int();
+    assert_ne!(
+        after_enabled,
+        Random::new(7).next_int(),
+        "spawn_enemies=true 时应进入刷怪循环"
+    );
+
+    // set_spawn_settings 直接改标志。
+    level.set_spawn_settings(true, false);
+    assert!(level.spawn_enemies && !level.spawn_friendlies);
+}

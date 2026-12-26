@@ -641,3 +641,17 @@ fn server_entity_data_sync_reaches_client() {
     );
     assert!(!server.level.entities[0].mob.entity_data.is_dirty());
 }
+
+#[test]
+fn server_level_runs_mob_spawner_every_two_ticks() {
+    let mut server = start_server(1001);
+    assert_eq!(server.level.mob_spawn_tick, 0);
+    server.tick(1000);
+    assert_eq!(server.level.mob_spawn_tick, 1);
+    server.tick(1010);
+    assert_eq!(server.level.mob_spawn_tick, 0);
+    server.tick(1020);
+    assert_eq!(server.level.mob_spawn_tick, 1);
+    server.tick(1030);
+    assert_eq!(server.level.mob_spawn_tick, 0);
+}

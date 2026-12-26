@@ -65,7 +65,13 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
        - **4b-3a（PORT-NET-106，已完成）**：世界时间与睡眠（`ServerLevel::tick`/`updateSleepingPlayerList`/
          `awakenAllPlayers`/`Level::tick` 的每 256 tick `SetTime` 广播/`isSleepingLongEnough`）；
        - **4b-3b（PORT-NET-107，已完成）**：实体 tick 接线（`tick_entities_only` 接入 `NetServer` + 掉落/广播 + `sendEntityData` 脏数据广播 + tick 顺序分段）；
-       - **4b-3c（待开卡）**：mob spawner / `tickTiles` / `ChunkSource::tick`；
+       - **4b-3c（PORT-NET-108+）**：服务端 `Level::tick` 剩余段，拆三小步：
+         - **4b-3c-1（PORT-NET-108，已完成）**：MobSpawner 段（`spawn_enemies`/`spawn_friendlies` +
+           每 2 tick 调度 + `tick_mob_spawner` 接入 `ServerLevel::tick`）；
+         - **4b-3c-2（待开卡）**：`tickTiles`（9×9 区块 × 20 随机方块刻 + `_randValue/_addend` +
+           `Tile::shouldTick`/`Tile::tick` 子集）；
+         - **4b-3c-3（待开卡）**：`ChunkSource::tick` / tileEntities tick / `tickEntities` 的
+           pendingRemoved 清理；
    - **4c（待开卡）**：客户端联机接入（mc-client 连接/StartGame/ChunkData 应用到 Level）。
 
 ## 后果
@@ -125,4 +131,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-net -p mc-server` 全绿：`mc-net --lib` 300/300（+2 `tick_entities_only` / `sendEntityData`）、
   `mc-server` `net_server_loopback` 11/11（+1 `server_entity_data_sync_reaches_client`）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4b-3c-1 验证（PORT-NET-108）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_level` 30/30（+1
+  `mob_spawner_tick_schedule_and_conditions`）、`mc-server` `net_server_loopback` 12/12（+1
+  `server_level_runs_mob_spawner_every_two_ticks`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

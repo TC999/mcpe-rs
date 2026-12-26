@@ -107,6 +107,12 @@ pub struct Level {
     pub counter: EntityIdCounter,
     pub difficulty_peaceful: bool,
     pub spawn_mobs: bool,
+    /// 源 `Level::_spawnEnemies`（Level.h:321；构造 true）。
+    pub spawn_enemies: bool,
+    /// 源 `Level::_spawnFriendlies`（Level.h:320；构造 true）。
+    pub spawn_friendlies: bool,
+    /// 源 `Level::tick` 内函数静态 `_mobSpawnTick`（Level.cpp:186）→ Rust Level 字段（差异登记）。
+    pub mob_spawn_tick: i32,
     /// 源 Level 的光照更新队列（Level.h:330 _lightUpdates）。
     pub light_updates: Vec<crate::lighting::LightUpdate>,
     /// 源 _maxRecurse（Level.cpp:1790）。
@@ -181,6 +187,9 @@ impl Level {
             counter: EntityIdCounter::new(),
             difficulty_peaceful: false,
             spawn_mobs: true,
+            spawn_enemies: true,
+            spawn_friendlies: true,
+            mob_spawn_tick: 0,
             light_updates: Vec::new(),
             max_recurse: 0,
             lights_enabled: true,
@@ -793,6 +802,33 @@ impl Level {
     /// 源 Level::updateSkyDarken / updateSkyBrightness（Level.cpp:1872-1879, 2200-2206）。
     pub fn update_sky_darken(&mut self) {
         self.sky_darken = self.get_sky_darken(1.0);
+    }
+
+    /// 源 `Level::setSpawnSettings(bool spawnEnemies, bool spawnFriendlies)`（Level.h:246）。
+    pub fn set_spawn_settings(&mut self, spawn_enemies: bool, spawn_friendlies: bool) {
+        self.spawn_enemies = spawn_enemies;
+        self.spawn_friendlies = spawn_friendlies;
+    }
+
+    /// 源 `Level::tick` 开头的 MobSpawner 段（Level.cpp:185-195）：
+    /// `!isClientSide && getSpawnMobs()` → `++_mobSpawnTick >= 2` → 归 0 并
+    /// `MobSpawner::tick(this, spawnEnemies && difficulty > PEACEFUL, spawnFriendlies && (time % 400) < 2)`。
+    ///
+    /// 差异：源 `_mobSpawnTick` 为函数内 `static`（跨 Level 共享）→ Rust Level 字段；
+    /// `MobSpawner::tick` 是既有简化移植（`tick_spawner`）。
+    pub fn tick_mob_spawner(&mut self) {
+        if self.is_client_side || !self.spawn_mobs {
+            return;
+        }
+        self.mob_spawn_tick += 1;
+        if self.mob_spawn_tick >= 2 {
+            self.mob_spawn_tick = 0;
+            let spawn_enemies = self.spawn_enemies && !self.difficulty_peaceful;
+            let spawn_friendlies = self.spawn_friendlies && (self.time % 400) < 2;
+            let mut random = std::mem::replace(&mut self.random, Random::new(0));
+            crate::mob_spawner::tick_spawner(self, spawn_enemies, spawn_friendlies, &mut random);
+            self.random = random;
+        }
     }
 
     /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken + 计划刻（tickPendingTicks）+ 光照队列。

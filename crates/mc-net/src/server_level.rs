@@ -145,6 +145,8 @@ impl ServerLevel {
         sink: &mut dyn ServerPacketSink,
     ) {
         // 源 `super::tick()`（Level::tick）。
+        // 源 Level::tick 开头的 MobSpawner 段（Level.cpp:185-195；time 尚未 +1）。
+        level.tick_mob_spawner();
         level.tick();
         // 源 Level::tick 非 nightMode 分支：`if ((time & 255) == 0) { SetTimePacket(time) 广播; }`
         // （本实现放在 super::tick() 之后，相对源 tickPendingTicks/tickTiles 的发送时点有差异，见任务卡）。

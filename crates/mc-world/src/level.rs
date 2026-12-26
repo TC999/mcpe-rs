@@ -16,6 +16,7 @@ use crate::entity::mob::player::Player;
 use crate::entity::{EntityIdCounter, EntityLevel};
 use crate::game_mode::{GameMode, GameModeLevel, ItemRef};
 use crate::phys::aabb::AABB;
+use crate::phys::{HitResult, Vec3};
 use crate::storage::entities_dat::{ChunkEntities, StoredTileEntity};
 use crate::tile_entity;
 use crate::tile_table;
@@ -986,6 +987,44 @@ impl Level {
     }
 }
 
+/// 源 `Level::clip`（Level.cpp:849-954）在 `Level` 上的适配（PORT-NET-088）。
+///
+/// 差异登记：
+/// - `tile_may_pick`：仅液体（8..=11）按 `liquid && data == 0`，其余 true（同 Tile.cpp:572-580）；
+/// - `tile_aabb_at`：`tile_aabb_dynamic`（`solidOnly` 用，本项目 clip 调用恒 false）；
+/// - `tile_clip_at`：楼梯走 `stair_clip`，其余用**局部满格**形状（数据相关形状如半砖/活板门/栅栏
+///   在 clip 中按满格近似——与 PORT-WORLD-021 测试 harness 一致，差异登记）。
+impl crate::collision::ClipLevel for Level {
+    fn tile_may_pick(&self, id: u8, data: i32, liquid: bool) -> bool {
+        if (8..=11).contains(&id) {
+            return liquid && data == 0;
+        }
+        true
+    }
+
+    fn tile_aabb_at(&self, id: u8, data: i32, x: i32, y: i32, z: i32) -> Option<AABB> {
+        crate::collision::tile_aabb_dynamic(id, data, self, x, y, z)
+    }
+
+    fn tile_clip_at(
+        &self,
+        id: u8,
+        data: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        a: &Vec3,
+        b: &Vec3,
+    ) -> HitResult {
+        if crate::collision::is_stairs(id) {
+            return crate::collision::stair_clip(self, x, y, z, a, b);
+        }
+        let _ = data;
+        let shape = AABB::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        crate::collision::tile_clip(&shape, x, y, z, a, b)
+    }
+}
+
 /// 源 Level::getCubes 的碰撞查询。
 impl crate::collision::CollisionLevel for Level {
     fn get_tile(&self, x: i32, y: i32, z: i32) -> u8 {
@@ -1107,6 +1146,43 @@ pub fn survival_stop_destroy(level: &mut Level) {
 /// 源 Mob::canSee：线段无阻挡。
 pub fn can_see(level: &Level, from: (f32, f32, f32), to: (f32, f32, f32)) -> bool {
     !clip_hit(level, from, to)
+}
+
+/// 源 `Level::getSeenPercent(center, bb)`（Level.cpp:1674-1691）：
+/// 在实体 AABB 内按 `1 / ((max - min) * 2 + 1)` 步长采样，逐点 `clip(点, center)`，
+/// 返回未被方块遮挡的采样比例（爆炸伤害的视线衰减）。
+///
+/// 差异登记：`Level::clip` 的三参重载（liquid=false / solidOnly=false）由
+/// `collision::level_clip` 等价表达；数据相关的非楼梯形状按满格近似（同 PORT-WORLD-021 测试 harness）。
+pub fn get_seen_percent(level: &Level, center: (f32, f32, f32), bb: &AABB) -> f32 {
+    let xs = 1.0f32 / ((bb.x1 - bb.x0) * 2.0 + 1.0);
+    let ys = 1.0f32 / ((bb.y1 - bb.y0) * 2.0 + 1.0);
+    let zs = 1.0f32 / ((bb.z1 - bb.z0) * 2.0 + 1.0);
+    let center_v = Vec3::new(center.0, center.1, center.2);
+    let mut hits = 0i32;
+    let mut count = 0i32;
+    let mut xx = 0.0f32;
+    while xx <= 1.0 {
+        let mut yy = 0.0f32;
+        while yy <= 1.0 {
+            let mut zz = 0.0f32;
+            while zz <= 1.0 {
+                let from = Vec3::new(
+                    bb.x0 + (bb.x1 - bb.x0) * xx,
+                    bb.y0 + (bb.y1 - bb.y0) * yy,
+                    bb.z0 + (bb.z1 - bb.z0) * zz,
+                );
+                if !crate::collision::level_clip(level, &from, &center_v, false, false).is_hit() {
+                    hits += 1;
+                }
+                count += 1;
+                zz += zs;
+            }
+            yy += ys;
+        }
+        xx += xs;
+    }
+    hits as f32 / count as f32
 }
 
 /// 源 Level::clip 的方块遮挡子集（线段是否穿过非空气方块）。

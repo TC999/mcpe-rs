@@ -234,6 +234,7 @@ impl ServerSideNetworkHandler {
         let Some(level) = level else {
             return;
         };
+        let before_items = level.item_entities.len();
         let before_tnt = level.primed_tnts.len();
         let (to_blow, spawns) = {
             let mut mob_level = ServerMobLevel::new(sink);
@@ -244,6 +245,8 @@ impl ServerSideNetworkHandler {
             let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
             level.item_entities[item_idx].throw_time = 10;
         }
+        // 源 `spawnResources` / `spawnAtLocation` → addEntity → entityAdded 广播 AddItemEntityPacket
+        self.announce_new_item_entities(level, before_items, sink);
         // 源 finalize 内 `wasExploded` → addEntity → entityAdded 广播 AddEntityPacket（先于 ExplodePacket）
         self.announce_new_primed_tnts(level, before_tnt, sink);
         let Some(to_blow) = to_blow else {
@@ -401,6 +404,26 @@ impl ServerSideNetworkHandler {
         }
     }
 
+    /// 广播 `level.item_entities[before..]` 的新增掉落物（源 `Entity::spawnAtLocation` / `Player::drop` /
+    /// `Tile::popResource` → `level->addEntity` → `entityAdded` → `getAddPacketFromEntity`（ItemEntity 分支
+    /// `:65-68` 速度量化回写）→ `raknetInstance->send` → `send_all(AddItemEntityPacket)`）。
+    /// `before` 为动作前 `item_entities.len()`。
+    fn announce_new_item_entities(
+        &self,
+        level: &mut Level,
+        before: usize,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        for i in before..level.item_entities.len() {
+            let packet = AddItemEntityPacket::from_item_entity(&level.item_entities[i]);
+            let e = &mut level.item_entities[i].entity;
+            e.xd = packet.xa();
+            e.yd = packet.ya();
+            e.zd = packet.za();
+            sink.send_all(Packet::AddItemEntity(packet));
+        }
+    }
+
     /// 服务端主循环 tick 的 headless seam（源 `MinecraftServer` / `ServerLevel` 未移植）：
     /// 源 `Minecraft.cpp:508-602` 每 tick 顺序 `level->tickEntities()` → `level->tick()`；
     /// `Level::tickEntities` 内实体 tick（PrimedTnt 引信/爆炸、FallingTile 落地）与 `addEntity/removeEntity`
@@ -424,6 +447,7 @@ impl ServerSideNetworkHandler {
         let Some(level) = level else {
             return;
         };
+        let before_items = level.item_entities.len();
         let before_tnt: Vec<i32> = level
             .primed_tnts
             .iter()
@@ -445,6 +469,7 @@ impl ServerSideNetworkHandler {
             let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
             level.item_entities[item_idx].throw_time = 10;
         }
+        self.announce_new_item_entities(level, before_items, sink);
         // entityAdded：本 tick 新增 PrimedTnt / FallingTile
         for t in level.primed_tnts.iter() {
             if !before_tnt.contains(&t.entity.entity_id) {
@@ -791,6 +816,7 @@ impl ServerSideNetworkHandler {
             let can_destroy = level.entities[player_idx]
                 .inventory
                 .can_destroy(old_id as u8);
+            let before_items = level.item_entities.len();
             if !is_creative && can_destroy {
                 // 源 :363 `oldTile->playerDestroy(level, player, x, y, z, data);`
                 // 源 `Player::getSelectedItem()` → `inventory->getSelected()`（shears 分支用）。
@@ -809,6 +835,8 @@ impl ServerSideNetworkHandler {
                     random,
                 );
             }
+            // 源 `playerDestroy` 的掉落经 `addEntity → entityAdded` 广播 AddItemEntityPacket（先于 destroy）
+            self.announce_new_item_entities(level, before_items, sink);
             // 源 :365 `oldTile->destroy(level, x, y, z, data)`（Tile::destroy 基类空；TntTile 的 EXPLODE_BIT 引燃，PORT-NET-091）
             let before_tnt = level.primed_tnts.len();
             mc_world::tile_tnt::destroy(level, x, y, z, data, random);
@@ -1014,6 +1042,7 @@ impl ServerSideNetworkHandler {
         } else {
             return;
         };
+        let before_items = level.item_entities.len();
         if packet.action == crate::packet::interact::ATTACK {
             // 源 `player->swing(); minecraft->gameMode->attack(player, entity);`
             level.entities[src_idx].mob.swing();
@@ -1116,6 +1145,8 @@ impl ServerSideNetworkHandler {
                 Target::Player(_) | Target::Item(_) => {}
             }
         }
+        // 源击杀掉落 / 剪毛 sparse `addEntity → entityAdded` 广播（在 Interact 转发之前）
+        self.announce_new_item_entities(level, before_items, sink);
         // 源 `redistributePacket(packet, source);`
         sink.send_except(Packet::Interact(packet.clone()), source);
     }
@@ -1243,6 +1274,7 @@ impl ServerSideNetworkHandler {
         level: Option<&mut Level>,
         packet: &SendInventoryPacket,
         random: &mut Random,
+        sink: &mut dyn ServerPacketSink,
     ) {
         let Some(level) = level else {
             return;
@@ -1265,6 +1297,7 @@ impl ServerSideNetworkHandler {
             .base
             .replace(&items, packet.num_items as i32);
         if (packet.extra & SendInventoryPacket::EXTRA_DROP) != 0 {
+            let before_items = level.item_entities.len();
             let base_slots = player.inventory.base.num_linked_slots as usize;
             let slots: Vec<i32> = (base_slots..player.inventory.base.items.len())
                 .filter(|&i| {
@@ -1286,6 +1319,7 @@ impl ServerSideNetworkHandler {
                 }
                 player.inventory.base.clear_slot(slot);
             }
+            self.announce_new_item_entities(level, before_items, sink);
         }
         level.entities[idx] = player;
     }
@@ -1301,6 +1335,7 @@ impl ServerSideNetworkHandler {
         level: Option<&mut Level>,
         packet: &DropItemPacket,
         random: &mut Random,
+        sink: &mut dyn ServerPacketSink,
     ) {
         let Some(level) = level else {
             return;
@@ -1313,7 +1348,9 @@ impl ServerSideNetworkHandler {
             return;
         };
         let mut player = level.entities[idx].clone();
+        let before_items = level.item_entities.len();
         player.drop(packet.item, packet.drop_type != 0, level, random);
+        self.announce_new_item_entities(level, before_items, sink);
         level.entities[idx] = player;
     }
 
@@ -1429,6 +1466,7 @@ impl ServerSideNetworkHandler {
         }
         let diff = packet.health - SetHealthPacket::HEALTH_MODIFY_OFFSET;
         if diff > 0 {
+            let before_items = level.item_entities.len();
             let spawns = {
                 let mut mob_level = ServerMobLevel::new(sink);
                 level.entities[idx].hurt(diff, false, Difficulty::Normal, &mut mob_level, random);
@@ -1438,6 +1476,7 @@ impl ServerSideNetworkHandler {
                 let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
                 level.item_entities[item_idx].throw_time = 10;
             }
+            self.announce_new_item_entities(level, before_items, sink);
         } else if diff < 0 {
             // 源 `p->heal(-diff)`（Player 继承 Mob::heal）
             level.entities[idx].mob.heal(-diff);
@@ -1531,6 +1570,7 @@ impl ServerSideNetworkHandler {
             .position(|p| p.mob.entity.entity_id == packet.entity_id)
         {
             let mut player = level.entities[idx].clone();
+            let before_items = level.item_entities.len();
             let spawns = {
                 let mut mob_level = ServerMobLevel::new(sink);
                 player.handle_entity_event(event_id, &mut mob_level, random);
@@ -1540,6 +1580,7 @@ impl ServerSideNetworkHandler {
                 let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
                 level.item_entities[item_idx].throw_time = 10;
             }
+            self.announce_new_item_entities(level, before_items, sink);
             level.entities[idx] = player;
             return;
         }
@@ -1549,6 +1590,7 @@ impl ServerSideNetworkHandler {
             .position(|m| m.entity.entity_id == packet.entity_id)
         {
             let mut mob = level.mobs[idx].clone();
+            let before_items = level.item_entities.len();
             let spawns = {
                 let mut mob_level = ServerMobLevel::new(sink);
                 mob.handle_entity_event(event_id, &mut mob_level, random);
@@ -1558,6 +1600,7 @@ impl ServerSideNetworkHandler {
                 let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
                 level.item_entities[item_idx].throw_time = 10;
             }
+            self.announce_new_item_entities(level, before_items, sink);
             level.mobs[idx] = mob;
         }
     }
@@ -1771,14 +1814,14 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
     fn handle_send_inventory(&mut self, _source: u64, packet: &SendInventoryPacket) {
         let level = self.level.as_deref_mut();
         self.handler
-            .handle_send_inventory(level, packet, &mut self.event_random);
+            .handle_send_inventory(level, packet, &mut self.event_random, &mut *self.sink);
     }
 
     /// 源 `ServerSideNetworkHandler::handle(DropItemPacket*)`（:581-590）。
     fn handle_drop_item(&mut self, _source: u64, packet: &DropItemPacket) {
         let level = self.level.as_deref_mut();
         self.handler
-            .handle_drop_item(level, packet, &mut self.event_random);
+            .handle_drop_item(level, packet, &mut self.event_random, &mut *self.sink);
     }
 
     /// 源 `ServerSideNetworkHandler::handle(SetHealthPacket*)`（:630-643）。
@@ -3201,16 +3244,33 @@ mod tests {
         assert_eq!(level.get_data(4, 64, 4), 0);
         assert!(level.entities[0].mob.swinging);
         assert_eq!(level.entities[0].mob.swing_time, -1);
+        assert_eq!(sink.all.len(), 2, "UpdateBlock + AddItemEntity");
         assert_eq!(
-            sink.all,
-            vec![Packet::UpdateBlock(UpdateBlockPacket {
+            sink.all[0],
+            Packet::UpdateBlock(UpdateBlockPacket {
                 x: 4,
                 z: 4,
                 y: 64,
                 block_id: 0,
                 block_data: 0,
-            })]
+            })
         );
+        match &sink.all[1] {
+            Packet::AddItemEntity(p) => {
+                let e = &level.item_entities[0];
+                assert_eq!(
+                    (p.id, p.item_id, p.item_count, p.aux_value),
+                    (e.entity.entity_id, 3, 1, 0)
+                );
+                assert_eq!((p.x, p.y, p.z), (e.entity.x, e.entity.y, e.entity.z));
+                // 源 getAddPacketFromEntity :65-68：构造后速度回写为量化回读值
+                assert_eq!(
+                    (e.entity.xd, e.entity.yd, e.entity.zd),
+                    (p.xa(), p.ya(), p.za())
+                );
+            }
+            other => panic!("expected AddItemEntity, got {other:?}"),
+        }
         assert_eq!(level.item_entities.len(), 1);
         assert_eq!(
             (
@@ -3325,9 +3385,14 @@ mod tests {
             1,
             "survival drop then creative no-drop"
         );
-        assert_eq!(sink.all.len(), 2);
+        assert_eq!(
+            sink.all.len(),
+            3,
+            "UpdateBlock(4) + AddItemEntity + UpdateBlock(5)"
+        );
         assert!(matches!(&sink.all[0], Packet::UpdateBlock(u) if u.x == 4 && u.block_id == 0));
-        assert!(matches!(&sink.all[1], Packet::UpdateBlock(u) if u.x == 5 && u.block_id == 0));
+        assert!(matches!(&sink.all[1], Packet::AddItemEntity(a) if a.item_id == 3));
+        assert!(matches!(&sink.all[2], Packet::UpdateBlock(u) if u.x == 5 && u.block_id == 0));
     }
 
     #[test]
@@ -3843,7 +3908,7 @@ mod tests {
             item: ItemInstance::new(264, 3, 0),
         };
         // 源 :583 level 缺失 -> no-op
-        h.handle_drop_item(None, &pkt, &mut rng);
+        h.handle_drop_item(None, &pkt, &mut rng, &mut RecordSink::new());
         assert!(level.item_entities.is_empty());
         // 未命中 / 非玩家（mob 201）-> no-op
         h.handle_drop_item(
@@ -3853,6 +3918,7 @@ mod tests {
                 ..pkt.clone()
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         h.handle_drop_item(
             Some(&mut level),
@@ -3861,10 +3927,11 @@ mod tests {
                 ..pkt.clone()
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         assert!(level.item_entities.is_empty());
         // 命中：p->drop(new ItemInstance(packet->item), packet->dropType != 0)
-        h.handle_drop_item(Some(&mut level), &pkt, &mut rng);
+        h.handle_drop_item(Some(&mut level), &pkt, &mut rng, &mut RecordSink::new());
         assert_eq!(level.item_entities.len(), 1);
         let e = &level.item_entities[0];
         assert_eq!((e.item.id, e.item.count, e.item.aux_value), (264, 3, 0));
@@ -3883,9 +3950,11 @@ mod tests {
                 item: ItemInstance::new(265, 1, 0),
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         assert_eq!(level.item_entities.len(), 2);
-        assert_eq!(level.item_entities[1].entity.yd, 0.2);
+        // 源 getAddPacketFromEntity :65-68：AddItemEntity 广播后速度回写为量化值 25/128
+        assert_eq!(level.item_entities[1].entity.yd, 0.1953125);
         assert_eq!(level.item_entities[1].throw_time, 40);
         // null item -> 不生成
         h.handle_drop_item(
@@ -3896,6 +3965,7 @@ mod tests {
                 item: ItemInstance::null(),
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         assert_eq!(level.item_entities.len(), 2);
     }
@@ -3921,6 +3991,7 @@ mod tests {
                 items: vec![ItemInstance::new(264, 2, 0)],
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         assert_eq!(level.entities[0].inventory.base.get_item(20).unwrap().id, 1);
         // 未命中 entity -> no-op
@@ -3933,6 +4004,7 @@ mod tests {
                 items: vec![ItemInstance::new(264, 2, 0)],
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         assert_eq!(level.entities[0].inventory.base.get_item(20).unwrap().id, 1);
         // replace(items, num_items): 从 base(9) 起；null -> 空槽；旧槽 20 被 clearInventory 清掉
@@ -3949,6 +4021,7 @@ mod tests {
                 ],
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         let inv = &level.entities[0].inventory;
         assert_eq!(inv.base.get_item(9), Some(ItemInstance::new(264, 2, 0)));
@@ -3965,11 +4038,13 @@ mod tests {
                 items: vec![ItemInstance::new(264, 2, 0), ItemInstance::new(265, 1, 0)],
             },
             &mut rng,
+            &mut RecordSink::new(),
         );
         assert_eq!(level.item_entities.len(), 2);
         assert_eq!(level.item_entities[0].item.id, 264);
         assert_eq!(level.item_entities[0].item.count, 2);
-        assert_eq!(level.item_entities[0].entity.yd, 0.2, "randomly=true");
+        // 源 :65-68 量化回写（25/128）
+        assert_eq!(level.item_entities[0].entity.yd, 0.1953125, "randomly=true");
         assert_eq!(level.item_entities[0].throw_time, 40);
         assert_eq!(level.item_entities[1].item.id, 265);
         assert!(level.entities[0].inventory.base.get_item(9).is_none());
@@ -5063,7 +5138,11 @@ mod tests {
             1,
             "shears hurt(1)"
         );
-        assert!(sink.all.is_empty());
+        // 剪毛掉落经 entityAdded 广播 AddItemEntity（source 剪毛时）
+        assert_eq!(sink.all.len(), level.item_entities.len());
+        assert!(sink.all.iter().all(
+            |p| matches!(p, Packet::AddItemEntity(a) if a.item_id == 35 && a.item_count == 1)
+        ));
         assert_eq!(sink.except, vec![(7, Packet::Interact(inter.clone()))]);
         // 已剪毛再次交互：不再掉落/消耗
         let before = level.item_entities.len();
@@ -5163,5 +5242,90 @@ mod tests {
         h.handle_interact(Some(&mut level), 7, &inter3, &mut sink, &mut rng);
         assert_eq!(level.mobs[2].sheep_color(), !4 & 0xf);
         assert!(level.entities[0].inventory.get_selected().is_none());
+    }
+
+    #[test]
+    fn handle_drop_item_broadcasts_add_item_entity_with_speed_writeback() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.mob.entity.x = 1.0;
+        p.mob.entity.y = 65.0;
+        p.mob.entity.z = 2.0;
+        p.mob.entity.y_rot = 0.0;
+        p.mob.entity.x_rot = 0.0;
+        level.add_player(p);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(4);
+        let pkt = DropItemPacket {
+            entity_id: 50,
+            drop_type: 1,
+            item: ItemInstance::new(264, 2, 0),
+        };
+        h.handle_drop_item(Some(&mut level), &pkt, &mut rng, &mut sink);
+        assert_eq!(level.item_entities.len(), 1);
+        let e = &level.item_entities[0];
+        assert_eq!(sink.all.len(), 1);
+        match &sink.all[0] {
+            Packet::AddItemEntity(a) => {
+                assert_eq!(
+                    (a.id, a.item_id, a.item_count, a.aux_value),
+                    (e.entity.entity_id, 264, 2, 0)
+                );
+                assert_eq!((a.x, a.y, a.z), (e.entity.x, e.entity.y, e.entity.z));
+                // 源 getAddPacketFromEntity :65-68：速度回写为量化回读值
+                assert_eq!(
+                    (e.entity.xd, e.entity.yd, e.entity.zd),
+                    (a.xa(), a.ya(), a.za())
+                );
+            }
+            other => panic!("expected AddItemEntity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn handle_interact_kill_drop_broadcasts_add_item_entity() {
+        use crate::packet::interact;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut a = make_player(11, "Alex");
+        a.mob.entity.entity_id = 50;
+        a.mob.entity.x = 2.0;
+        a.mob.entity.y = 65.0;
+        a.mob.entity.z = 2.0;
+        level.add_player(a);
+        let mut pig =
+            mc_world::entity::mob::kinds::spawn_pig(&EntityIdCounter::new(), &mut Random::new(3));
+        pig.entity.entity_id = 202;
+        pig.entity.x = 7.0;
+        pig.entity.z = 8.0;
+        pig.health = 1;
+        level.add_mob(pig);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(6);
+        let attack = InteractPacket {
+            action: interact::ATTACK,
+            source_id: 50,
+            target_id: 202,
+        };
+        // health 1 的 Pig：hurt 1 → die → dropDeathLoot(319,1) → addEntity → AddItemEntity 广播
+        h.handle_interact(Some(&mut level), 7, &attack, &mut sink, &mut rng);
+        assert_eq!(level.item_entities.len(), 1, "porkchop drop");
+        assert_eq!(level.item_entities[0].item.id, 319);
+        assert_eq!(level.item_entities[0].item.count, 1);
+        assert_eq!(level.item_entities[0].throw_time, 10);
+        let e = &level.item_entities[0];
+        let add = sink.all.iter().find_map(|p| match p {
+            Packet::AddItemEntity(a) if a.item_id == 319 => Some(a),
+            _ => None,
+        });
+        let add = add.expect("AddItemEntity for death loot");
+        assert_eq!((add.x, add.y, add.z), (e.entity.x, e.entity.y, e.entity.z));
+        assert_eq!(
+            (e.entity.xd, e.entity.yd, e.entity.zd),
+            (add.xa(), add.ya(), add.za())
+        );
+        assert_eq!(sink.except, vec![(7, Packet::Interact(attack))]);
     }
 }

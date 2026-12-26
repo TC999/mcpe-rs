@@ -3442,7 +3442,11 @@ fn server_drop_item_and_send_inventory_after_login() {
     let e = &level.item_entities[0];
     assert_eq!((e.item.id, e.item.count, e.item.aux_value), (264, 2, 0));
     assert_eq!(e.throw_time, 40);
-    assert_eq!(e.entity.yd, 0.2, "dropType != 0 -> randomly");
+    // 源 getAddPacketFromEntity :65-68：AddItemEntity 广播后速度回写为量化值 25/128
+    assert_eq!(
+        e.entity.yd, 0.1953125,
+        "dropType != 0 -> randomly (quantized writeback)"
+    );
 
     // client 发 SendInventory(entity_id=eid, num_items=1, items=[265×3]) -> replace
     client_inst.send(

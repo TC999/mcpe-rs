@@ -262,3 +262,48 @@ fn get_seen_percent_one_when_clear_and_zero_behind_wall() {
     }
     assert_eq!(get_seen_percent(&level, center, &bb), 0.0);
 }
+
+/// 源 `Level::explode(Entity*, x, y, z, r, fire)`（Level.cpp:1658-1672）世界侧包装：
+/// 服务端返回 `Some(to_blow)` 并 finalize；客户端返回 `None` 且不改世界。
+#[test]
+fn level_explode_returns_to_blow_on_server_and_none_on_client() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    for x in 0..16 {
+        for z in 0..16 {
+            level.set_tile(x, 64, z, 1);
+        }
+    }
+    let mut ml = NoMobLevel;
+    let to_blow = level
+        .explode(
+            None,
+            8.0,
+            64.0,
+            8.0,
+            4.0,
+            false,
+            &mut ml,
+            &mut Random::new(0),
+        )
+        .expect("server-side returns toBlow");
+    assert!(!to_blow.is_empty());
+    assert_eq!(level.get_tile(8, 64, 8), 0, "finalize 清除命中方块");
+    // 客户端侧守卫：不返回 toBlow、不改方块
+    let mut client = Level::new();
+    client.ensure_chunk(0, 0);
+    client.is_client_side = true;
+    client.set_tile(1, 64, 1, 1);
+    let got = client.explode(
+        None,
+        1.0,
+        64.0,
+        1.0,
+        2.0,
+        false,
+        &mut ml,
+        &mut Random::new(0),
+    );
+    assert!(got.is_none());
+    assert_eq!(client.get_tile(1, 64, 1), 1);
+}

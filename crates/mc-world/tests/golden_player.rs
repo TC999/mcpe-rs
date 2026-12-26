@@ -23,7 +23,7 @@ impl MobLevel for RecLevel {
         self.spawns.push((i, c, a));
     }
     fn award_kill_score(&mut self, _v: i32, _s: i32) {}
-    fn broadcast_entity_event(&mut self, e: i32) {
+    fn broadcast_entity_event(&mut self, _entity_id: i32, e: i32) {
         self.events.push(e);
     }
     fn play_sound(&mut self, n: &str) {

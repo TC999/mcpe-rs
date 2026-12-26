@@ -44,7 +44,7 @@ impl MobLevel for RecMobLevel {
     fn award_kill_score(&mut self, _victim_id: i32, score: i32) {
         self.kill_scores.push(score);
     }
-    fn broadcast_entity_event(&mut self, event: i32) {
+    fn broadcast_entity_event(&mut self, _entity_id: i32, event: i32) {
         self.events.push(event);
     }
     fn play_sound(&mut self, name: &str) {

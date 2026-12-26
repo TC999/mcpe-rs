@@ -15,6 +15,7 @@ use mc_core::random::Random;
 use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::mob::{Mob, MobLevel};
+use mc_world::explosion::ExplosionSource;
 use mc_world::game_mode::{GameMode, ItemRef};
 use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
@@ -42,8 +43,9 @@ pub trait ServerPacketSink {
 /// 服务端实体事件处理的 Level 侧副作用适配（PORT-NET-071）。
 ///
 /// 对应源服务端 `level`（`isClientSide == false`）对实体事件的回调：
-/// - `broadcast_entity_event`：源 `Level::broadcastEntityEvent`（Level.cpp:2064-2069）→
-///   `raknetInstance->send(EntityEventPacket(entityId, eventId))` 广播给所有客户端；
+/// - `broadcast_entity_event(entity_id, event)`：源 `Level::broadcastEntityEvent(Entity* e, char event)`
+///   （Level.cpp:2064-2069）→ `raknetInstance->send(EntityEventPacket(e->entityId, eventId))` 广播给所有客户端；
+///   `entity_id` 由 `Mob::hurt` / `Mob::die` 传入 `self.entity.entity_id`（爆炸等多实体场景各自广播）；
 /// - `spawn_at_location`：源 `Entity::spawnAtLocation`（Entity.cpp:899-917）→ 收集请求，
 ///   由 handler 在实体坐标生成 `ItemEntity`（`throwTime = 10`）并加入 Level；
 /// - `award_kill_score`：源 `Mob::die(NULL)` 中 source == NULL 不调用 → no-op；
@@ -51,15 +53,13 @@ pub trait ServerPacketSink {
 ///   未覆写）→ no-op。
 struct ServerMobLevel<'a> {
     sink: &'a mut dyn ServerPacketSink,
-    entity_id: i32,
     spawns: Vec<(i32, i32, i32)>,
 }
 
 impl<'a> ServerMobLevel<'a> {
-    fn new(sink: &'a mut dyn ServerPacketSink, entity_id: i32) -> Self {
+    fn new(sink: &'a mut dyn ServerPacketSink) -> Self {
         ServerMobLevel {
             sink,
-            entity_id,
             spawns: Vec::new(),
         }
     }
@@ -72,9 +72,9 @@ impl MobLevel for ServerMobLevel<'_> {
 
     fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
 
-    fn broadcast_entity_event(&mut self, event: i32) {
+    fn broadcast_entity_event(&mut self, entity_id: i32, event: i32) {
         self.sink.send_all(Packet::EntityEvent(EntityEventPacket {
-            entity_id: self.entity_id,
+            entity_id,
             event_id: event as u8,
         }));
     }
@@ -198,6 +198,56 @@ impl ServerSideNetworkHandler {
         sink: &mut dyn ServerPacketSink,
     ) {
         sink.send_all(Packet::TileEvent(TileEventPacket { x, y, z, b0, b1 }));
+    }
+
+    /// 源 `Level::explode(Entity* source, float x, float y, float z, float r, bool fire)`（Level.cpp:1658-1672）：
+    /// 非客户端 → `Explosion` → `explode()` → `finalizeExplosion()` → `ExplodePacket(x, y, z, r, explosion.toBlow)`
+    /// 经 `raknetInstance->send(packet)` 广播（`ServerPacketSink::send_all`）。
+    ///
+    /// 差异登记：
+    /// - 世界侧由 mc-world `Level::explode` 执行（`!isClientSide` 守卫 → 客户端侧返回 `None` → 不广播）；
+    /// - `MobLevel` 副作用经 `ServerMobLevel`（HURT/DEATH → `EntityEventPacket` 广播，`entity_id` 由
+    ///   `Mob::hurt` / `Mob::die` 传入）；`spawn_at_location` 收集后忽略——当前 `Mob::death_loot()` 恒 0，
+    ///   无实际掉落（PORT-WORLD-039 数据未接线到 die，既有差异）；`play_sound` 服务端无监听者 → no-op；
+    /// - `source` 以 `Option<ExplosionSource>` 表达（源 `Entity*`，PORT-NET-088）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn explode(
+        &self,
+        level: Option<&mut Level>,
+        source: Option<ExplosionSource>,
+        x: f32,
+        y: f32,
+        z: f32,
+        r: f32,
+        fire: bool,
+        sink: &mut dyn ServerPacketSink,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let to_blow = {
+            let mut mob_level = ServerMobLevel::new(sink);
+            match level.explode(source, x, y, z, r, fire, &mut mob_level, random) {
+                Some(v) => v,
+                None => return,
+            }
+        };
+        let to_blow = to_blow
+            .into_iter()
+            .map(|p| TilePos {
+                x: p.x,
+                y: p.y,
+                z: p.z,
+            })
+            .collect();
+        sink.send_all(Packet::Explode(ExplodePacket {
+            x,
+            y,
+            z,
+            r,
+            to_blow,
+        }));
     }
 
     /// 源 `getPlayer(const RakNetGUID& source)`（:701-705）：遍历 `level->players` 比较 `owner`。
@@ -772,15 +822,13 @@ impl ServerSideNetworkHandler {
                     match target {
                         Target::Player(ti) => {
                             let mut target_p = level.entities[ti].clone();
-                            let eid = target_p.mob.entity.entity_id;
-                            let mut ml = ServerMobLevel::new(sink, eid);
+                            let mut ml = ServerMobLevel::new(sink);
                             target_p.hurt(attack_dmg, false, Difficulty::Normal, &mut ml, random);
                             level.entities[ti] = target_p;
                         }
                         Target::Mob(mi) => {
                             let mut m = level.mobs[mi].clone();
-                            let eid = m.entity.entity_id;
-                            let mut ml = ServerMobLevel::new(sink, eid);
+                            let mut ml = ServerMobLevel::new(sink);
                             m.hurt_base(attack_dmg, Some((ax, az)), &mut ml, random);
                             level.mobs[mi] = m;
                         }
@@ -1112,14 +1160,13 @@ impl ServerSideNetworkHandler {
         }
         let diff = packet.health - SetHealthPacket::HEALTH_MODIFY_OFFSET;
         if diff > 0 {
-            let entity_id = level.entities[idx].mob.entity.entity_id;
             let pos = (
                 level.entities[idx].mob.entity.x,
                 level.entities[idx].mob.entity.y,
                 level.entities[idx].mob.entity.z,
             );
             let spawns = {
-                let mut mob_level = ServerMobLevel::new(sink, entity_id);
+                let mut mob_level = ServerMobLevel::new(sink);
                 level.entities[idx].hurt(diff, false, Difficulty::Normal, &mut mob_level, random);
                 mob_level.spawns
             };
@@ -1226,7 +1273,7 @@ impl ServerSideNetworkHandler {
                 player.mob.entity.z,
             );
             let spawns = {
-                let mut mob_level = ServerMobLevel::new(sink, packet.entity_id);
+                let mut mob_level = ServerMobLevel::new(sink);
                 player.handle_entity_event(event_id, &mut mob_level, random);
                 mob_level.spawns
             };
@@ -1245,7 +1292,7 @@ impl ServerSideNetworkHandler {
             let mut mob = level.mobs[idx].clone();
             let pos = (mob.entity.x, mob.entity.y, mob.entity.z);
             let spawns = {
-                let mut mob_level = ServerMobLevel::new(sink, packet.entity_id);
+                let mut mob_level = ServerMobLevel::new(sink);
                 mob.handle_entity_event(event_id, &mut mob_level, random);
                 mob_level.spawns
             };
@@ -2805,10 +2852,10 @@ mod tests {
     fn server_mob_level_adapter_records_spawns_and_broadcasts_events() {
         let mut sink = RecordSink::new();
         {
-            let mut mob_level = ServerMobLevel::new(&mut sink, 77);
+            let mut mob_level = ServerMobLevel::new(&mut sink);
             mob_level.spawn_at_location(264, 2, 5);
             mob_level.award_kill_score(77, 10);
-            mob_level.broadcast_entity_event(3);
+            mob_level.broadcast_entity_event(77, 3);
             mob_level.play_sound("random.hurt");
             assert_eq!(mob_level.spawns, vec![(264, 2, 5)]);
             assert!(!mob_level.is_client_side());
@@ -4145,5 +4192,87 @@ mod tests {
         h.handle_sign_update(Some(&mut level), 7, &pkt3, &mut sink);
         assert_eq!(sink.except.len(), 1);
         assert!(level.get_tile_entity(9, 64, 9).is_none());
+    }
+
+    #[test]
+    fn explode_broadcasts_explode_packet_and_entity_events_with_ids() {
+        use mc_world::entity::mob::{entity_event, kinds::spawn_zombie};
+        let h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                level.set_tile(x, 64, z, 1);
+            }
+        }
+        let counter = EntityIdCounter::new();
+        let mut spawn_rng = Random::new(1);
+        let mut zombie = spawn_zombie(&counter, &mut spawn_rng);
+        zombie.entity.entity_id = 201;
+        zombie.entity.set_pos(3.5, 64.0, 0.5);
+        level.add_mob(zombie);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        h.explode(
+            Some(&mut level),
+            None,
+            0.5,
+            64.0,
+            0.5,
+            2.0,
+            false,
+            &mut sink,
+            &mut rng,
+        );
+        // 源 Level::explode：ExplodePacket(x,y,z,r,toBlow) 经 raknetInstance->send 广播
+        let explode = sink
+            .all
+            .iter()
+            .find_map(|p| match p {
+                Packet::Explode(e) => Some(e),
+                _ => None,
+            })
+            .expect("ExplodePacket broadcast");
+        assert_eq!(
+            (explode.x, explode.y, explode.z, explode.r),
+            (0.5, 64.0, 0.5, 2.0)
+        );
+        assert!(!explode.to_blow.is_empty());
+        assert_eq!(level.get_tile(0, 64, 0), 0, "finalize 已清除命中方块");
+        // 被炸僵尸的 HURT 广播携带其自身 entityId（PORT-NET-089 的 entity_id 参数）
+        assert!(sink.all.iter().any(|p| matches!(
+            p,
+            Packet::EntityEvent(e) if e.entity_id == 201 && e.event_id == entity_event::HURT as u8
+        )));
+        // level 缺失 / 客户端侧 → 不广播
+        let mut sink_none = RecordSink::new();
+        h.explode(
+            None,
+            None,
+            0.5,
+            64.0,
+            0.5,
+            2.0,
+            false,
+            &mut sink_none,
+            &mut rng,
+        );
+        assert!(sink_none.all.is_empty());
+        let mut client_level = Level::new();
+        client_level.ensure_chunk(0, 0);
+        client_level.is_client_side = true;
+        let mut sink_c = RecordSink::new();
+        h.explode(
+            Some(&mut client_level),
+            None,
+            0.5,
+            64.0,
+            0.5,
+            2.0,
+            false,
+            &mut sink_c,
+            &mut rng,
+        );
+        assert!(sink_c.all.is_empty(), "客户端侧不广播");
     }
 }

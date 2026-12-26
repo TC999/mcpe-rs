@@ -69,8 +69,9 @@ pub trait MobLevel {
     fn spawn_at_location(&mut self, item_id: i32, count: i32, aux: i32);
     /// 源 awardKillScore(victim, score)。
     fn award_kill_score(&mut self, victim_id: i32, score: i32);
-    /// 源 level->broadcastEntityEvent（HURT/DEATH 事件）。
-    fn broadcast_entity_event(&mut self, event: i32);
+    /// 源 `Level::broadcastEntityEvent(Entity* e, char event)`（HURT/DEATH 事件）。
+    /// `entity_id` 为事件所属实体（源 `this`；爆炸等多实体场景下每个实体各自广播）。
+    fn broadcast_entity_event(&mut self, entity_id: i32, event: i32);
     /// 源 level->playSound(this, name, volume, pitch)。
     fn play_sound(&mut self, name: &str);
     /// 源 level->isClientSide。
@@ -83,7 +84,7 @@ pub struct NoMobLevel;
 impl MobLevel for NoMobLevel {
     fn spawn_at_location(&mut self, _item_id: i32, _count: i32, _aux: i32) {}
     fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
-    fn broadcast_entity_event(&mut self, _event: i32) {}
+    fn broadcast_entity_event(&mut self, _entity_id: i32, _event: i32) {}
     fn play_sound(&mut self, _name: &str) {}
     fn is_client_side(&self) -> bool {
         false
@@ -99,7 +100,7 @@ pub struct ClientSideMobLevel;
 impl MobLevel for ClientSideMobLevel {
     fn spawn_at_location(&mut self, _item_id: i32, _count: i32, _aux: i32) {}
     fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
-    fn broadcast_entity_event(&mut self, _event: i32) {}
+    fn broadcast_entity_event(&mut self, _entity_id: i32, _event: i32) {}
     fn play_sound(&mut self, _name: &str) {}
     fn is_client_side(&self) -> bool {
         true
@@ -371,7 +372,7 @@ impl Mob {
         if !level.is_client_side() {
             // 非 baby（基类 false）
             self.drop_death_loot(level);
-            level.broadcast_entity_event(entity_event::DEATH);
+            level.broadcast_entity_event(self.entity.entity_id, entity_event::DEATH);
         }
     }
 
@@ -442,7 +443,7 @@ impl Mob {
         }
         self.hurt_dir = 0.0;
         if sound {
-            level.broadcast_entity_event(entity_event::HURT);
+            level.broadcast_entity_event(self.entity.entity_id, entity_event::HURT);
             self.entity.mark_hurt();
             if let Some((sx, sz)) = source_pos {
                 let mut xd = sx - self.entity.x;

@@ -13,10 +13,13 @@
 use crate::chunk::ChunkData;
 use crate::data_layer::{CHUNK_WIDTH, LEVEL_HEIGHT};
 use crate::entity::mob::player::Player;
+use crate::entity::mob::MobLevel;
 use crate::entity::{EntityIdCounter, EntityLevel};
+use crate::explosion::{Explosion, ExplosionSource};
 use crate::game_mode::{GameMode, GameModeLevel, ItemRef};
 use crate::phys::aabb::AABB;
 use crate::phys::{HitResult, Vec3};
+use crate::pos::Pos;
 use crate::storage::entities_dat::{ChunkEntities, StoredTileEntity};
 use crate::tile_entity;
 use crate::tile_table;
@@ -942,6 +945,39 @@ impl Level {
         }
         items.retain(|it| !it.entity.removed);
         self.item_entities = items;
+    }
+
+    /// 源 `Level::explode(Entity* source, float x, float y, float z, float r)`（Level.cpp:1658-1660）
+    /// 与 `explode(source, x, y, z, r, fire)`（:1663-1672）的世界侧 headless 等价：
+    /// `!isClientSide` → `Explosion`（`source` / `fire`）→ `explode()` → `finalize_explosion()`，
+    /// 返回 `toBlow`（`TilePosSet` 顺序 = `hashCode` 升序）供网络层广播 `ExplodePacket`。
+    ///
+    /// 差异登记：
+    /// - 源方法内 `raknetInstance->send(packet)` 属网络层 → mc-net `ServerSideNetworkHandler::explode` 广播；
+    /// - 源 `Entity* source` → `Option<ExplosionSource>`（PORT-NET-088）；
+    /// - `Mth::random()` 与 `MobLevel` 副作用经参数注入（同 PORT-NET-088）；
+    /// - 客户端侧返回 `None`（源 `!isClientSide` 守卫）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn explode(
+        &mut self,
+        source: Option<ExplosionSource>,
+        x: f32,
+        y: f32,
+        z: f32,
+        r: f32,
+        fire: bool,
+        mob_level: &mut impl MobLevel,
+        random: &mut Random,
+    ) -> Option<Vec<Pos>> {
+        if self.is_client_side {
+            return None;
+        }
+        let mut explosion = Explosion::new(x, y, z, r);
+        explosion.fire = fire;
+        explosion.source = source;
+        explosion.explode(self, mob_level, random);
+        explosion.finalize_explosion(self);
+        Some(explosion.to_blow.values().copied().collect())
     }
 
     /// 源 Tile::spawnResource / playerDestroy 的掉落物生成（Block drop）。

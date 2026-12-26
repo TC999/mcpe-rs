@@ -11,12 +11,15 @@
 //! 源对应：`main_dedicated.cpp` 的 dedicated 入口 + `Minecraft::run` 主循环的网络段。
 //! 世界 tick / 区块生成 / ServerPlayer 生命周期不在本卡（阶段 4b 起）。
 
+use std::collections::HashMap;
+
 use mc_core::random::Random;
 use mc_net::packet::Packet;
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::{RakNetInstance, RakPeer};
 use mc_net::server_handler::{ServerNetworkCallback, ServerPacketSink, ServerSideNetworkHandler};
+use mc_net::server_player::ServerPlayer;
 use mc_world::level::Level;
 
 /// 源 MCPE 默认监听端口（`SOCKET_PORT` = 19132）。
@@ -125,6 +128,9 @@ pub struct NetServer {
     pub event_random: Random,
     /// 已完成 tick 数（诊断用）。
     pub ticks: u64,
+    /// 源每玩家 `ServerPlayer` 状态（`_sentHealth` / `_containerCounter`），key = owner guid。
+    /// 玩家 Ready 进世界后由 `tick_server_players` 创建，断开时清理。
+    pub server_players: HashMap<u64, ServerPlayer>,
 }
 
 impl NetServer {
@@ -167,6 +173,7 @@ impl NetServer {
             login_random: Random::new(0),
             event_random: Random::new(0),
             ticks: 0,
+            server_players: HashMap::new(),
         })
     }
 
@@ -199,8 +206,36 @@ impl NetServer {
         };
         self.login_random = login_random;
         self.event_random = event_random;
+        // 源 `Minecraft::tick` 顺序：`runEvents` → 实体 tick（ServerPlayer::tick）→ 发送。
+        self.tick_server_players();
         self.flush_outgoing();
         self.ticks += 1;
+    }
+
+    /// 源 `Level::tickEntities` 的 `ServerPlayer::tick` 子集（PORT-NET-105）：
+    /// 对 `level.entities` 中 `owner != 0` 的玩家驱动 `ServerPlayer::tick`（`_sentHealth` 差分 + useItemDuration）。
+    ///
+    /// 源 `ServerPlayer` 随实体销毁：owner 不再存在于 `level.entities` 时清理其状态。
+    fn tick_server_players(&mut self) {
+        let live_owners: Vec<u64> = self
+            .level
+            .entities
+            .iter()
+            .filter(|p| p.owner != 0)
+            .map(|p| p.owner)
+            .collect();
+        self.server_players
+            .retain(|owner, _| live_owners.contains(owner));
+
+        let mut players = std::mem::take(&mut self.level.entities);
+        for player in players.iter_mut() {
+            if player.owner == 0 {
+                continue;
+            }
+            let state = self.server_players.entry(player.owner).or_default();
+            state.tick(player, &mut self.sink);
+        }
+        self.level.entities = players;
     }
 
     /// 把队列里的发送按 `OutgoingPacket` 语义发出。

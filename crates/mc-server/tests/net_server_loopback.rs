@@ -10,7 +10,7 @@ use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::login_status::SUCCESS;
 use mc_net::packet::{
     ready, AddPlayerPacket, ChunkDataPacket, LoginStatusPacket, MessagePacket, MovePlayerPacket,
-    Packet, ReadyPacket, RequestChunkPacket, SetTimePacket, StartGamePacket,
+    Packet, ReadyPacket, RequestChunkPacket, SetHealthPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::RakNetInstance;
@@ -36,6 +36,7 @@ struct Recorder {
     add_players: Vec<AddPlayerPacket>,
     chunks: Vec<ChunkDataPacket>,
     move_players: Vec<MovePlayerPacket>,
+    set_healths: Vec<i32>,
     #[allow(dead_code)]
     messages: Vec<String>,
 }
@@ -87,6 +88,10 @@ impl NetEventCallback for RecordingCallback<'_> {
 
     fn handle_move_player(&mut self, _source: u64, packet: &MovePlayerPacket) {
         self.rec.move_players.push(packet.clone());
+    }
+
+    fn handle_set_health(&mut self, _source: u64, packet: &SetHealthPacket) {
+        self.rec.set_healths.push(packet.health);
     }
 }
 
@@ -331,6 +336,10 @@ fn connection_timeout_clears_player_and_connection() {
         "server should drop the dead connection and its player"
     );
     assert!(server.handler.pending_players.is_empty());
+    assert!(
+        server.server_players.is_empty(),
+        "ServerPlayer state must be dropped with the entity"
+    );
 }
 
 #[test]
@@ -458,4 +467,41 @@ fn world_generation_on_start_serves_chunks() {
     assert!(got, "client should receive the generated chunk data");
     assert_eq!(client.rec.chunks[0], expected);
     assert_eq!((client.rec.chunks[0].x, client.rec.chunks[0].z), (8, 8));
+}
+
+#[test]
+fn server_player_sent_health_tracks_health() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    // 源 `_sentHealth` 只在 ServerPlayer 进入 level.entities（Ready 后）才被 tick。
+    assert!(server.server_players.is_empty());
+    client.send_ready();
+    pump_until_player_ready(&mut server, &mut client, &mut now);
+
+    assert_eq!(server.server_players.len(), 1);
+    assert_eq!(server.server_players[&2002].sent_health, 20);
+    assert!(
+        client.rec.set_healths.contains(&20),
+        "client should receive SetHealth(20) after Ready: {:?}",
+        client.rec.set_healths
+    );
+
+    // 服务端 health 变化 → 下一 tick SetHealth 差分再次发送。
+    server.level.entities[0].mob.health = 12;
+    let mut got = false;
+    for _ in 0..400 {
+        pump_pair(&mut server, &mut client, &mut now);
+        if client.rec.set_healths.contains(&12) {
+            got = true;
+            break;
+        }
+    }
+    assert!(
+        got,
+        "client should receive SetHealth(12) after health changes"
+    );
+    assert_eq!(server.server_players[&2002].sent_health, 12);
 }

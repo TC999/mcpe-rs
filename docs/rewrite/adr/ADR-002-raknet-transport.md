@@ -59,8 +59,8 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
    - **4b（PORT-NET-104+）**：服务端世界加载/生成与 ServerPlayer 生命周期，拆三小步：
      - **4b-1（PORT-NET-104，已完成）**：worldgen 下沉 mc-world 共用 + `NetServer` 启动生成 16×16 世界
        + `Level::setInitialSpawn` + dedicated 默认值（creative / 16 连接）；
-     - **4b-2（待开卡）**：ServerPlayer 生命周期（`ServerPlayer.cpp` 剩余：take/hurtArmor/completeUsingItem/
-       容器/stopSleepInBed/`_sentHealth`）；
+     - **4b-2（PORT-NET-105，已完成）**：ServerPlayer 生命周期（`_sentHealth`/useItemDuration、take/hurtArmor/
+       completeUsingItem/displayClientMessage/stopSleepInBed；容器方法待容器卡）；
      - **4b-3（待开卡）**：服务端世界 tick（`ServerLevel::tick`/`CreatorLevel::tick`/chunkSource tick）；
    - **4c（待开卡）**：客户端联机接入（mc-client 连接/StartGame/ChunkData 应用到 Level）。
 
@@ -99,3 +99,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo run -q -p mc-server --features server -- --port 0 --seed 12345 --ticks 2` 正常启动退出（约 9s，含世界生成）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-client -p mc-server --all-targets --all-features -- -D warnings`、
   `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4b-2 验证（PORT-NET-105）
+
+- `cargo test -j 2 -p mc-net -p mc-server` 全绿：`mc-net --lib` 292/292（+8 `server_player`：sent_health 差分/
+  useItemDuration/take/hurtArmor/completeUsingItem/displayClientMessage/stopSleepInBed）、
+  `mc-server` `net_server_loopback` 9/9（+1 SetHealth 差分与断开清理断言）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

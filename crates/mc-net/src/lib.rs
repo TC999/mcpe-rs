@@ -8,4 +8,5 @@ pub mod packet;
 pub mod raknet;
 pub mod raknet_instance;
 pub mod server_handler;
+pub mod server_player;
 pub mod udp_transport;

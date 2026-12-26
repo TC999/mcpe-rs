@@ -12,6 +12,7 @@ use crate::net_event_callback::{handle_respawn_common, NetEventCallback};
 use crate::packet::*;
 use mc_core::consts::{NETWORK_PROTOCOL_LOWEST_SUPPORTED_VERSION, NETWORK_PROTOCOL_VERSION};
 use mc_core::random::Random;
+use mc_world::entity::falling_tile::FallingTile;
 use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::mob::{Mob, MobLevel};
@@ -106,6 +107,7 @@ pub enum LevelEntity<'a> {
     Mob(&'a Mob),
     ItemEntity(&'a ItemEntity),
     PrimedTnt(&'a PrimedTnt),
+    FallingTile(&'a FallingTile),
 }
 
 impl ServerSideNetworkHandler {
@@ -288,9 +290,10 @@ impl ServerSideNetworkHandler {
     /// - Player → NULL（:62-63 空分支）；
     /// - Mob → `AddMobPacket`，仅当源 `minecraft->player` 非空（`minecraft_has_player`，:56-60）；
     /// - ItemEntity → `AddItemEntityPacket`（源 :65-68 的速度回写由调用方执行）；
-    /// - 其余（含 PrimedTnt）→ 通用分支（:73-90）：`type = getEntityTypeId()`、`data = getAuxData()`
+    /// - 其余（PrimedTnt）→ 通用分支（:73-90）：`type = getEntityTypeId()`、`data = getAuxData()`
     ///   （基类 0 → `hasMovementData()` false，不携带速度）、`AddEntityPacket(entity, data)`；
-    /// - Painting / IdFallingTile 的 data 特殊分支未移植（对应实体未移植，差异登记）。
+    /// - IdFallingTile（:77-80）→ `data = -(ft->tile | (ft->data << 16))`（负值 → 不携带速度）后 `AddEntityPacket`；
+    /// - Painting（`isHangingEntity`）分支未移植（Painting 未移植，差异登记）。
     pub fn get_add_packet_from_entity(
         &self,
         entity: LevelEntity<'_>,
@@ -319,6 +322,20 @@ impl ServerSideNetworkHandler {
                 zd: 0.0,
                 data: 0,
             })),
+            LevelEntity::FallingTile(ft) => {
+                // 源 :77-80：`data = -(ft->tile | (ft->data << 16))`（负值 → hasMovementData false）
+                Some(Packet::AddEntity(AddEntityPacket {
+                    entity_id: ft.entity.entity_id,
+                    type_: ft.entity.entity_type,
+                    x: ft.entity.x,
+                    y: ft.entity.y,
+                    z: ft.entity.z,
+                    xd: 0.0,
+                    yd: 0.0,
+                    zd: 0.0,
+                    data: -(ft.tile | (ft.data << 16)),
+                }))
+            }
         }
     }
 
@@ -355,25 +372,20 @@ impl ServerSideNetworkHandler {
                 }),
                 self.server_guid,
             ),
-            LevelEntity::Mob(m) => sink.send_except(
-                Packet::RemoveEntity(RemoveEntityPacket {
-                    entity_id: m.entity.entity_id,
-                }),
-                self.server_guid,
-            ),
-            LevelEntity::ItemEntity(it) => sink.send_except(
-                Packet::RemoveEntity(RemoveEntityPacket {
-                    entity_id: it.entity.entity_id,
-                }),
-                self.server_guid,
-            ),
-            LevelEntity::PrimedTnt(t) => sink.send_except(
-                Packet::RemoveEntity(RemoveEntityPacket {
-                    entity_id: t.entity.entity_id,
-                }),
-                self.server_guid,
-            ),
+            LevelEntity::Mob(m) => self.entity_removed_id(m.entity.entity_id, sink),
+            LevelEntity::ItemEntity(it) => self.entity_removed_id(it.entity.entity_id, sink),
+            LevelEntity::PrimedTnt(t) => self.entity_removed_id(t.entity.entity_id, sink),
+            LevelEntity::FallingTile(f) => self.entity_removed_id(f.entity.entity_id, sink),
         }
+    }
+
+    /// 源 `entityRemoved` 的非玩家分支（:107-111）：`RemoveEntityPacket(entityId)` 经
+    /// `redistributePacket(..., GetMyGUID())` → `send_except(..., server_guid)`。
+    fn entity_removed_id(&self, entity_id: i32, sink: &mut dyn ServerPacketSink) {
+        sink.send_except(
+            Packet::RemoveEntity(RemoveEntityPacket { entity_id }),
+            self.server_guid,
+        );
     }
 
     /// 广播 `level.primed_tnts[before..]` 的新增 PrimedTnt（源 `Level::addEntity` → `entityAdded` 的 AddEntityPacket；
@@ -386,6 +398,100 @@ impl ServerSideNetworkHandler {
     ) {
         for t in level.primed_tnts.iter().skip(before) {
             self.entity_added(LevelEntity::PrimedTnt(t), false, sink);
+        }
+    }
+
+    /// 服务端主循环 tick 的 headless seam（源 `MinecraftServer` / `ServerLevel` 未移植）：
+    /// 源 `Minecraft.cpp:508-602` 每 tick 顺序 `level->tickEntities()` → `level->tick()`；
+    /// `Level::tickEntities` 内实体 tick（PrimedTnt 引信/爆炸、FallingTile 落地）与 `addEntity/removeEntity`
+    /// 的 `ExplodePacket` / `entityAdded/Removed` 广播（源由 `raknetInstance`/LevelListener 发出）。
+    ///
+    /// Rust 无监听回环 → 本函数在 tick 前后对 `primed_tnts` / `falling_tiles` 做 id 差量，补发
+    /// `AddEntityPacket` / `RemoveEntityPacket`，并把 `Level::tick_entities` 记录的爆炸事件按序广播
+    /// `ExplodePacket`。`MobLevel` 副作用（HURT/DEATH 广播、掉落）经 `ServerMobLevel`，掉落按实体坐标落盘。
+    ///
+    /// 差异登记：
+    /// - 源移除实体时的 `entityRemoved` 在 `tickEntities` 的清理阶段发出；Rust 在 tick 后按差量补发（顺序差异）；
+    /// - 同 tick 多个爆炸时，源在每个爆炸内立即发 `AddEntity`(wasExploded TNT) 再发 `ExplodePacket`；
+    ///   Rust 先集中发本 tick 新增实体、再按事件序发 `ExplodePacket`（多爆炸交错的顺序差异）；
+    /// - `AddItemEntity`/`AddMob` 的 entityAdded 广播仍为既有差异（本函数仅落盘掉落）。
+    pub fn tick_entities(
+        &self,
+        level: Option<&mut Level>,
+        sink: &mut dyn ServerPacketSink,
+        random: &mut Random,
+    ) {
+        let Some(level) = level else {
+            return;
+        };
+        let before_tnt: Vec<i32> = level
+            .primed_tnts
+            .iter()
+            .map(|t| t.entity.entity_id)
+            .collect();
+        let before_falling: Vec<i32> = level
+            .falling_tiles
+            .iter()
+            .map(|f| f.entity.entity_id)
+            .collect();
+        let (explosions, spawns) = {
+            let mut mob_level = ServerMobLevel::new(sink);
+            let explosions = level.tick_entities(random, &mut mob_level);
+            (explosions, mob_level.spawns)
+        };
+        // 源 `level->tickEntities()` 之后 `level->tick()`（含 tickPendingTicks，重型方块下落）
+        level.tick();
+        for (sx, sy, sz, item_id, count, aux) in spawns {
+            let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
+            level.item_entities[item_idx].throw_time = 10;
+        }
+        // entityAdded：本 tick 新增 PrimedTnt / FallingTile
+        for t in level.primed_tnts.iter() {
+            if !before_tnt.contains(&t.entity.entity_id) {
+                self.entity_added(LevelEntity::PrimedTnt(t), false, sink);
+            }
+        }
+        for f in level.falling_tiles.iter() {
+            if !before_falling.contains(&f.entity.entity_id) {
+                self.entity_added(LevelEntity::FallingTile(f), false, sink);
+            }
+        }
+        // entityRemoved：tick 内被移除（引信爆炸/落地/超时）的实体
+        for id in &before_tnt {
+            if !level
+                .primed_tnts
+                .iter()
+                .any(|t| t.entity.entity_id == *id && !t.entity.removed)
+            {
+                self.entity_removed_id(*id, sink);
+            }
+        }
+        for id in &before_falling {
+            if !level
+                .falling_tiles
+                .iter()
+                .any(|f| f.entity.entity_id == *id && !f.entity.removed)
+            {
+                self.entity_removed_id(*id, sink);
+            }
+        }
+        // ExplodePacket（源 `Level::explode` 内 `raknetInstance->send`）
+        for e in explosions {
+            sink.send_all(Packet::Explode(ExplodePacket {
+                x: e.x,
+                y: e.y,
+                z: e.z,
+                r: e.r,
+                to_blow: e
+                    .to_blow
+                    .into_iter()
+                    .map(|p| TilePos {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                    })
+                    .collect(),
+            }));
         }
     }
 
@@ -4742,5 +4848,111 @@ mod tests {
             add_idx < explode_idx,
             "源 wasExploded 的 AddEntity 先于 ExplodePacket"
         );
+    }
+
+    #[test]
+    fn get_add_packet_from_entity_falling_tile_encodes_negative_data() {
+        let h = ServerSideNetworkHandler::new();
+        let counter = EntityIdCounter::new();
+        let mut ft =
+            mc_world::entity::falling_tile::FallingTile::new_at(&counter, 2.5, 70.5, 3.5, 12, 3);
+        ft.entity.entity_id = 921;
+        match h.get_add_packet_from_entity(LevelEntity::FallingTile(&ft), false) {
+            Some(Packet::AddEntity(p)) => {
+                assert_eq!(p.entity_id, 921);
+                assert_eq!(p.type_, 66);
+                assert_eq!((p.x, p.y, p.z), (2.5, 70.5, 3.5));
+                assert_eq!(p.data, -(12 | (3 << 16)), "源 :77-80 编码");
+                assert!(!p.has_movement_data());
+                assert_eq!((p.xd, p.yd, p.zd), (0.0, 0.0, 0.0));
+            }
+            other => panic!("expected AddEntity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tick_entities_broadcasts_explosion_add_and_remove_entity() {
+        let h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                level.set_tile(x, 64, z, 1);
+            }
+        }
+        level.set_tile(8, 64, 8, mc_world::tile_tnt::TNT_TILE_ID);
+        let counter = EntityIdCounter::new();
+        let mut rng = Random::new(0);
+        let mut tnt =
+            mc_world::entity::primed_tnt::PrimedTnt::new_at(&counter, 8.5, 64.0, 8.5, &mut rng);
+        tnt.life = 1;
+        let old_id = tnt.entity.entity_id;
+        level.add_primed_tnt(tnt);
+        let mut sink = RecordSink::new();
+        h.tick_entities(Some(&mut level), &mut sink, &mut rng);
+        assert!(
+            level
+                .primed_tnts
+                .iter()
+                .all(|t| t.entity.entity_id != old_id),
+            "引信耗尽 → 移除原 PrimedTnt"
+        );
+        assert_eq!(level.primed_tnts.len(), 1, "wasExploded 链式 TNT");
+        let new_id = level.primed_tnts[0].entity.entity_id;
+        assert!((10..30).contains(&level.primed_tnts[0].life));
+        // RemoveEntity（原 TNT）经 redistributePacket → send_except(server_guid)
+        assert!(sink
+            .except
+            .iter()
+            .any(|(_, p)| matches!(p, Packet::RemoveEntity(r) if r.entity_id == old_id)));
+        // AddEntity（链式 TNT）先于 ExplodePacket
+        let add_idx = sink.all.iter().position(
+            |p| matches!(p, Packet::AddEntity(a) if a.entity_id == new_id && a.type_ == 65),
+        );
+        let explode_idx = sink
+            .all
+            .iter()
+            .position(|p| matches!(p, Packet::Explode(_)));
+        assert!(add_idx.expect("AddEntity chain tnt") < explode_idx.expect("Explode"));
+        // 服务端世界已清块
+        assert_eq!(level.get_tile(8, 64, 8), 0);
+    }
+
+    #[test]
+    fn tick_entities_broadcasts_falling_tile_add_entity() {
+        let h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                level.ensure_chunk(cx, cz);
+            }
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                level.set_tile(x, 63, z, 1);
+            }
+        }
+        level.time = 0;
+        level.set_tile(8, 70, 8, 12);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        h.tick_entities(Some(&mut level), &mut sink, &mut rng); // time 0→1，delay 2 未到
+        assert!(level.falling_tiles.is_empty());
+        h.tick_entities(Some(&mut level), &mut sink, &mut rng); // time 1→2，pending 执行 → FallingTile
+        assert_eq!(level.falling_tiles.len(), 1);
+        let ft = &level.falling_tiles[0];
+        assert_eq!((ft.entity.x, ft.entity.y, ft.entity.z), (8.5, 70.5, 8.5));
+        assert_eq!((ft.tile, ft.data), (12, 0));
+        let id = ft.entity.entity_id;
+        let pkt = sink
+            .all
+            .iter()
+            .find_map(|p| match p {
+                Packet::AddEntity(a) if a.entity_id == id => Some(a),
+                _ => None,
+            })
+            .expect("AddEntity for FallingTile");
+        assert_eq!((pkt.type_, pkt.data), (66, -12));
+        assert_eq!((pkt.x, pkt.y, pkt.z), (8.5, 70.5, 8.5));
     }
 }

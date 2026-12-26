@@ -54,6 +54,18 @@ pub struct Explosion {
     pub random: Random,
 }
 
+/// 服务端 tick 期间 `Level::explode` 的广播事件（源 `Level::explode` 方法内
+/// `raknetInstance->send(ExplodePacket)`；Rust 世界层无网络回环 → 记录事件，由 mc-net 广播）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExplosionEvent {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub r: f32,
+    /// `TilePosSet` 顺序（`hashCode` 升序）的 `toBlow`。
+    pub to_blow: Vec<Pos>,
+}
+
 /// 源 `Explosion.cpp:72-94` 的实体冲击结果：`(xa, ya, za, push, dmg)`。
 type BlastHit = (f32, f32, f32, f32, i32);
 

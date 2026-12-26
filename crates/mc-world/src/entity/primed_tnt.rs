@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 pub const PRIMED_TNT_ENTITY_TYPE: i32 = 65;
 /// 源构造 life 初值（PrimedTnt.cpp:7）。
 pub const PRIMED_TNT_LIFE: i32 = 80;
+/// 源 `PrimedTnt::explode` 的爆炸半径（PrimedTnt.cpp:77）。
+pub const EXPLOSION_RADIUS: f32 = 3.1;
 
 /// 源 `PrimedTnt`（PrimedTnt.h:16-38）。
 #[derive(Debug, Clone)]
@@ -123,7 +125,13 @@ impl PrimedTnt {
     /// 源 `tick()`（PrimedTnt.cpp:47-73）。
     /// 源未调用 `super::tick()`（无 `tickCount` 递增 / baseTick）。
     /// `life <= 0` 且非客户端 → `remove()` + `explode()`；否则 `addParticle(smoke)`（headless 不建模）。
-    pub fn tick(&mut self, level: &mut Level, mob_level: &mut impl MobLevel, random: &mut Random) {
+    /// 返回 `Some(toBlow)` 表示本 tick 引信耗尽并执行了 `level->explode`（供服务端广播 `ExplodePacket`）。
+    pub fn tick(
+        &mut self,
+        level: &mut Level,
+        mob_level: &mut impl MobLevel,
+        random: &mut Random,
+    ) -> Option<Vec<crate::pos::Pos>> {
         self.entity.xo = self.entity.x;
         self.entity.yo = self.entity.y;
         self.entity.zo = self.entity.z;
@@ -142,7 +150,9 @@ impl PrimedTnt {
         self.life -= 1;
         if !level.is_client_side && self.life <= 0 {
             self.entity.remove();
-            self.explode(level, mob_level, random);
+            self.explode(level, mob_level, random)
+        } else {
+            None
         }
     }
 
@@ -152,9 +162,9 @@ impl PrimedTnt {
         level: &mut Level,
         mob_level: &mut impl MobLevel,
         random: &mut Random,
-    ) {
-        let r = 3.1f32;
-        let _ = level.explode(
+    ) -> Option<Vec<crate::pos::Pos>> {
+        let r = EXPLOSION_RADIUS;
+        level.explode(
             None,
             self.entity.x,
             self.entity.y,
@@ -163,7 +173,7 @@ impl PrimedTnt {
             false,
             mob_level,
             random,
-        );
+        )
     }
 
     /// 源 `addAdditonalSaveData`（PrimedTnt.cpp:81-83）：`putByte("Fuse", life)`。

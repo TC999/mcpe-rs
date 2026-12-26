@@ -1064,6 +1064,7 @@ impl ClientSideNetworkHandler {
         };
         const ID_ITEM_ENTITY: i32 = 64;
         const ID_PRIMED_TNT: i32 = 65;
+        const ID_FALLING_TILE: i32 = 66;
         if packet.type_ == ID_PRIMED_TNT {
             // 源 EntityFactory::CreateEntity(IdPrimedTnt) → `new PrimedTnt(level)`（默认构造）
             let mut tnt = mc_world::entity::primed_tnt::PrimedTnt::new_default(&level.counter);
@@ -1073,6 +1074,23 @@ impl ClientSideNetworkHandler {
                 tnt.entity.lerp_motion(packet.xd, packet.yd, packet.zd);
             }
             level.primed_tnts.push(tnt);
+            return;
+        }
+        if packet.type_ == ID_FALLING_TILE {
+            // 源 ClientSideNetworkHandler.cpp:206-211：`data = -packet->data();
+            //   ft->tile = data & 0xff; ft->data = data >> 16;`
+            // （源 case 后缺 break，会继续执行 IdArrow 分支：以 packet->data() 查 owner，
+            //   falling tile 的 data 为负 → 通常查不到实体，等价无动作；此处不建模该 fallthrough）
+            let data = -packet.data;
+            let mut ft = mc_world::entity::falling_tile::FallingTile::new_default(&level.counter);
+            ft.tile = data & 0xff;
+            ft.data = data >> 16;
+            ft.entity.entity_id = packet.entity_id;
+            ft.entity.set_pos(packet.x, packet.y, packet.z);
+            if packet.has_movement_data() {
+                ft.entity.lerp_motion(packet.xd, packet.yd, packet.zd);
+            }
+            level.falling_tiles.push(ft);
             return;
         }
         if packet.type_ != ID_ITEM_ENTITY {
@@ -3981,6 +3999,52 @@ mod tests {
         h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 900 });
         assert!(level.primed_tnts[0].entity.removed);
         assert!(!level.primed_tnts[1].entity.removed);
+    }
+
+    #[test]
+    fn client_add_entity_falling_tile_decodes_negative_data() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut rng = Random::new(0);
+        // tile=12, data=3 → 源编码 -(12 | (3<<16))
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 930,
+                type_: 66,
+                x: 8.5,
+                y: 70.5,
+                z: 8.5,
+                data: -(12 | (3 << 16)),
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert_eq!(level.falling_tiles.len(), 1);
+        let ft = &level.falling_tiles[0];
+        assert_eq!(ft.entity.entity_type, 66);
+        assert_eq!(ft.entity.entity_id, 930);
+        assert_eq!((ft.tile, ft.data, ft.time), (12, 3, 0));
+        assert_eq!((ft.entity.x, ft.entity.y, ft.entity.z), (8.5, 70.5, 8.5));
+        assert_eq!((ft.entity.xd, ft.entity.yd, ft.entity.zd), (0.0, 0.0, 0.0));
+        // 负 data → hasMovementData false；另一组 tile/data
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 931,
+                type_: 66,
+                data: -(13 | (15 << 16)),
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert_eq!(level.falling_tiles.len(), 2);
+        assert_eq!(level.falling_tiles[1].tile, 13);
+        assert_eq!(level.falling_tiles[1].data, 15);
+        // RemoveEntityPacket → Level::remove_entity 置 removed（含 falling_tiles 分支）
+        h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 930 });
+        assert!(level.falling_tiles[0].entity.removed);
+        assert!(!level.falling_tiles[1].entity.removed);
     }
 
     #[test]

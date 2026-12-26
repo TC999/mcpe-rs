@@ -775,7 +775,11 @@ impl Level {
     /// Rust 无该回环 → 参数注入，同 PORT-NET-088/089）。
     /// 差异：源 `entities` 单表按插入序遍历；Rust 按 players → item_entities → mobs → primed_tnts 分表
     /// （既有分表差异，PORT-NET-091 追加 primed_tnts）。
-    pub fn tick_entities(&mut self, random: &mut Random, mob_level: &mut impl MobLevel) {
+    pub fn tick_entities(
+        &mut self,
+        random: &mut Random,
+        mob_level: &mut impl MobLevel,
+    ) -> Vec<crate::explosion::ExplosionEvent> {
         for player in self.entities.iter_mut() {
             if player.mob.entity.removed {
                 continue;
@@ -788,26 +792,41 @@ impl Level {
         }
         self.tick_item_entities(random);
         self.tick_mobs(random);
-        self.tick_primed_tnts(random, mob_level);
+        let explosions = self.tick_primed_tnts(random, mob_level);
         self.tick_falling_tiles();
+        explosions
     }
 
     /// 源 `Level::tickEntities` 中 PrimedTnt 的 `Entity::tick`（PrimedTnt.cpp:47-73）。
     /// 实体在 tick 内被引燃/爆炸新增时（`TntTile::wasExploded`/`destroy`）追加到列表尾部，
     /// 由下一 tick 处理（源同表可能本轮继续遍历 → 顺序差异登记）。
-    pub fn tick_primed_tnts(&mut self, random: &mut Random, mob_level: &mut impl MobLevel) {
+    pub fn tick_primed_tnts(
+        &mut self,
+        random: &mut Random,
+        mob_level: &mut impl MobLevel,
+    ) -> Vec<crate::explosion::ExplosionEvent> {
+        let mut explosions = Vec::new();
         let mut tnts = std::mem::take(&mut self.primed_tnts);
         for tnt in tnts.iter_mut() {
             if tnt.entity.removed {
                 continue;
             }
-            tnt.tick(self, mob_level, random);
+            if let Some(to_blow) = tnt.tick(self, mob_level, random) {
+                explosions.push(crate::explosion::ExplosionEvent {
+                    x: tnt.entity.x,
+                    y: tnt.entity.y,
+                    z: tnt.entity.z,
+                    r: crate::entity::primed_tnt::EXPLOSION_RADIUS,
+                    to_blow,
+                });
+            }
         }
         tnts.retain(|t| !t.entity.removed);
         // 本 tick 内新加的 PrimedTnt（爆炸引燃）已在 self.primed_tnts 中，保留在尾部
         let added = std::mem::take(&mut self.primed_tnts);
         tnts.extend(added);
         self.primed_tnts = tnts;
+        explosions
     }
 
     /// 源 `Level::addEntity(PrimedTnt)`（Level.cpp:1004-1030）的世界侧子集。

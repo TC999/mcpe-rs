@@ -7,7 +7,8 @@
 //! TopSnowTile 78 → 0、Mushroom 39/40 扩散。4b-3c-3b-1（PORT-NET-111）：GrassTile 2、TorchTile 50、
 //! CropTile 59、FarmTile 60、StemTile 105。4b-3c-3b-2（PORT-NET-112）：LeafTile 18/254（checkBuffer 洪泛 + die）。
 //! 4b-3c-3c-1（PORT-NET-113）：Cactus 81 / Reed 83 / Bush 37/38；LiquidTileStatic 11 的 tick 源首行 `return`（no-op）。
-//! 剩余 LiquidTileDynamic 8/10 的液体流动 tick 留 4b-3c-3c-2（PORT-NET-114）。
+//! 4b-3c-3c-2（PORT-NET-114）：LiquidTileDynamic 8/10 流动（getDepth/getHighest/getSpread/getSlopeDistance/trySpreadTo/setStatic）。
+//! `shouldTick` 的 20 个 id 全部已实现（源 `Tile::tick` 覆写全覆盖；LiquidTile 基类 tick 为空）。
 
 use mc_core::random::Random;
 
@@ -56,6 +57,7 @@ pub fn should_tick(id: i32) -> bool {
 pub fn tick_tile(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
     match id {
         2 => grass_tick(level, x, y, z),
+        8 | 10 => liquid_tick(level, id, x, y, z),
         18 | 254 => leaf_tick(level, x, y, z),
         37 | 38 => bush_tick(level, id, x, y, z),
         50 => torch_tick(level, x, y, z),
@@ -340,7 +342,9 @@ fn farm_is_near_water(level: &Level, x: i32, y: i32, z: i32) -> bool {
     for xx in x - 4..=x + 4 {
         for yy in y..=y + 1 {
             for zz in z - 4..=z + 4 {
-                if level.get_material_at(xx, yy, zz) == crate::material::materials::WATER {
+                // 源 `getMaterial == Material::water`：water 材质方块 8/9（Material 值无法区分 water/lava）。
+                let tile = level.get_tile(xx, yy, zz);
+                if tile == 8 || tile == 9 {
                     return true;
                 }
             }
@@ -629,6 +633,316 @@ fn bush_tick(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32, i3
     }
 }
 
+// ===== LiquidTileDynamic 8/10（PORT-NET-114 · 4b-3c-3c-2） =====
+
+// 注：Rust `material::Material` 是值类型，`materials::WATER` 与 `materials::LAVA` 结构完全相同
+// （均 Liquid + 相同 flags），值相等无法区分源 C++ 的指针身份；液体判定改用 tile id 集合
+// （water {8,9} / lava {10,11}），等价源 `getMaterial == material`。差异登记。
+fn is_lava_tile(tile: i32) -> bool {
+    tile == 10 || tile == 11
+}
+
+fn is_own_liquid(tile: i32, is_lava: bool) -> bool {
+    if is_lava {
+        is_lava_tile(tile)
+    } else {
+        tile == 8 || tile == 9
+    }
+}
+
+/// 源 `LiquidTile::getDepth`（LiquidTile.h:150-153）：材质相同返回 data，否则 -1。
+fn liquid_get_depth(level: &Level, is_lava: bool, x: i32, y: i32, z: i32) -> i32 {
+    if !is_own_liquid(level.get_tile(x, y, z), is_lava) {
+        -1
+    } else {
+        level.get_data(x, y, z)
+    }
+}
+
+/// 源 `LiquidTileDynamic::isWaterBlocking`（LiquidTileDynamic.h:126-136）：
+/// `getTile == 0 → false`；door_wood 64 / sign 63 / ladder 65 / reeds 83 → true；材质 `blocksMotion() || isSolid() → true`。
+fn liquid_is_water_blocking(level: &Level, x: i32, y: i32, z: i32) -> bool {
+    let t = level.get_tile(x, y, z);
+    if t == 0 {
+        return false;
+    }
+    if t == 64 || t == 63 || t == 65 || t == 83 {
+        return true;
+    }
+    let m = level.get_material_at(x, y, z);
+    m.blocks_motion() || m.is_solid()
+}
+
+/// 源 `LiquidTileDynamic::canSpreadTo`（LiquidTileDynamic.h:119-124）：
+/// 目标材质 == 自身 或 == lava → false；否则 `!isWaterBlocking`。
+fn liquid_can_spread_to(level: &Level, is_lava: bool, x: i32, y: i32, z: i32) -> bool {
+    let t = level.get_tile(x, y, z);
+    if is_own_liquid(t, is_lava) {
+        return false;
+    }
+    if is_lava_tile(t) {
+        return false;
+    }
+    !liquid_is_water_blocking(level, x, y, z)
+}
+
+/// 源 `LiquidTileDynamic::getHighest`（LiquidTileDynamic.h:94-102）：
+/// `d = getDepth`；`d < 0 → current`；`d == 0 → maxCount++`；`d >= 8 → d = 0`；取 `current<0 || d<current` 的 d。
+fn liquid_get_highest(
+    level: &Level,
+    is_lava: bool,
+    x: i32,
+    y: i32,
+    z: i32,
+    current: i32,
+    max_count: &mut i32,
+) -> i32 {
+    let mut d = liquid_get_depth(level, is_lava, x, y, z);
+    if d < 0 {
+        return current;
+    }
+    if d == 0 {
+        *max_count += 1;
+    }
+    if d >= 8 {
+        d = 0;
+    }
+    if current < 0 || d < current {
+        d
+    } else {
+        current
+    }
+}
+
+/// 源 `LiquidTileDynamic::getSlopeDistance`（LiquidTileDynamic.h:187-220）递归实现。
+fn liquid_get_slope_distance(
+    level: &Level,
+    is_lava: bool,
+    x: i32,
+    y: i32,
+    z: i32,
+    pass: i32,
+    from: i32,
+) -> i32 {
+    let mut lowest = 1000;
+    for d in 0..4 {
+        if (d == 0 && from == 1)
+            || (d == 1 && from == 0)
+            || (d == 2 && from == 3)
+            || (d == 3 && from == 2)
+        {
+            continue;
+        }
+        let (mut xx, mut zz) = (x, z);
+        match d {
+            0 => xx -= 1,
+            1 => xx += 1,
+            2 => zz -= 1,
+            _ => zz += 1,
+        }
+        if liquid_is_water_blocking(level, xx, y, zz)
+            || (is_own_liquid(level.get_tile(xx, y, zz), is_lava) && level.get_data(xx, y, zz) == 0)
+        {
+            continue;
+        }
+        if !liquid_is_water_blocking(level, xx, y - 1, zz) {
+            return pass;
+        }
+        if pass < 4 {
+            let v = liquid_get_slope_distance(level, is_lava, xx, y, zz, pass + 1, d);
+            if v < lowest {
+                lowest = v;
+            }
+        }
+    }
+    lowest
+}
+
+/// 源 `LiquidTileDynamic::getSpread`（LiquidTileDynamic.h:138-171）：4 向 `dist[d]`（1000 起）
+/// → 最低值；`result[d] = dist[d] == lowest`。
+fn liquid_get_spread(level: &Level, is_lava: bool, x: i32, y: i32, z: i32) -> [bool; 4] {
+    let mut dist = [1000i32; 4];
+    for d in 0..4 {
+        let (mut xx, mut zz) = (x, z);
+        match d {
+            0 => xx -= 1,
+            1 => xx += 1,
+            2 => zz -= 1,
+            _ => zz += 1,
+        }
+        if liquid_is_water_blocking(level, xx, y, zz)
+            || (is_own_liquid(level.get_tile(xx, y, zz), is_lava) && level.get_data(xx, y, zz) == 0)
+        {
+            continue;
+        }
+        if !liquid_is_water_blocking(level, xx, y - 1, zz) {
+            dist[d as usize] = 0;
+        } else {
+            dist[d as usize] = liquid_get_slope_distance(level, is_lava, xx, y, zz, 1, d);
+        }
+    }
+    let mut lowest = dist[0];
+    for &d in dist.iter().skip(1) {
+        if d < lowest {
+            lowest = d;
+        }
+    }
+    let mut result = [false; 4];
+    for d in 0..4 {
+        result[d] = dist[d] == lowest;
+    }
+    result
+}
+
+/// 源 `LiquidTileDynamic::trySpreadTo`（LiquidTileDynamic.h:173-185）：`canSpreadTo` 后
+/// 旧方块（lava → fizz 仅粒子；water → `Tile::tiles[old]->spawnResources(..., data)`）→ `setTileAndData(id, neighbor)`。
+#[allow(clippy::too_many_arguments)]
+fn liquid_try_spread_to(
+    level: &mut Level,
+    is_lava: bool,
+    id: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    neighbor: i32,
+    changed: &mut Vec<(i32, i32, i32)>,
+) {
+    if !liquid_can_spread_to(level, is_lava, x, y, z) {
+        return;
+    }
+    let old = level.get_tile(x, y, z);
+    if old > 0 {
+        if is_lava {
+            // 源 `fizz` 仅 `addParticle(largesmoke)` → 服务端无粒子（差异登记，no-op）。
+        } else {
+            let data = level.get_data(x, y, z);
+            let mut random = std::mem::replace(&mut level.random, Random::new(0));
+            crate::tile_drop::spawn_resources(level, old as u8, x, y, z, data, 1.0, &mut random);
+            level.random = random;
+        }
+    }
+    if level.set_tile_and_data(x, y, z, id, neighbor) {
+        changed.push((x, y, z));
+    }
+}
+
+/// 源 `LiquidTileDynamic::setStatic`（LiquidTileDynamic.h:112-117）：
+/// `setTileAndDataNoUpdate(id+1, d)` + `setTilesDirty` + `sendTileUpdated`。
+/// Rust 用 `set_tile_and_data`（触发 onPlace/onRemove/neighbors 钩子，差异登记）并收集变更坐标以广播 `UpdateBlock`。
+fn liquid_set_static(
+    level: &mut Level,
+    id: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    changed: &mut Vec<(i32, i32, i32)>,
+) {
+    let d = level.get_data(x, y, z);
+    if level.set_tile_and_data(x, y, z, id + 1, d) {
+        changed.push((x, y, z));
+    }
+}
+
+/// 源 `LiquidTile::getTickDelay`（LiquidTile.h:78-82）：water 5 / lava 30。
+fn liquid_tick_delay(is_lava: bool) -> i32 {
+    if is_lava {
+        30
+    } else {
+        5
+    }
+}
+
+/// 源 `LiquidTileDynamic::tick`（LiquidTileDynamic.h:18-91）：动态液体流动 tick（8 water / 10 lava）。
+///
+/// 差异：`dimension->ultraWarm` 未建模 → lava dropOff 恒 2（超热维度未移植）；`fizz` 粒子、`setTilesDirty`（渲染）不建模；
+/// `setStatic` 用 `set_tile_and_data`（见其注释）；`level->random` 取/回写用于 lava 的 `nextInt(4)` 与 water 的 `spawnResources`；
+/// 源 `material` 指针身份用 tile id 集合等价（见上方注释）。
+fn liquid_tick(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+    let is_lava = id == 10;
+    let mut changed = Vec::new();
+    let mut depth = liquid_get_depth(level, is_lava, x, y, z);
+    let drop_off = if is_lava { 2 } else { 1 };
+    let mut become_static = true;
+    if depth > 0 {
+        let mut highest = -100;
+        let mut max_count = 0;
+        highest = liquid_get_highest(level, is_lava, x - 1, y, z, highest, &mut max_count);
+        highest = liquid_get_highest(level, is_lava, x + 1, y, z, highest, &mut max_count);
+        highest = liquid_get_highest(level, is_lava, x, y, z - 1, highest, &mut max_count);
+        highest = liquid_get_highest(level, is_lava, x, y, z + 1, highest, &mut max_count);
+        let mut new_depth = highest + drop_off;
+        if new_depth >= 8 || highest < 0 {
+            new_depth = -1;
+        }
+        if liquid_get_depth(level, is_lava, x, y + 1, z) >= 0 {
+            let above = liquid_get_depth(level, is_lava, x, y + 1, z);
+            if above >= 8 {
+                new_depth = above;
+            } else {
+                new_depth = above + 8;
+            }
+        }
+        if max_count >= 2
+            && !is_lava
+            && (level.is_solid_blocking_tile(x, y - 1, z)
+                || (is_own_liquid(level.get_tile(x, y - 1, z), is_lava)
+                    && level.get_data(x, y, z) == 0))
+        {
+            new_depth = 0;
+        }
+        if is_lava && depth < 8 && new_depth < 8 && new_depth > depth {
+            let mut random = std::mem::replace(&mut level.random, Random::new(0));
+            let roll = random.next_int_bounded(4);
+            level.random = random;
+            if roll != 0 {
+                new_depth = depth;
+                become_static = false;
+            }
+        }
+        if new_depth != depth {
+            depth = new_depth;
+            if depth < 0 {
+                if level.set_tile(x, y, z, 0) {
+                    changed.push((x, y, z));
+                }
+            } else {
+                if level.set_data(x, y, z, depth) {
+                    changed.push((x, y, z));
+                }
+                level.add_to_tick_next_tick(x, y, z, id, liquid_tick_delay(is_lava));
+                level.update_neighbors_at(x, y, z, id);
+            }
+        } else if become_static {
+            liquid_set_static(level, id, x, y, z, &mut changed);
+        }
+    } else {
+        liquid_set_static(level, id, x, y, z, &mut changed);
+    }
+    if liquid_can_spread_to(level, is_lava, x, y - 1, z) {
+        let below_data = if depth >= 8 { depth } else { depth + 8 };
+        if level.set_tile_and_data(x, y - 1, z, id, below_data) {
+            changed.push((x, y - 1, z));
+        }
+    } else if depth >= 0 && (depth == 0 || liquid_is_water_blocking(level, x, y - 1, z)) {
+        let spreads = liquid_get_spread(level, is_lava, x, y, z);
+        let neighbor = if depth >= 8 { 1 } else { depth + drop_off };
+        if neighbor < 8 {
+            if spreads[0] {
+                liquid_try_spread_to(level, is_lava, id, x - 1, y, z, neighbor, &mut changed);
+            }
+            if spreads[1] {
+                liquid_try_spread_to(level, is_lava, id, x + 1, y, z, neighbor, &mut changed);
+            }
+            if spreads[2] {
+                liquid_try_spread_to(level, is_lava, id, x, y, z - 1, neighbor, &mut changed);
+            }
+            if spreads[3] {
+                liquid_try_spread_to(level, is_lava, id, x, y, z + 1, neighbor, &mut changed);
+            }
+        }
+    }
+    changed
+}
 #[cfg(test)]
 mod tests {
     use super::*;

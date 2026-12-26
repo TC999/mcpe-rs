@@ -489,3 +489,80 @@ fn bush_tick_dies_without_valid_ground_and_survives_with_light() {
     assert!(tick_tile(&mut level, 11, 8, 63, 8).is_empty());
     assert_eq!(level.get_tile(8, 63, 8), 11);
 }
+
+#[test]
+fn liquid_water_source_becomes_static_and_spreads_down() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 8)); // water dynamic, data 0 (source)
+    let changed = tick_tile(&mut level, 8, 8, 63, 8);
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        9,
+        "dynamic water → calmWater (static)"
+    );
+    assert_eq!(level.get_data(8, 63, 8), 0);
+    assert_eq!(level.get_tile(8, 62, 8), 8, "below gets flowing water");
+    assert_eq!(level.get_data(8, 62, 8), 8, "depth 0 + 8");
+    assert!(changed.contains(&(8, 63, 8)));
+    assert!(changed.contains(&(8, 62, 8)));
+}
+
+#[test]
+fn liquid_flowing_water_drains_without_supply() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 8));
+    assert!(level.set_data(8, 63, 8, 1));
+    let changed = tick_tile(&mut level, 8, 8, 63, 8);
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        0,
+        "flowing water with no source drains"
+    );
+    assert_eq!(level.get_tile(8, 62, 8), 8, "…and spills below");
+    assert_eq!(level.get_data(8, 62, 8), 7, "depth -1 + 8");
+    assert_eq!(changed, vec![(8, 63, 8), (8, 62, 8)]);
+}
+
+#[test]
+fn liquid_lava_source_becomes_static_and_spreads_down() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 10)); // lava dynamic
+    let changed = tick_tile(&mut level, 10, 8, 63, 8);
+    assert_eq!(level.get_tile(8, 63, 8), 11, "dynamic lava → calmLava");
+    assert_eq!(level.get_tile(8, 62, 8), 10, "below gets flowing lava");
+    assert_eq!(level.get_data(8, 62, 8), 8, "depth 0 + 8");
+    assert!(changed.contains(&(8, 62, 8)));
+}
+
+#[test]
+fn liquid_spreads_sideways_when_below_blocked() {
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    // 石质地面 y=62；x/z 5..=11
+    for x in 5..=11 {
+        for z in 5..=11 {
+            assert!(level.set_tile(x, 62, z, 1));
+        }
+    }
+    assert!(level.set_tile(8, 63, 8, 8)); // flowing water data 1
+    assert!(level.set_data(8, 63, 8, 1));
+    assert!(level.set_tile(9, 63, 8, 8)); // neighbour source (set_tile 已清 data=0)
+    let changed = tick_tile(&mut level, 8, 8, 63, 8);
+    assert_eq!(level.get_tile(8, 63, 8), 9, "becomes static");
+    assert_eq!(level.get_tile(9, 63, 8), 8, "neighbour source untouched");
+    let spreads = [(7, 63, 8), (8, 63, 7), (8, 63, 9)];
+    for (x, y, z) in spreads {
+        assert_eq!(level.get_tile(x, y, z), 8, "side spread at ({x},{y},{z})");
+        assert_eq!(
+            level.get_data(x, y, z),
+            2,
+            "neighbour = depth(1)+dropOff(1)"
+        );
+    }
+    assert!(changed.contains(&(7, 63, 8)));
+    assert!(changed.contains(&(8, 63, 7)));
+    assert!(changed.contains(&(8, 63, 9)));
+}

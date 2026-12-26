@@ -10,13 +10,15 @@ use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::login_status::SUCCESS;
 use mc_net::packet::{
     ready, AddPlayerPacket, AnimatePacket, ChunkDataPacket, LevelEventPacket, LoginStatusPacket,
-    MessagePacket, MovePlayerPacket, Packet, ReadyPacket, RequestChunkPacket, SetHealthPacket,
-    SetTimePacket, StartGamePacket,
+    MessagePacket, MovePlayerPacket, Packet, ReadyPacket, RequestChunkPacket, SetEntityDataPacket,
+    SetHealthPacket, SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::RakNetInstance;
 use mc_server::net_server::{NetServer, NetServerConfig};
-use mc_world::entity::mob::player::{MAX_HEALTH, SLEEP_DURATION};
+use mc_world::entity::mob::player::{
+    DATA_PLAYER_FLAGS_ID, MAX_HEALTH, PLAYER_SLEEP_FLAG, SLEEP_DURATION,
+};
 use mc_world::level::TICKS_PER_DAY;
 use mc_world::level_data::GameType;
 
@@ -42,6 +44,7 @@ struct Recorder {
     set_healths: Vec<i32>,
     level_events: Vec<i16>,
     animates: Vec<(i32, i8)>,
+    set_entity_datas: Vec<(i32, Vec<i32>)>,
     #[allow(dead_code)]
     messages: Vec<String>,
 }
@@ -101,6 +104,17 @@ impl NetEventCallback for RecordingCallback<'_> {
 
     fn handle_level_event(&mut self, _source: u64, packet: &LevelEventPacket) {
         self.rec.level_events.push(packet.event_id);
+    }
+
+    fn handle_set_entity_data(&mut self, _source: u64, packet: &SetEntityDataPacket) {
+        self.rec.set_entity_datas.push((
+            packet.id,
+            packet
+                .packed_items
+                .iter()
+                .map(|item| item.get_id())
+                .collect(),
+        ));
     }
 
     fn handle_animate(&mut self, _source: u64, packet: &AnimatePacket) {
@@ -587,4 +601,43 @@ fn server_level_time_and_sleep_flow() {
     );
     assert!(!server.server_level.all_players_are_sleeping);
     assert_eq!(server.level.entities[0].mob.health, MAX_HEALTH);
+}
+
+#[test]
+fn server_entity_data_sync_reaches_client() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    client.send_ready();
+    pump_until_player_ready(&mut server, &mut client, &mut now);
+    // 初始 define 的 dirty 项由首个 tick 广播并清除；跑若干 tick 后只观察后续变更。
+    for _ in 0..20 {
+        pump_pair(&mut server, &mut client, &mut now);
+    }
+    assert!(!server.level.entities[0].mob.entity_data.is_dirty());
+    let before = client.rec.set_entity_datas.len();
+
+    let entity_id = server.level.entities[0].mob.entity.entity_id;
+    server.level.entities[0]
+        .mob
+        .entity_data
+        .set_flag(DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG);
+
+    let mut got = false;
+    for _ in 0..400 {
+        pump_pair(&mut server, &mut client, &mut now);
+        got = client.rec.set_entity_datas[before..]
+            .iter()
+            .any(|(id, items)| *id == entity_id && items.contains(&DATA_PLAYER_FLAGS_ID));
+        if got {
+            break;
+        }
+    }
+    assert!(
+        got,
+        "client should receive SetEntityData with the changed flag item"
+    );
+    assert!(!server.level.entities[0].mob.entity_data.is_dirty());
 }

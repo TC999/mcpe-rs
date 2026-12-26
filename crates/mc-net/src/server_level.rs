@@ -13,7 +13,9 @@ use mc_world::entity::mob::player::MAX_HEALTH;
 use mc_world::level::{Level, TICKS_PER_DAY};
 
 use crate::client_handler::ALL_PLAYERS_SLEEPING;
-use crate::packet::{LevelEventPacket, Packet, SetHealthPacket, SetTimePacket};
+use crate::packet::{
+    LevelEventPacket, Packet, SetEntityDataPacket, SetHealthPacket, SetTimePacket,
+};
 use crate::server_handler::ServerPacketSink;
 use crate::server_player::ServerPlayer;
 
@@ -105,6 +107,33 @@ impl ServerLevel {
             .all(|player| player.is_sleeping_long_enough())
     }
 
+    /// 源 `Level::tick` 末尾的 `sendEntityData`（`Level.cpp:236-244`）：
+    /// `data && data->isDirty()` → `SetEntityDataPacket(e->entityId, *data)` 广播；
+    /// 构造内 `packDirty()` 清 dirty（`SetEntityDataPacket.h:18-23`）。
+    ///
+    /// 差异：源按单表 `entities` 顺序；Rust 分表 → players → mobs（既有分表差异）；
+    /// 源 `getEntityData()==NULL` 的实体跳过（Rust ItemEntity 无 `entity_data` 字段 → 跳过等价）。
+    fn send_entity_data(&self, level: &mut Level, sink: &mut dyn ServerPacketSink) {
+        for player in &mut level.entities {
+            if player.mob.entity_data.is_dirty() {
+                let packed = player.mob.entity_data.pack_dirty();
+                sink.send_all(Packet::SetEntityData(SetEntityDataPacket {
+                    id: player.mob.entity.entity_id,
+                    packed_items: packed,
+                }));
+            }
+        }
+        for mob in &mut level.mobs {
+            if mob.entity_data.is_dirty() {
+                let packed = mob.entity_data.pack_dirty();
+                sink.send_all(Packet::SetEntityData(SetEntityDataPacket {
+                    id: mob.entity.entity_id,
+                    packed_items: packed,
+                }));
+            }
+        }
+    }
+
     /// 源 `ServerLevel::tick()`（`ServerLevel.cpp:58-66`）：
     /// `super::tick()` → 全睡时把时间跳到当天起点并广播 `SetTime`，然后唤醒所有玩家。
     ///
@@ -124,6 +153,8 @@ impl ServerLevel {
                 time: level.time as i32,
             }));
         }
+        // 源 `Level::tick` 末尾的 `sendEntityData`（Level.cpp:236-244）。
+        self.send_entity_data(level, sink);
         if self.all_players_sleeping(level) {
             let new_time = level.time + TICKS_PER_DAY;
             level.time = new_time - (new_time % TICKS_PER_DAY);
@@ -289,5 +320,49 @@ mod tests {
         assert_eq!(level.time, 256);
         assert_eq!(sink.all.len(), 1);
         assert!(matches!(&sink.all[0], Packet::SetTime(t) if t.time == 256));
+    }
+
+    #[test]
+    fn tick_broadcasts_dirty_entity_data_and_clears_it() {
+        use mc_world::entity::mob::player::{DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG};
+
+        let mut level = Level::new();
+        let mut p = make_player(2002, 1, false);
+        // 源 `SynchedEntityData::set` 置 item dirty + `_isDirty`。
+        p.mob
+            .entity_data
+            .set_flag(DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG);
+        level.add_player(p);
+        let mut server_level = ServerLevel::new();
+        let mut server_players = HashMap::new();
+        let mut sink = RecordSink::default();
+        server_level.tick(&mut level, &mut server_players, &mut sink);
+
+        let packet = sink
+            .all
+            .iter()
+            .find_map(|p| match p {
+                Packet::SetEntityData(d) => Some(d),
+                _ => None,
+            })
+            .expect("SetEntityData expected for dirty entity_data");
+        assert_eq!(packet.id, 1);
+        assert!(
+            packet
+                .packed_items
+                .iter()
+                .any(|i| i.get_id() == DATA_PLAYER_FLAGS_ID),
+            "updated flag item must be packed"
+        );
+        // `packDirty()` 清 item dirty 与 `_isDirty`。
+        assert!(!level.entities[0].mob.entity_data.is_dirty());
+
+        // clean → 不再广播 SetEntityData。
+        let mut sink2 = RecordSink::default();
+        server_level.tick(&mut level, &mut server_players, &mut sink2);
+        assert!(!sink2
+            .all
+            .iter()
+            .any(|p| matches!(p, Packet::SetEntityData(_))));
     }
 }

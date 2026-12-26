@@ -188,7 +188,9 @@ impl NetServer {
 
     /// 驱动一次服务器主循环（调用方按帧/固定间隔调用 `now_ms` 递增）。
     ///
-    /// 顺序：`peer.update`（收包/可靠性/握手）→ `run_events`（派发）→ `flush_outgoing`（发送）。
+    /// 顺序：`peer.update`（收包/可靠性/握手）→ `run_events`（派发）→ `tick_player_sleep` →
+    /// `handler.tick_entities_only`（实体 tick/广播）→ `tick_server_players` → `update_sleeping_player_list` →
+    /// `server_level.tick`（Level::tick + SetTime + sendEntityData + 睡眠）→ `flush_outgoing`（发送）。
     pub fn tick(&mut self, now_ms: u64) {
         self.peer.update(now_ms as u32);
         let (login_random, event_random) = {
@@ -210,16 +212,37 @@ impl NetServer {
         };
         self.login_random = login_random;
         self.event_random = event_random;
-        // 源 `Minecraft::tick` 顺序：`runEvents` → 实体 tick（ServerPlayer::tick）→ `level->tick()` → 发送。
+        // 源 `Minecraft::tick`：`runEvents` → `level->tickEntities()` → `level->tick()`。
+        // 1) 玩家 `Player::tick` 的睡眠子集（`super::tick()` 先于 `ServerPlayer::tick` 追加逻辑）。
+        self.tick_player_sleep();
+        // 2) 源 `tickEntities` 实体部分（玩家 baseTick / items / mobs / PrimedTnt / FallingTile）+ 增删/爆炸/掉落广播。
+        let mut random = std::mem::replace(&mut self.level.random, Random::new(0));
+        self.handler
+            .tick_entities_only(Some(&mut self.level), &mut self.sink, &mut random);
+        self.level.random = random;
+        // 3) 源 `ServerPlayer::tick`（`_sentHealth` 差分 / `useItemDuration--`）。
         self.tick_server_players();
-        // 源 `Player::startSleepInBed`/`stopSleepInBed` 内调用 `level->updateSleepingPlayerList()`；
-        // Rust 入睡路径未移植 → 每 tick 收敛（差异登记，PORT-NET-106）。
+        // 4) 源 `Player::startSleepInBed`/`stopSleepInBed` 内调用 `level->updateSleepingPlayerList()`；
+        //    Rust 入睡路径未移植 → 每 tick 收敛（差异登记，PORT-NET-106）。
         self.server_level
             .update_sleeping_player_list(&mut self.level, &mut self.sink);
+        // 5) 源 `ServerLevel::tick`（`super::tick()` = Level::tick + SetTime 广播 + sendEntityData + 睡眠跳夜/唤醒）。
         self.server_level
             .tick(&mut self.level, &mut self.server_players, &mut self.sink);
         self.flush_outgoing();
         self.ticks += 1;
+    }
+
+    /// 源 `Player::tick`（Player.cpp:219-247）的睡眠子集（PORT-NET-106）：在实体 tick 之前驱动。
+    fn tick_player_sleep(&mut self) {
+        let mut players = std::mem::take(&mut self.level.entities);
+        for player in players.iter_mut() {
+            if player.owner == 0 {
+                continue;
+            }
+            player.tick_sleep(&mut self.level);
+        }
+        self.level.entities = players;
     }
 
     /// 源 `Level::tickEntities` 的 `ServerPlayer::tick` 子集（PORT-NET-105）：
@@ -242,8 +265,8 @@ impl NetServer {
             if player.owner == 0 {
                 continue;
             }
-            // 源 `ServerPlayer::tick` 先 `super::tick()`（含 `Player::tick` 的睡眠计数/起床判定，PORT-NET-106）。
-            player.tick_sleep(&mut self.level);
+            // 源 `ServerPlayer::tick` 的追加部分（`_sentHealth` / useItemDuration）；`Player::tick` 睡眠子集在
+            // `tick_player_sleep`（实体 tick 前，PORT-NET-106/107）。
             let state = self.server_players.entry(player.owner).or_default();
             state.tick(player, &mut self.sink);
         }

@@ -444,6 +444,27 @@ impl ServerSideNetworkHandler {
         sink: &mut dyn ServerPacketSink,
         random: &mut Random,
     ) {
+        self.tick_entities_inner(level, sink, random, true);
+    }
+
+    /// 源 `Level::tickEntities` 的实体部分（PORT-NET-107）：与 `tick_entities` 相同，但**不**调用
+    /// `level.tick()`（源 `level->tick()` 由 `ServerLevel::tick` 发出，避免双重推进）。
+    pub fn tick_entities_only(
+        &self,
+        level: Option<&mut Level>,
+        sink: &mut dyn ServerPacketSink,
+        random: &mut Random,
+    ) {
+        self.tick_entities_inner(level, sink, random, false);
+    }
+
+    fn tick_entities_inner(
+        &self,
+        level: Option<&mut Level>,
+        sink: &mut dyn ServerPacketSink,
+        random: &mut Random,
+        advance_level: bool,
+    ) {
         let Some(level) = level else {
             return;
         };
@@ -463,8 +484,10 @@ impl ServerSideNetworkHandler {
             let explosions = level.tick_entities(random, &mut mob_level);
             (explosions, mob_level.spawns)
         };
-        // 源 `level->tickEntities()` 之后 `level->tick()`（含 tickPendingTicks，重型方块下落）
-        level.tick();
+        if advance_level {
+            // 源 `level->tickEntities()` 之后 `level->tick()`（含 tickPendingTicks，重型方块下落）
+            level.tick();
+        }
         for (sx, sy, sz, item_id, count, aux) in spawns {
             let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
             level.item_entities[item_idx].throw_time = 10;
@@ -5035,6 +5058,24 @@ mod tests {
             }
             other => panic!("expected AddEntity, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn tick_entities_only_does_not_advance_level_time() {
+        let h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.time = 42;
+        level.ensure_chunk(0, 0);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        h.tick_entities_only(Some(&mut level), &mut sink, &mut rng);
+        assert_eq!(
+            level.time, 42,
+            "tick_entities_only must not call level.tick()"
+        );
+        // 兼容入口 tick_entities 仍推进 level.tick()。
+        h.tick_entities(Some(&mut level), &mut sink, &mut rng);
+        assert_eq!(level.time, 43);
     }
 
     #[test]

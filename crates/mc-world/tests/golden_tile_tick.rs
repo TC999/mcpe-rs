@@ -496,10 +496,12 @@ fn liquid_water_source_becomes_static_and_spreads_down() {
     level.ensure_chunk(0, 0);
     assert!(level.set_tile(8, 63, 8, 8)); // water dynamic, data 0 (source)
     let changed = tick_tile(&mut level, 8, 8, 63, 8);
+    // 源：`setStatic` 设 9 后，下方 `setTileAndData` 的 `tileUpdated` → `updateNeighborsAt(8,62,8)` →
+    // 上方静态水 `LiquidTileStatic::neighborChanged` → `setDynamic` → 9 回到 8（PORT-NET-116 接入液体邻居通知）。
     assert_eq!(
         level.get_tile(8, 63, 8),
-        9,
-        "dynamic water → calmWater (static)"
+        8,
+        "static 9 re-dynamicized by neighbor update from below set (source behavior)"
     );
     assert_eq!(level.get_data(8, 63, 8), 0);
     assert_eq!(level.get_tile(8, 62, 8), 8, "below gets flowing water");
@@ -531,7 +533,12 @@ fn liquid_lava_source_becomes_static_and_spreads_down() {
     level.ensure_chunk(0, 0);
     assert!(level.set_tile(8, 63, 8, 10)); // lava dynamic
     let changed = tick_tile(&mut level, 10, 8, 63, 8);
-    assert_eq!(level.get_tile(8, 63, 8), 11, "dynamic lava → calmLava");
+    // 同水：下方 setTileAndData 的邻居通知把静态岩浆 11 经 `LiquidTileStatic::neighborChanged` 转回动态 10。
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        10,
+        "static 11 re-dynamicized by neighbor update (source behavior)"
+    );
     assert_eq!(level.get_tile(8, 62, 8), 10, "below gets flowing lava");
     assert_eq!(level.get_data(8, 62, 8), 8, "depth 0 + 8");
     assert!(changed.contains(&(8, 62, 8)));
@@ -551,7 +558,17 @@ fn liquid_spreads_sideways_when_below_blocked() {
     assert!(level.set_data(8, 63, 8, 1));
     assert!(level.set_tile(9, 63, 8, 8)); // neighbour source (set_tile 已清 data=0)
     let changed = tick_tile(&mut level, 8, 8, 63, 8);
-    assert_eq!(level.get_tile(8, 63, 8), 9, "becomes static");
+    // 源：侧向扩散的 setTileAndData 触发 updateNeighborsAt → 静态 9 被邻居通知 re-dynamicize（data 1 保留）。
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        8,
+        "static 9 re-dynamicized by side-spread neighbor update"
+    );
+    assert_eq!(
+        level.get_data(8, 63, 8),
+        1,
+        "data preserved across setDynamic"
+    );
     assert_eq!(level.get_tile(9, 63, 8), 8, "neighbour source untouched");
     let spreads = [(7, 63, 8), (8, 63, 7), (8, 63, 9)];
     for (x, y, z) in spreads {

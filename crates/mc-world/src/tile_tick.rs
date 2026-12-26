@@ -843,15 +843,6 @@ fn liquid_set_static(
     }
 }
 
-/// 源 `LiquidTile::getTickDelay`（LiquidTile.h:78-82）：water 5 / lava 30。
-fn liquid_tick_delay(is_lava: bool) -> i32 {
-    if is_lava {
-        30
-    } else {
-        5
-    }
-}
-
 /// 源 `LiquidTileDynamic::tick`（LiquidTileDynamic.h:18-91）：动态液体流动 tick（8 water / 10 lava）。
 ///
 /// 差异：`dimension->ultraWarm` 未建模 → lava dropOff 恒 2（超热维度未移植）；`fizz` 粒子、`setTilesDirty`（渲染）不建模；
@@ -909,7 +900,7 @@ fn liquid_tick(level: &mut Level, id: i32, x: i32, y: i32, z: i32) -> Vec<(i32, 
                 if level.set_data(x, y, z, depth) {
                     changed.push((x, y, z));
                 }
-                level.add_to_tick_next_tick(x, y, z, id, liquid_tick_delay(is_lava));
+                level.add_to_tick_next_tick(x, y, z, id, crate::tile_liquid::tick_delay(id));
                 level.update_neighbors_at(x, y, z, id);
             }
         } else if become_static {

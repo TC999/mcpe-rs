@@ -136,6 +136,9 @@ pub struct Level {
     pub pending_tile_events: Vec<(i32, i32, i32, i32, i32)>,
     /// 源 `FurnaceTile::noDrop` 静态标志（FurnaceTile.cpp:96-99）→ Level 字段：`set_lit` 切换 61/62 期间抑制掉落。
     pub furnace_no_drop: bool,
+    /// 非 tickTiles 路径产生的待广播 tile 变更坐标（PORT-NET-116：`tile_liquid::update_liquid` 的
+    /// `setTile(obsidian/stoneBrick)` → 源 `tileChanged` 监听即时广播 `UpdateBlock`）；由 `ServerLevel::tick` 广播并清空。
+    pub pending_tile_changes: Vec<(i32, i32, i32)>,
     /// 源 Level 的光照更新队列（Level.h:330 _lightUpdates）。
     pub light_updates: Vec<crate::lighting::LightUpdate>,
     /// 源 _maxRecurse（Level.cpp:1790）。
@@ -217,6 +220,7 @@ impl Level {
             tick_tile_changes: Vec::new(),
             pending_tile_events: Vec::new(),
             furnace_no_drop: false,
+            pending_tile_changes: Vec::new(),
             light_updates: Vec::new(),
             max_recurse: 0,
             lights_enabled: true,
@@ -716,7 +720,7 @@ impl Level {
     ///
     /// 说明：`StoneSlabTile::onPlace`（StoneSlabTile.cpp:86-99）在源中被 `/* ... */` 注释掉 → 不生效，无需移植
     /// （旧差异登记已澄清，PORT-NET-094）。
-    /// 差异登记：`LiquidTileDynamic::onPlace`（LiquidTileDynamic.h:105，流体扩散）未移植。
+    /// 差异登记：`LiquidTileDynamic::onPlace`（流体扩散调度）由 PORT-NET-116 接入（tile_liquid::on_place）。
     fn on_tile_place(&mut self, x: i32, y: i32, z: i32, tile: i32) {
         match tile {
             54 => {
@@ -729,6 +733,8 @@ impl Level {
             }
             63 | 68 | 247 => self.on_entity_tile_place(x, y, z, tile),
             12 | 13 => crate::tile_heavy::on_place(self, x, y, z, tile),
+            // 源 `LiquidTile::onPlace` / `LiquidTileDynamic::onPlace`（PORT-NET-116）。
+            8..=11 => crate::tile_liquid::on_place(self, x, y, z, tile),
             _ => {}
         }
     }
@@ -913,7 +919,9 @@ impl Level {
         // 源 :223 `tickPendingTicks(false)`（在光照更新之前）
         self.tick_pending_ticks(false);
         // 源 `Level::tick` :234 `tickTiles()`（在 tickPendingTicks 之后）；变更坐标供 `ServerLevel` 广播。
-        self.tick_tile_changes = self.tick_tiles();
+        // PORT-NET-116：改为 extend（保留 tickPendingTicks 阶段收集的变更；之前 `=` 会覆盖）。
+        let changes = self.tick_tiles();
+        self.tick_tile_changes.extend(changes);
         // 源 Minecraft.cpp:470 每 tick 调 level->updateLights()（最多 500 条/次）
         while self.update_lights() {}
     }
@@ -1095,7 +1103,8 @@ impl Level {
 
     /// 源 `Level::tickPendingTicks(bool force)`（Level.cpp:338-358）。
     /// 每次最多处理 `MAX_TICK_TILES_PER_TICK(100)` 条：取集合首（最小 delay/c），`!force && delay > time` 即 break；
-    /// 周围 8 格区块在且当前方块 id == td.tileId 且 >0 → `Tile::tick`（`tile_heavy::tile_tick` 分派）；
+    /// 周围 8 格区块在且当前方块 id == td.tileId 且 >0 → `Tile::tick`（PORT-NET-116 起：heavy 12/13 →
+    /// `tile_heavy::tile_tick`；其余 → `tile_tick::tick_tile` 通用分派，变更坐标收集到 `tick_tile_changes`）；
     /// 之后擦除该条；返回集合是否非空。
     pub fn tick_pending_ticks(&mut self, force: bool) -> bool {
         let mut count = self.tick_next_tick_set.len();
@@ -1113,9 +1122,17 @@ impl Level {
             if self.has_chunks_at_box(td.x - r, td.y - r, td.z - r, td.x + r, td.y + r, td.z + r) {
                 let id = self.get_tile(td.x, td.y, td.z);
                 if id == td.tile_id && id > 0 {
-                    let mut rng = std::mem::replace(&mut self.random, Random::new(0));
-                    crate::tile_heavy::tile_tick(self, id, td.x, td.y, td.z, &mut rng);
-                    self.random = rng;
+                    if crate::tile_heavy::is_heavy(id) {
+                        let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+                        crate::tile_heavy::tile_tick(self, id, td.x, td.y, td.z, &mut rng);
+                        self.random = rng;
+                    } else {
+                        // 源 `Tile::tiles[id]->tick(this, td.x, td.y, td.z, &random)`：非重型方块走通用分派
+                        // （PORT-NET-116 修正：原仅 HeavyTile → 动态液体（setDynamic 调度）等永不 tick）。
+                        // `tick_tile` 自行取/回写 `level.random`。
+                        let changed = crate::tile_tick::tick_tile(self, id, td.x, td.y, td.z);
+                        self.tick_tile_changes.extend(changed);
+                    }
                 }
             }
             self.tick_next_tick_set.remove(&td);
@@ -1125,8 +1142,10 @@ impl Level {
 
     /// 源 `Level::updateNeighborsAt(int x, int y, int z, int tile)`（Level.cpp:706-713）的 headless 子集：
     /// 六邻格 `neighborChanged(x,y,z,type)`（源 `:715-719`：`noNeighborUpdate || isClientSide` → return；按方块分派）。
-    /// 差异：仅 HeavyTile/GravelTile（12/13）的 `neighborChanged` 已移植；其余方块（Bush/Cactus/Bed/Chest/
-    /// Door/FarmTile/Fire/Ladder/Liquid/Sign/Reed... 及 `noNeighborUpdate`）未移植 → no-op。
+    /// 差异：`neighborChanged` 已移植 HeavyTile/GravelTile（12/13，PORT-NET-093）与 LiquidTile（8/9/10/11，
+    /// PORT-NET-116：`LiquidTile::neighborChanged` → updateLiquid；`LiquidTileStatic` 追加 setDynamic）；
+    /// 其余方块（Bush/Cactus/Bed/Chest/Door/FarmTile/Fire/Ladder/Sign/Reed...）未移植 → no-op；
+    /// `noNeighborUpdate` 未建模（源 guard：`noNeighborUpdate || isClientSide` → return）。
     pub fn update_neighbors_at(&mut self, x: i32, y: i32, z: i32, tile: i32) {
         if self.is_client_side {
             return;
@@ -1143,6 +1162,8 @@ impl Level {
             let t = self.get_tile(nx, ny, nz);
             if crate::tile_heavy::is_heavy(t) {
                 crate::tile_heavy::neighbor_changed(self, nx, ny, nz, t, tile);
+            } else if crate::tile_liquid::is_liquid_tile(t) {
+                crate::tile_liquid::neighbor_changed(self, nx, ny, nz, t);
             }
         }
     }

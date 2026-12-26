@@ -36,6 +36,7 @@ pub mod tile_door;
 pub mod tile_drop;
 pub mod tile_entity;
 pub mod tile_heavy;
+pub mod tile_liquid;
 pub mod tile_table;
 pub mod tile_tick;
 pub mod tile_tnt;

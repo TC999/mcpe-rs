@@ -1029,3 +1029,144 @@ fn tick_tile_entities_runs_furnace_and_chest_and_removes_removed() {
         "removed TE erased from chunk"
     );
 }
+
+#[test]
+fn liquid_static_water_becomes_dynamic_on_neighbor_change_and_schedules_tick() {
+    let mut level = Level::new();
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            level.ensure_chunk(cx, cz);
+        }
+    }
+    assert!(level.set_tile(8, 63, 8, 9)); // calmWater（静态）data 0
+    assert!(level.tick_next_tick_set.is_empty(), "static onPlace 不调度");
+    // 邻居变化通知：(9,63,8) 处 neighborChanged → (8,63,8) 的 LiquidTileStatic::neighborChanged
+    level.update_neighbors_at(9, 63, 8, 1);
+    assert_eq!(level.get_tile(8, 63, 8), 8, "9 → 8 (id-1) dynamic");
+    assert_eq!(level.get_data(8, 63, 8), 0, "data 保留");
+    assert!(
+        level.tick_next_tick_set.iter().any(|td| td.x == 8
+            && td.y == 63
+            && td.z == 8
+            && td.tile_id == 8
+            && td.delay == 5),
+        "scheduled delay 5 (water)"
+    );
+    assert!(
+        level.pending_tile_changes.is_empty(),
+        "setDynamic 源不 sendTileUpdated → 不收集广播"
+    );
+}
+
+#[test]
+fn liquid_lava_with_water_converts_to_obsidian_or_stone_brick() {
+    // data 0 + 水 → obsidian(49)
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 11)); // calmLava（静态, data 0）
+    assert!(level.set_tile(9, 63, 8, 9)); // 放置静态水 → 邻居 (8,63,8) updateLiquid
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        49,
+        "lava data 0 + water → obsidian"
+    );
+    assert!(level.pending_tile_changes.contains(&(8, 63, 8)));
+
+    // data 3 + 水 → stoneBrick(4)
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 10)); // dynamic lava（无水时 onPlace 不转换）
+    assert!(level.set_data(8, 63, 8, 3));
+    assert!(level.set_tile(9, 63, 8, 9)); // 水 → 邻居 updateLiquid
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        4,
+        "lava data 3 (<=4) + water → stoneBrick"
+    );
+    assert!(level.pending_tile_changes.contains(&(8, 63, 8)));
+
+    // 水在 y+1 也触发；data 5 (>4) 不转换
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 62, 8, 10));
+    assert!(level.set_data(8, 62, 8, 5));
+    assert!(level.set_tile(8, 63, 8, 9)); // 上方水（触发表邻居 updateLiquid）
+    assert_eq!(level.get_tile(8, 62, 8), 10, "data 5 > 4 → 不转换");
+    assert!(!level.pending_tile_changes.contains(&(8, 62, 8)));
+}
+
+#[test]
+fn liquid_on_place_schedules_dynamic_only() {
+    // 动态水 8：onPlace → addToTickNextTick(id=8, 5)
+    let mut level = Level::new();
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            level.ensure_chunk(cx, cz);
+        }
+    }
+    assert!(level.set_tile(8, 63, 8, 8));
+    assert!(
+        level.tick_next_tick_set.iter().any(|td| td.x == 8
+            && td.y == 63
+            && td.z == 8
+            && td.tile_id == 8
+            && td.delay == 5),
+        "dynamic water onPlace schedules delay 5"
+    );
+    // 动态岩浆 10：delay 30
+    let mut level = Level::new();
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            level.ensure_chunk(cx, cz);
+        }
+    }
+    assert!(level.set_tile(8, 63, 8, 10));
+    assert!(
+        level
+            .tick_next_tick_set
+            .iter()
+            .any(|td| td.tile_id == 10 && td.delay == 30),
+        "dynamic lava onPlace schedules delay 30"
+    );
+    // 静态水 9 / 静态岩浆 11：不调度
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 9));
+    assert!(
+        level.tick_next_tick_set.is_empty(),
+        "static water onPlace does not schedule"
+    );
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    assert!(level.set_tile(8, 63, 8, 11));
+    assert!(
+        level.tick_next_tick_set.is_empty(),
+        "static lava onPlace does not schedule"
+    );
+}
+
+#[test]
+fn liquid_scheduled_tick_runs_via_pending_ticks() {
+    let mut level = Level::new();
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            level.ensure_chunk(cx, cz);
+        }
+    }
+    assert!(level.set_tile(8, 63, 8, 9));
+    level.update_neighbors_at(9, 63, 8, 1);
+    assert_eq!(level.get_tile(8, 63, 8), 8, "setDynamic");
+    level.time = 4; // 下一次 Level::tick 后 time=5 → delay 5 到期
+    level.tick();
+    // 动态水 tick → setStatic(9) + 下流 (8,62,8) 8/data 8；源 setTileAndData 的邻居通知会再次
+    // re-dynamicize 上方静态水（LiquidTileStatic::neighborChanged），故 (8,63,8) 终态为 8。
+    assert_eq!(
+        level.get_tile(8, 63, 8),
+        8,
+        "re-dynamicized after below set"
+    );
+    assert_eq!(level.get_tile(8, 62, 8), 8, "flowing water below");
+    assert_eq!(level.get_data(8, 62, 8), 8, "depth 0 + 8");
+    assert!(level.tick_tile_changes.contains(&(8, 62, 8)));
+    assert!(level.tick_tile_changes.contains(&(8, 63, 8)));
+}

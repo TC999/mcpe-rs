@@ -175,6 +175,18 @@ impl ServerLevel {
                 block_data: (level.get_data(x, y, z) & 0xff) as u8,
             }));
         }
+        // 非 tickTiles 路径的待广播 tile 变更（PORT-NET-116：`tile_liquid::update_liquid` 的
+        // `setTile(obsidian/stoneBrick)`；源 `tileChanged` 监听即时广播 `UpdateBlock`）。
+        let pending_changes = std::mem::take(&mut level.pending_tile_changes);
+        for (x, y, z) in pending_changes {
+            sink.send_all(Packet::UpdateBlock(UpdateBlockPacket {
+                x,
+                z,
+                y: (y & 0xff) as u8,
+                block_id: (level.get_tile(x, y, z) & 0xff) as u8,
+                block_data: (level.get_data(x, y, z) & 0xff) as u8,
+            }));
+        }
         // 源 `Level::tick` 末尾的 `sendEntityData`（Level.cpp:236-244）。
         self.send_entity_data(level, sink);
         if self.all_players_sleeping(level) {
@@ -474,6 +486,30 @@ mod tests {
             level.get_tile(8, 63, 8),
             62,
             "furnace lit in tickEntities TE segment"
+        );
+    }
+
+    #[test]
+    fn tick_broadcasts_pending_tile_changes() {
+        // 端到端：静态岩浆(11) 旁放水 → 邻居 updateLiquid → obsidian(49) → pending_tile_changes → UpdateBlock。
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile(1, 63, 1, 11));
+        assert!(level.set_tile(2, 63, 1, 9));
+        assert_eq!(level.get_tile(1, 63, 1), 49, "lava + water → obsidian");
+        let mut server_level = ServerLevel::new();
+        let mut server_players = HashMap::new();
+        let mut sink = RecordSink::default();
+        server_level.tick(&mut level, &mut server_players, &mut sink);
+        assert!(
+            sink.all.iter().any(|p| matches!(p, Packet::UpdateBlock(u)
+                if u.x == 1 && u.z == 1 && u.y == 63 && u.block_id == 49 && u.block_data == 0)),
+            "obsidian UpdateBlock must be broadcast: {:?}",
+            sink.all
+        );
+        assert!(
+            level.pending_tile_changes.is_empty(),
+            "pending changes cleared after broadcast"
         );
     }
 }

@@ -12,6 +12,7 @@
 
 use crate::chunk::ChunkData;
 use crate::data_layer::{CHUNK_WIDTH, LEVEL_HEIGHT};
+use crate::entity::falling_tile::FallingTile;
 use crate::entity::mob::player::Player;
 use crate::entity::mob::MobLevel;
 use crate::entity::{EntityIdCounter, EntityLevel};
@@ -21,11 +22,12 @@ use crate::phys::aabb::AABB;
 use crate::phys::{HitResult, Vec3};
 use crate::pos::Pos;
 use crate::storage::entities_dat::{ChunkEntities, StoredTileEntity};
+use crate::tick_next_tick::TickNextTickData;
 use crate::tile_entity;
 use crate::tile_table;
 use crate::travel_support::WorldEntityLevel;
 use mc_core::random::Random;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 源 LevelConstants：世界宽度/深度（256x256 方块 = 16x16 区块）。
 pub const LEVEL_WIDTH: i32 = 256;
@@ -36,6 +38,8 @@ pub const TICKS_PER_DAY: i64 = 20 * 60 * 16;
 pub const MIDDLE_OF_NIGHT_TIME: i64 = 12000;
 /// 源 Level 的默认昼夜推进量（非 nightMode 分支每次 +1，:220-224）。
 pub const TIME_STEP: i64 = 1;
+/// 源 `Level::MAX_TICK_TILES_PER_TICK`（Level.h:66）= 100。
+pub const MAX_TICK_TILES_PER_TICK: usize = 100;
 
 /// 一个已加载区块（方块 + 元数据 + 实体段）。
 pub struct LoadedChunk {
@@ -83,6 +87,8 @@ pub struct Level {
     pub mobs: Vec<crate::entity::mob::Mob>,
     /// 点亮的 TNT 实体（源 Level::entities 中的 PrimedTnt，PORT-NET-091）。
     pub primed_tnts: Vec<crate::entity::primed_tnt::PrimedTnt>,
+    /// 下落的沙/砾石实体（源 Level::entities 中的 FallingTile，PORT-NET-093）。
+    pub falling_tiles: Vec<FallingTile>,
     /// 源 levelData.getTime()。
     pub time: i64,
     /// 源 `levelData` 的 spawn 字段（LevelData 默认 128/64/128）。
@@ -117,6 +123,10 @@ pub struct Level {
     /// 源 `Level.h:309` 的 `Random random`（方块/实体随机行为，如 `ChestTile::onRemove` 掉落用）。
     /// 差异：源默认构造以 `getTimeMs()` 播种，Rust 以 0 播种（headless 可复现；调用方可 set_seed）。
     pub random: Random,
+    /// 源 `Level.h:322 _tickNextTickSet`（`std::set<TickNextTickData>`，PORT-NET-093）。
+    pub tick_next_tick_set: BTreeSet<TickNextTickData>,
+    /// 源 `Level.h:288 instaTick`（默认 false；SpringFeature 临时置 true）。
+    pub insta_tick: bool,
 }
 
 impl Default for Level {
@@ -158,6 +168,7 @@ impl Level {
             item_entities: Vec::new(),
             mobs: Vec::new(),
             primed_tnts: Vec::new(),
+            falling_tiles: Vec::new(),
             time: 0,
             spawn_x: 128,
             spawn_y: 64,
@@ -179,6 +190,8 @@ impl Level {
             destroy_delay: 0,
             destroy_pos: None,
             random: Random::new(0),
+            tick_next_tick_set: BTreeSet::new(),
+            insta_tick: false,
         }
     }
 
@@ -365,6 +378,8 @@ impl Level {
             if new_tile != 0 && !self.is_client_side {
                 self.on_tile_place(x, y, z, new_tile);
             }
+            // 源 Level::tileUpdated（:661-670）：sendTileUpdated（监听者）+ updateNeighborsAt
+            self.tile_updated_neighbors(x, y, z, new_tile);
             true
         } else {
             false
@@ -505,6 +520,8 @@ impl Level {
         if !is_client_side && new != 0 {
             self.on_tile_place(x, y, z, new as i32);
         }
+        // 源 Level::tileUpdated（:661-670）：updateNeighborsAt
+        self.tile_updated_neighbors(x, y, z, new as i32);
         true
     }
 
@@ -598,9 +615,11 @@ impl Level {
     /// - 63/68/247：仅 `EntityTile::onPlace`（SignTile / NetherReactor 未覆写）；
     /// - 其它：`Tile::onPlace` 基类空（Tile.h:286）→ 无动作。
     ///
-    /// 差异登记：`HeavyTile::onPlace`（HeavyTile.cpp:18，重力方块下落）、`StoneSlabTile::onPlace`
-    /// （StoneSlabTile.cpp:86-87，双半砖合并）、`LiquidTileDynamic::onPlace`（LiquidTileDynamic.h:105，流体扩散）
-    /// 未移植。
+    /// - 12/13：`HeavyTile::onPlace`（HeavyTile.cpp:18-20，PORT-NET-093）→ `addToTickNextTick(x,y,z,id,2)`；
+    /// - 其它：`Tile::onPlace` 基类空（Tile.h:286）→ 无动作。
+    ///
+    /// 差异登记：`StoneSlabTile::onPlace`（StoneSlabTile.cpp:86-99，双半砖合并）、
+    /// `LiquidTileDynamic::onPlace`（LiquidTileDynamic.h:105，流体扩散）未移植。
     fn on_tile_place(&mut self, x: i32, y: i32, z: i32, tile: i32) {
         match tile {
             54 => {
@@ -612,6 +631,7 @@ impl Level {
                 self.furnace_recalc_lock_dir(x, y, z);
             }
             63 | 68 | 247 => self.on_entity_tile_place(x, y, z, tile),
+            12 | 13 => crate::tile_heavy::on_place(self, x, y, z, tile),
             _ => {}
         }
     }
@@ -721,10 +741,13 @@ impl Level {
         self.sky_darken = self.get_sky_darken(1.0);
     }
 
-    /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken + 光照队列。
+    /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken + 计划刻（tickPendingTicks）+ 光照队列。
+    /// 差异：`_nightMode`/SetTimePacket、`tickTiles()`（chunk 随机方块刻）、`sendEntityData` 未建模。
     pub fn tick(&mut self) {
         self.time += TIME_STEP;
         self.update_sky_darken();
+        // 源 :223 `tickPendingTicks(false)`（在光照更新之前；源 `tickTiles` 未移植）
+        self.tick_pending_ticks(false);
         // 源 Minecraft.cpp:470 每 tick 调 level->updateLights()（最多 500 条/次）
         while self.update_lights() {}
     }
@@ -765,6 +788,7 @@ impl Level {
         self.tick_item_entities(random);
         self.tick_mobs(random);
         self.tick_primed_tnts(random, mob_level);
+        self.tick_falling_tiles();
     }
 
     /// 源 `Level::tickEntities` 中 PrimedTnt 的 `Entity::tick`（PrimedTnt.cpp:47-73）。
@@ -788,6 +812,182 @@ impl Level {
     /// 源 `Level::addEntity(PrimedTnt)`（Level.cpp:1004-1030）的世界侧子集。
     pub fn add_primed_tnt(&mut self, tnt: crate::entity::primed_tnt::PrimedTnt) {
         self.primed_tnts.push(tnt);
+    }
+    /// 源 `Level::addEntity(FallingTile)`（Level.cpp:1004-1030）的世界侧子集。
+    pub fn add_falling_tile(&mut self, ft: FallingTile) {
+        self.falling_tiles.push(ft);
+    }
+
+    /// 源 `Level::tickEntities` 中 FallingTile 的 `Entity::tick`（FallingTile.cpp:41-90）。
+    /// 新增的 FallingTile（HeavyTile::checkSlide）追加到列表尾部，下一 tick 处理（同 PrimedTnt 差异）。
+    pub fn tick_falling_tiles(&mut self) {
+        let mut tiles = std::mem::take(&mut self.falling_tiles);
+        for ft in tiles.iter_mut() {
+            if ft.entity.removed {
+                continue;
+            }
+            ft.tick(self);
+        }
+        tiles.retain(|f| !f.entity.removed);
+        let added = std::mem::take(&mut self.falling_tiles);
+        tiles.extend(added);
+        self.falling_tiles = tiles;
+    }
+
+    /// 源 `Level::addToTickNextTick(int x, int y, int z, int tileId, int tickDelay)`（Level.cpp:1307-1330）。
+    /// `instaTick` → 若周围 8 格区块在 → 立即 `Tile::tick`；否则在区块在时按 `delay = tickDelay + time` 入集合。
+    /// 差异：源 `_tickNextTickSet` 为 `std::set`（`find` 走 `operator<` 含 `c`，实际总插入）；Rust `BTreeSet` 同为 (delay,c) 排序。
+    pub fn add_to_tick_next_tick(&mut self, x: i32, y: i32, z: i32, tile_id: i32, tick_delay: i32) {
+        let mut td = TickNextTickData::new(x, y, z, tile_id);
+        let r = 8;
+        if self.insta_tick {
+            if self.has_chunks_at(x, y, z, r) {
+                let id = self.get_tile(x, y, z);
+                if id == td.tile_id && id > 0 {
+                    let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+                    crate::tile_heavy::tile_tick(self, id, x, y, z, &mut rng);
+                    self.random = rng;
+                }
+            }
+            return;
+        }
+        if self.has_chunks_at(x, y, z, r) {
+            if tile_id > 0 {
+                td.set_delay(tick_delay as i64 + self.time);
+            }
+            // 源 `find(td) == end()` 恒真（c 不同）→ 等价总插入；BTreeSet 以 (delay, c) 为键同样接受重复格
+            if !self.tick_next_tick_set.contains(&td) {
+                self.tick_next_tick_set.insert(td);
+            }
+        }
+    }
+
+    /// 源 `Level::tickPendingTicks(bool force)`（Level.cpp:338-358）。
+    /// 每次最多处理 `MAX_TICK_TILES_PER_TICK(100)` 条：取集合首（最小 delay/c），`!force && delay > time` 即 break；
+    /// 周围 8 格区块在且当前方块 id == td.tileId 且 >0 → `Tile::tick`（`tile_heavy::tile_tick` 分派）；
+    /// 之后擦除该条；返回集合是否非空。
+    pub fn tick_pending_ticks(&mut self, force: bool) -> bool {
+        let mut count = self.tick_next_tick_set.len();
+        if count > MAX_TICK_TILES_PER_TICK {
+            count = MAX_TICK_TILES_PER_TICK;
+        }
+        for _ in 0..count {
+            let Some(td) = self.tick_next_tick_set.iter().next().cloned() else {
+                break;
+            };
+            if !force && td.delay > self.time {
+                break;
+            }
+            let r = 8;
+            if self.has_chunks_at_box(td.x - r, td.y - r, td.z - r, td.x + r, td.y + r, td.z + r) {
+                let id = self.get_tile(td.x, td.y, td.z);
+                if id == td.tile_id && id > 0 {
+                    let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+                    crate::tile_heavy::tile_tick(self, id, td.x, td.y, td.z, &mut rng);
+                    self.random = rng;
+                }
+            }
+            self.tick_next_tick_set.remove(&td);
+        }
+        !self.tick_next_tick_set.is_empty()
+    }
+
+    /// 源 `Level::updateNeighborsAt(int x, int y, int z, int tile)`（Level.cpp:706-713）的 headless 子集：
+    /// 六邻格 `neighborChanged(x,y,z,type)`（源 `:715-719`：`noNeighborUpdate || isClientSide` → return；按方块分派）。
+    /// 差异：仅 HeavyTile/GravelTile（12/13）的 `neighborChanged` 已移植；其余方块（Bush/Cactus/Bed/Chest/
+    /// Door/FarmTile/Fire/Ladder/Liquid/Sign/Reed... 及 `noNeighborUpdate`）未移植 → no-op。
+    pub fn update_neighbors_at(&mut self, x: i32, y: i32, z: i32, tile: i32) {
+        if self.is_client_side {
+            return;
+        }
+        for (dx, dy, dz) in [
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ] {
+            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            let t = self.get_tile(nx, ny, nz);
+            if crate::tile_heavy::is_heavy(t) {
+                crate::tile_heavy::neighbor_changed(self, nx, ny, nz, t, tile);
+            }
+        }
+    }
+
+    /// 源 `Level::isUnobstructed(const AABB&)`（Level.cpp:1556-1563）：与 AABB 相交的实体中
+    /// 任一 `!removed && blocksBuilding` → false；否则 true。
+    pub fn is_unobstructed(&self, aabb: &AABB) -> bool {
+        let blocked =
+            |e: &crate::entity::Entity| !e.removed && e.blocks_building && e.bb.intersects(aabb);
+        if self.entities.iter().any(|p| blocked(&p.mob.entity)) {
+            return false;
+        }
+        if self.mobs.iter().any(|m| blocked(&m.entity)) {
+            return false;
+        }
+        if self.item_entities.iter().any(|it| blocked(&it.entity)) {
+            return false;
+        }
+        if self.primed_tnts.iter().any(|t| blocked(&t.entity)) {
+            return false;
+        }
+        !self.falling_tiles.iter().any(|f| blocked(&f.entity))
+    }
+
+    /// 源 `Level::mayPlace(int tileId, int x, int y, int z, bool ignoreEntities, unsigned char face)`
+    /// （Level.cpp:1962-1978）的 headless 子集。
+    ///
+    /// 差异：
+    /// - 源 `tile->getAABB(...)` + `isUnobstructed`：Rust 无逐方块 AABB 表 → 以满格方块 AABB 近似（`!ignoreEntities` 时）；
+    /// - `Tile::mayPlace(level,x,y,z,face)`（Tile.cpp:735-742 基类 `t==0 || replaceable`）仅基类路径；子类覆写
+    ///   （Crop/Reed/Bush 等）未移植 → 基类结果。
+    #[allow(clippy::too_many_arguments)]
+    pub fn may_place(
+        &self,
+        tile_id: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        ignore_entities: bool,
+        face: u8,
+    ) -> bool {
+        if !ignore_entities {
+            let aabb = AABB::new(
+                x as f32,
+                y as f32,
+                z as f32,
+                x as f32 + 1.0,
+                y as f32 + 1.0,
+                z as f32 + 1.0,
+            );
+            if !self.is_unobstructed(&aabb) {
+                return false;
+            }
+        }
+        let mut target_tile = self.get_tile(x, y, z);
+        // 源 :1970：water/calmWater/lava/calmLava/fire/topSnow 视作 NULL
+        if matches!(target_tile, 8 | 9 | 10 | 11 | 51 | 78) {
+            target_tile = 0;
+        }
+        if tile_id > 0 && target_tile == 0 {
+            return self.tile_may_place(tile_id, x, y, z, face);
+        }
+        false
+    }
+
+    /// 源 `Tile::mayPlace(level, x, y, z, face)`（Tile.cpp:735-742）：基类 `t == 0 || material->isReplaceable()`。
+    /// 差异：子类覆写未移植（基类结果）。
+    fn tile_may_place(&self, _tile_id: i32, x: i32, y: i32, z: i32, _face: u8) -> bool {
+        let t = self.get_tile(x, y, z);
+        t == 0 || crate::tile_table::tile(t as u8).is_some_and(|d| d.material.replaceable)
+    }
+
+    /// 源 `Level::setTile` / `setTileAndData` 末尾 `tileUpdated` 的 `updateNeighborsAt`（Level.cpp:661-670）。
+    /// （`sendTileUpdated` 的 LevelListener 广播由网络层显式处理，Rust 无监听者。）
+    fn tile_updated_neighbors(&mut self, x: i32, y: i32, z: i32, tile: i32) {
+        self.update_neighbors_at(x, y, z, tile);
     }
 
     /// 生物 tick（源 Level::tickEntities 对 Mob 的 Entity::tick + aiStep）。
@@ -832,6 +1032,13 @@ impl Level {
             .find(|t| t.entity.entity_id == entity_id)
         {
             return Some(&mut t.entity);
+        }
+        if let Some(f) = self
+            .falling_tiles
+            .iter_mut()
+            .find(|f| f.entity.entity_id == entity_id)
+        {
+            return Some(&mut f.entity);
         }
         self.item_entities
             .iter_mut()
@@ -911,6 +1118,14 @@ impl Level {
             .find(|t| t.entity.entity_id == entity_id)
         {
             t.entity.removed = true;
+            return true;
+        }
+        if let Some(f) = self
+            .falling_tiles
+            .iter_mut()
+            .find(|f| f.entity.entity_id == entity_id)
+        {
+            f.entity.removed = true;
             return true;
         }
         false

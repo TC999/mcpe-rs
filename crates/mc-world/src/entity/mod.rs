@@ -7,6 +7,7 @@
 use crate::phys::aabb::AABB;
 use mc_core::mth;
 
+pub mod falling_tile;
 #[path = "item.rs"]
 pub mod item;
 #[path = "mob.rs"]

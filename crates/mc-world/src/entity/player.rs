@@ -32,6 +32,8 @@ pub const DATA_BED_POSITION_ID: i32 = 17;
 pub const PLAYER_SLEEP_FLAG: i32 = 1;
 /// 源 `Player::SLEEP_DURATION`（Player.h:46）。
 pub const SLEEP_DURATION: i32 = 100;
+/// 源 `Player::WAKE_UP_DURATION`（Player.h:47）。
+pub const WAKE_UP_DURATION: i32 = 10;
 
 /// 源 Difficulty（Difficulty.h——PEACEFUL/EASY/NORMAL/HARD）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +200,12 @@ impl Player {
         self.player_is_sleeping
     }
 
+    /// 源 `Player::isSleepingLongEnough()`（Player.cpp:193-195）：
+    /// `isSleeping() && sleepCounter >= SLEEP_DURATION`。
+    pub fn is_sleeping_long_enough(&self) -> bool {
+        self.is_sleeping() && self.sleep_counter >= SLEEP_DURATION as i16
+    }
+
     /// 源 `setAllPlayersSleeping()`（Player.cpp:171-174）：`sleepCounter = 0; allPlayersSleeping = true;`。
     pub fn set_all_players_sleeping(&mut self) {
         self.sleep_counter = 0;
@@ -361,6 +369,42 @@ impl Player {
             .entity_data
             .clear_flag(DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG);
         self.all_players_sleeping = false;
+    }
+
+    /// 源 `Player::checkBed()`（Player.cpp:215-217）：`bedPosition` 处方块 == bed。
+    pub fn check_bed(&self, level: &Level) -> bool {
+        level.get_tile(
+            self.bed_position.0,
+            self.bed_position.1,
+            self.bed_position.2,
+        ) == crate::bed::BED_TILE_ID as i32
+    }
+
+    /// 源 `Player::tick()`（Player.cpp:219-247）的睡眠部分（`super::tick()`、食物与容器分支未移植，4b-3b）：
+    ///
+    /// - 睡眠中：`sleepCounter++`（上限 `SLEEP_DURATION`）；非客户端时 `!checkBed()` → `stopSleepInBed(true,true,false)`、
+    ///   `level->isDay()` → `stopSleepInBed(false,true,true)`；
+    /// - 非睡眠且 `sleepCounter > 0`：`sleepCounter++`，到 `SLEEP_DURATION + WAKE_UP_DURATION` 归零；
+    /// - `shouldSleep != isSleeping()` 的 entityData 同步（`startSleepInBed` 未移植）未建模（差异登记）。
+    pub fn tick_sleep(&mut self, level: &mut Level) {
+        if self.is_sleeping() {
+            self.sleep_counter += 1;
+            if self.sleep_counter > SLEEP_DURATION as i16 {
+                self.sleep_counter = SLEEP_DURATION as i16;
+            }
+            if !level.is_client_side {
+                if !self.check_bed(level) {
+                    self.stop_sleep_in_bed(level, true, true, false);
+                } else if level.is_day() {
+                    self.stop_sleep_in_bed(level, false, true, true);
+                }
+            }
+        } else if self.sleep_counter > 0 {
+            self.sleep_counter += 1;
+            if self.sleep_counter >= (SLEEP_DURATION + WAKE_UP_DURATION) as i16 {
+                self.sleep_counter = 0;
+            }
+        }
     }
 
     /// 源 `Player::handleEntityEvent(char id)`（Player.cpp:825-831）：

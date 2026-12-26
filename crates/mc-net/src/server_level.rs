@@ -1,0 +1,293 @@
+//! 源 `ServerLevel`（`server/ServerLevel.{h,cpp}`）的时间与睡眠子集（PORT-NET-106 · ADR-002 阶段 4b-3a）。
+//!
+//! 源 `ServerLevel : Level` 覆写 `tick()`/`updateSleepingPlayerList()`/`allPlayersSleeping()`/
+//! `awakenAllPlayers()`。Rust 无继承：本模块以 `ServerLevel { all_players_are_sleeping }` + 传入
+//! `&mut Level` / `&mut HashMap<u64, ServerPlayer>` / `&mut dyn ServerPacketSink` 表达。
+//!
+//! 未移植（差异登记）：`Level::tick` 的 mob spawner / `tickTiles` / `sendEntityData` /
+//! `_chunkSource->tick()`（4b-3b/4b-3c）；`_nightMode` 分支（dedicated 默认 false）。
+
+use std::collections::HashMap;
+
+use mc_world::entity::mob::player::MAX_HEALTH;
+use mc_world::level::{Level, TICKS_PER_DAY};
+
+use crate::client_handler::ALL_PLAYERS_SLEEPING;
+use crate::packet::{LevelEventPacket, Packet, SetHealthPacket, SetTimePacket};
+use crate::server_handler::ServerPacketSink;
+use crate::server_player::ServerPlayer;
+
+/// 源 `ServerLevel` 的世界状态与 tick 逻辑。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerLevel {
+    /// 源 `bool allPlayersAreSleeping`（`ServerLevel.h:15`，构造 false）。
+    pub all_players_are_sleeping: bool,
+}
+
+impl ServerLevel {
+    pub fn new() -> Self {
+        ServerLevel {
+            all_players_are_sleeping: false,
+        }
+    }
+
+    /// 源 `ServerLevel::updateSleepingPlayerList()`（`ServerLevel.cpp:12-29`）：
+    /// 重算「所有玩家都在睡觉」；由否变是时广播 `LevelEvent(ALL_PLAYERS_SLEEPING)` 并对每个玩家
+    /// `setAllPlayersSleeping()`。
+    ///
+    /// 差异：源在玩家上床/起床时调用；Rust 入睡路径未移植，由 `NetServer::tick` 每 tick 调用（收敛 ≤1 tick）。
+    pub fn update_sleeping_player_list(
+        &mut self,
+        level: &mut Level,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let all_players_were_sleeping = self.all_players_are_sleeping;
+        self.all_players_are_sleeping = !level.entities.is_empty();
+        for player in &level.entities {
+            if !player.is_sleeping() {
+                self.all_players_are_sleeping = false;
+                break;
+            }
+        }
+        if !all_players_were_sleeping && self.all_players_are_sleeping {
+            // 源 `levelEvent(NULL, ALL_PLAYERS_SLEEPING, 0, 0, 0, 0)`：
+            // `redistributePacket` 排除服务器自身 GUID → 等价发给所有客户端（send_all）。
+            sink.send_all(Packet::LevelEvent(LevelEventPacket {
+                event_id: ALL_PLAYERS_SLEEPING as i16,
+                x: 0,
+                y: 0,
+                z: 0,
+                data: 0,
+            }));
+            for player in &mut level.entities {
+                player.set_all_players_sleeping();
+            }
+        }
+    }
+
+    /// 源 `ServerLevel::awakenAllPlayers()`（`ServerLevel.cpp:31-45`）：
+    /// 清标志；对睡眠玩家 `stopSleepInBed(false,false,true)` + `health/lastHealth = MAX_HEALTH`；
+    /// 最后广播 `SetHealthPacket(MAX_HEALTH)`。
+    pub fn awaken_all_players(
+        &mut self,
+        level: &mut Level,
+        server_players: &mut HashMap<u64, ServerPlayer>,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        self.all_players_are_sleeping = false;
+        // `ServerPlayer::stop_sleep_in_bed` 需要同时 `&mut Player` 与 `&mut Level`：先把玩家取出。
+        let mut players = std::mem::take(&mut level.entities);
+        for player in players.iter_mut() {
+            if !player.is_sleeping() {
+                continue;
+            }
+            if let Some(state) = server_players.get_mut(&player.owner) {
+                state.stop_sleep_in_bed(player, level, false, false, true, sink);
+            } else {
+                player.stop_sleep_in_bed(level, false, false, true);
+            }
+            player.mob.health = MAX_HEALTH;
+            player.mob.last_health = MAX_HEALTH;
+        }
+        level.entities = players;
+        sink.send_all(Packet::SetHealth(SetHealthPacket { health: MAX_HEALTH }));
+    }
+
+    /// 源 `ServerLevel::allPlayersSleeping()`（`ServerLevel.cpp:47-56`）：
+    /// `allPlayersAreSleeping && !isClientSide` 且每个玩家 `isSleepingLongEnough()`。
+    pub fn all_players_sleeping(&self, level: &Level) -> bool {
+        if !(self.all_players_are_sleeping && !level.is_client_side) {
+            return false;
+        }
+        level
+            .entities
+            .iter()
+            .all(|player| player.is_sleeping_long_enough())
+    }
+
+    /// 源 `ServerLevel::tick()`（`ServerLevel.cpp:58-66`）：
+    /// `super::tick()` → 全睡时把时间跳到当天起点并广播 `SetTime`，然后唤醒所有玩家。
+    ///
+    /// `Level::tick` 的服务端子集同时复刻源 `Level::tick` 的 `(time & 255) == 0` SetTime 广播。
+    pub fn tick(
+        &mut self,
+        level: &mut Level,
+        server_players: &mut HashMap<u64, ServerPlayer>,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        // 源 `super::tick()`（Level::tick）。
+        level.tick();
+        // 源 Level::tick 非 nightMode 分支：`if ((time & 255) == 0) { SetTimePacket(time) 广播; }`
+        // （本实现放在 super::tick() 之后，相对源 tickPendingTicks/tickTiles 的发送时点有差异，见任务卡）。
+        if (level.time & 255) == 0 {
+            sink.send_all(Packet::SetTime(SetTimePacket {
+                time: level.time as i32,
+            }));
+        }
+        if self.all_players_sleeping(level) {
+            let new_time = level.time + TICKS_PER_DAY;
+            level.time = new_time - (new_time % TICKS_PER_DAY);
+            sink.send_all(Packet::SetTime(SetTimePacket {
+                time: level.time as i32,
+            }));
+            self.awaken_all_players(level, server_players, sink);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packet::Packet;
+    use mc_core::random::Random;
+    use mc_world::entity::mob::player::{Player, SLEEP_DURATION};
+    use mc_world::entity::EntityIdCounter;
+
+    #[derive(Default)]
+    struct RecordSink {
+        all: Vec<Packet>,
+        to: Vec<(u64, Packet)>,
+        except: Vec<(u64, Packet)>,
+    }
+
+    impl ServerPacketSink for RecordSink {
+        fn send_all(&mut self, packet: Packet) {
+            self.all.push(packet);
+        }
+        fn send_except(&mut self, packet: Packet, except: u64) {
+            self.except.push((except, packet));
+        }
+        fn send_to(&mut self, guid: u64, packet: Packet) {
+            self.to.push((guid, packet));
+        }
+    }
+
+    fn make_player(owner: u64, entity_id: i32, sleeping: bool) -> Player {
+        let counter = EntityIdCounter::new();
+        let mut random = Random::new(0);
+        let mut p = Player::new(&counter, &mut random, false, (0, 64, 0));
+        p.owner = owner;
+        p.mob.entity.entity_id = entity_id;
+        p.player_is_sleeping = sleeping;
+        p.sleep_counter = if sleeping { SLEEP_DURATION as i16 } else { 0 };
+        p
+    }
+
+    #[test]
+    fn update_list_broadcasts_when_all_players_fall_asleep() {
+        let mut level = Level::new();
+        level.add_player(make_player(2002, 1, true));
+        level.add_player(make_player(2003, 2, true));
+        let mut server_level = ServerLevel::new();
+        let mut sink = RecordSink::default();
+        server_level.update_sleeping_player_list(&mut level, &mut sink);
+        assert!(server_level.all_players_are_sleeping);
+        assert_eq!(sink.all.len(), 1);
+        assert!(
+            matches!(&sink.all[0], Packet::LevelEvent(e) if e.event_id == ALL_PLAYERS_SLEEPING as i16)
+        );
+        assert!(level.entities.iter().all(|p| p.all_players_sleeping));
+        // 重复调用不再广播。
+        server_level.update_sleeping_player_list(&mut level, &mut sink);
+        assert_eq!(sink.all.len(), 1);
+    }
+
+    #[test]
+    fn update_list_stays_quiet_when_some_player_awake() {
+        let mut level = Level::new();
+        level.add_player(make_player(2002, 1, true));
+        level.add_player(make_player(2003, 2, false));
+        let mut server_level = ServerLevel::new();
+        let mut sink = RecordSink::default();
+        server_level.update_sleeping_player_list(&mut level, &mut sink);
+        assert!(!server_level.all_players_are_sleeping);
+        assert!(sink.all.is_empty());
+        assert!(level.entities.iter().all(|p| !p.all_players_sleeping));
+    }
+
+    #[test]
+    fn all_players_sleeping_requires_long_enough() {
+        let mut level = Level::new();
+        let mut p = make_player(2002, 1, true);
+        p.sleep_counter = SLEEP_DURATION as i16;
+        level.add_player(p);
+        let mut server_level = ServerLevel::new();
+        server_level.all_players_are_sleeping = true;
+        assert!(server_level.all_players_sleeping(&level));
+        level.entities[0].sleep_counter = SLEEP_DURATION as i16 - 1;
+        assert!(!server_level.all_players_sleeping(&level));
+        server_level.all_players_are_sleeping = false;
+        assert!(!server_level.all_players_sleeping(&level));
+        level.is_client_side = true;
+        server_level.all_players_are_sleeping = true;
+        assert!(!server_level.all_players_sleeping(&level));
+    }
+
+    #[test]
+    fn awaken_all_players_sends_wake_up_health_and_clears_sleep() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(2002, 1, true);
+        p.bed_position = (1, 63, 1);
+        level.add_player(p);
+        let mut server_level = ServerLevel::new();
+        server_level.all_players_are_sleeping = true;
+        let mut server_players = HashMap::new();
+        server_players.insert(2002, ServerPlayer::new());
+        let mut sink = RecordSink::default();
+        server_level.awaken_all_players(&mut level, &mut server_players, &mut sink);
+        assert!(!server_level.all_players_are_sleeping);
+        assert!(!level.entities[0].is_sleeping());
+        assert_eq!(level.entities[0].mob.health, MAX_HEALTH);
+        assert_eq!(level.entities[0].mob.last_health, MAX_HEALTH);
+        // owner 收 WAKE_UP（ServerPlayer::stop_sleep_in_bed）。
+        assert_eq!(sink.to.len(), 1);
+        assert!(
+            matches!(&sink.to[0].1, Packet::Animate(a) if a.action == crate::packet::AnimatePacket::WAKE_UP)
+        );
+        // 广播 SetHealth(MAX_HEALTH)。
+        assert_eq!(sink.all.len(), 1);
+        assert!(matches!(&sink.all[0], Packet::SetHealth(h) if h.health == MAX_HEALTH));
+    }
+
+    #[test]
+    fn tick_skips_night_and_wakes_players() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        level.time = 1000;
+        let mut p = make_player(2002, 1, true);
+        p.bed_position = (1, 63, 1);
+        level.add_player(p);
+        let mut server_level = ServerLevel::new();
+        server_level.all_players_are_sleeping = true;
+        let mut server_players = HashMap::new();
+        server_players.insert(2002, ServerPlayer::new());
+        let mut sink = RecordSink::default();
+        server_level.tick(&mut level, &mut server_players, &mut sink);
+        // 源：newTime = time + TICKS_PER_DAY; time = newTime - newTime % TICKS_PER_DAY。
+        assert_eq!(level.time, TICKS_PER_DAY);
+        assert!(!level.entities[0].is_sleeping());
+        // 跳夜广播 SetTime(TICKS_PER_DAY)。
+        assert!(sink
+            .all
+            .iter()
+            .any(|p| matches!(p, Packet::SetTime(t) if t.time == TICKS_PER_DAY as i32)));
+        assert!(sink
+            .all
+            .iter()
+            .any(|p| matches!(p, Packet::SetHealth(h) if h.health == MAX_HEALTH)));
+    }
+
+    #[test]
+    fn tick_broadcasts_set_time_every_256_ticks() {
+        let mut level = Level::new();
+        level.time = 255;
+        let mut server_level = ServerLevel::new();
+        let mut server_players = HashMap::new();
+        let mut sink = RecordSink::default();
+        server_level.tick(&mut level, &mut server_players, &mut sink);
+        assert_eq!(level.time, 256);
+        assert_eq!(sink.all.len(), 1);
+        assert!(matches!(&sink.all[0], Packet::SetTime(t) if t.time == 256));
+    }
+}

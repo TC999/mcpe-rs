@@ -61,7 +61,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
        + `Level::setInitialSpawn` + dedicated 默认值（creative / 16 连接）；
      - **4b-2（PORT-NET-105，已完成）**：ServerPlayer 生命周期（`_sentHealth`/useItemDuration、take/hurtArmor/
        completeUsingItem/displayClientMessage/stopSleepInBed；容器方法待容器卡）；
-     - **4b-3（待开卡）**：服务端世界 tick（`ServerLevel::tick`/`CreatorLevel::tick`/chunkSource tick）；
+     - **4b-3（PORT-NET-106+）**：服务端世界 tick，拆三小步：
+       - **4b-3a（PORT-NET-106，已完成）**：世界时间与睡眠（`ServerLevel::tick`/`updateSleepingPlayerList`/
+         `awakenAllPlayers`/`Level::tick` 的每 256 tick `SetTime` 广播/`isSleepingLongEnough`）；
+       - **4b-3b（待开卡）**：实体 tick 接线（`Level::tickEntities` + 掉落/广播 + `sendEntityData`）；
+       - **4b-3c（待开卡）**：mob spawner / `tickTiles` / `ChunkSource::tick`；
    - **4c（待开卡）**：客户端联机接入（mc-client 连接/StartGame/ChunkData 应用到 Level）。
 
 ## 后果
@@ -106,4 +110,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
   useItemDuration/take/hurtArmor/completeUsingItem/displayClientMessage/stopSleepInBed）、
   `mc-server` `net_server_loopback` 9/9（+1 SetHealth 差分与断开清理断言）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4b-3a 验证（PORT-NET-106）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-server` 全绿：`mc-world` `golden_player` 27/27（+1
+  `is_sleeping_long_enough`）、`mc-net --lib` 298/298（+6 `server_level`）、`mc-server`
+  `net_server_loopback` 10/10（+1 睡眠→跳夜→唤醒端到端）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

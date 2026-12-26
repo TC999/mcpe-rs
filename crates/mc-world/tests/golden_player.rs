@@ -675,3 +675,23 @@ fn player_drop_spawns_item_entity_with_throw_time_and_velocity() {
     p.drop(ItemInstance::null(), false, &mut level3, &mut rng2);
     assert!(level3.item_entities.is_empty());
 }
+
+#[test]
+fn is_sleeping_long_enough_requires_sleeping_and_duration() {
+    use mc_world::entity::mob::player::SLEEP_DURATION;
+
+    let mut p = player();
+    assert!(!p.is_sleeping_long_enough());
+    p.player_is_sleeping = true;
+    p.sleep_counter = SLEEP_DURATION as i16 - 1;
+    assert!(
+        !p.is_sleeping_long_enough(),
+        "sleepCounter 未达 SLEEP_DURATION"
+    );
+    p.sleep_counter = SLEEP_DURATION as i16;
+    assert!(p.is_sleeping_long_enough());
+    p.sleep_counter = SLEEP_DURATION as i16 + 5;
+    assert!(p.is_sleeping_long_enough());
+    p.player_is_sleeping = false;
+    assert!(!p.is_sleeping_long_enough(), "未睡眠恒 false");
+}

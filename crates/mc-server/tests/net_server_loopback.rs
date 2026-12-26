@@ -9,12 +9,15 @@ use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, Pa
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::login_status::SUCCESS;
 use mc_net::packet::{
-    ready, AddPlayerPacket, ChunkDataPacket, LoginStatusPacket, MessagePacket, MovePlayerPacket,
-    Packet, ReadyPacket, RequestChunkPacket, SetHealthPacket, SetTimePacket, StartGamePacket,
+    ready, AddPlayerPacket, AnimatePacket, ChunkDataPacket, LevelEventPacket, LoginStatusPacket,
+    MessagePacket, MovePlayerPacket, Packet, ReadyPacket, RequestChunkPacket, SetHealthPacket,
+    SetTimePacket, StartGamePacket,
 };
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::RakNetInstance;
 use mc_server::net_server::{NetServer, NetServerConfig};
+use mc_world::entity::mob::player::{MAX_HEALTH, SLEEP_DURATION};
+use mc_world::level::TICKS_PER_DAY;
 use mc_world::level_data::GameType;
 
 #[derive(Default)]
@@ -37,6 +40,8 @@ struct Recorder {
     chunks: Vec<ChunkDataPacket>,
     move_players: Vec<MovePlayerPacket>,
     set_healths: Vec<i32>,
+    level_events: Vec<i16>,
+    animates: Vec<(i32, i8)>,
     #[allow(dead_code)]
     messages: Vec<String>,
 }
@@ -92,6 +97,14 @@ impl NetEventCallback for RecordingCallback<'_> {
 
     fn handle_set_health(&mut self, _source: u64, packet: &SetHealthPacket) {
         self.rec.set_healths.push(packet.health);
+    }
+
+    fn handle_level_event(&mut self, _source: u64, packet: &LevelEventPacket) {
+        self.rec.level_events.push(packet.event_id);
+    }
+
+    fn handle_animate(&mut self, _source: u64, packet: &AnimatePacket) {
+        self.rec.animates.push((packet.entity_id, packet.action));
     }
 }
 
@@ -224,6 +237,8 @@ fn ready_promotes_pending_player_into_level() {
     pump_until_logged_in(&mut server, &mut client, &mut now);
     let entity_id = client.rec.start_games[0].entity_id;
 
+    // Ready 处理时服务端单播 SetTime(level.time)；世界 tick 已推进（PORT-NET-106），时间不再为 0。
+    let expected_time = server.level.time as i32;
     client.send_ready();
     pump_until_player_ready(&mut server, &mut client, &mut now);
 
@@ -232,7 +247,16 @@ fn ready_promotes_pending_player_into_level() {
     assert_eq!(server.level.entities[0].mob.entity.entity_id, entity_id);
     assert_eq!(server.level.entities[0].name, "Steve");
     assert_eq!(server.level.entities[0].owner, 2002);
-    assert_eq!(client.rec.set_times, vec![0]);
+    let sent_time = *client
+        .rec
+        .set_times
+        .first()
+        .expect("Ready must unicast SetTime");
+    assert!(
+        sent_time >= expected_time && sent_time <= server.level.time as i32,
+        "Ready SetTime must be the level time at handling ({expected_time}..={}): {sent_time}",
+        server.level.time
+    );
     // 源 `onReady_ClientGeneration` 的 AddPlayer(newPlayer) 是 `Send(..., source, true)`（排除自己），
     // 新玩家自身由 StartGamePacket 得知 entityId，因此不应收到自己的 AddPlayer。
     assert!(client.rec.add_players.is_empty());
@@ -504,4 +528,63 @@ fn server_player_sent_health_tracks_health() {
         "client should receive SetHealth(12) after health changes"
     );
     assert_eq!(server.server_players[&2002].sent_health, 12);
+}
+
+#[test]
+fn server_level_time_and_sleep_flow() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    client.send_ready();
+    pump_until_player_ready(&mut server, &mut client, &mut now);
+
+    // 源 `Player::startSleepInBed`/`checkBed` 要求床方块存在；夜晚入睡才能过夜。
+    server.level.ensure_chunk(0, 0);
+    assert!(server
+        .level
+        .set_tile_and_data(1, 63, 1, mc_world::bed::BED_TILE_ID as i32, 0));
+    server.level.time = mc_world::level::MIDDLE_OF_NIGHT_TIME;
+    let player_entity_id = server.level.entities[0].mob.entity.entity_id;
+    let player = &mut server.level.entities[0];
+    player.bed_position = (1, 63, 1);
+    player.player_is_sleeping = true;
+    player.sleep_counter = SLEEP_DURATION as i16;
+
+    let mut saw_all_sleeping = false;
+    let mut saw_time_jump = false;
+    let mut saw_wake_up = false;
+    for _ in 0..400 {
+        pump_pair(&mut server, &mut client, &mut now);
+        saw_all_sleeping |= client.rec.level_events.contains(&9800);
+        saw_time_jump |= client.rec.set_times.contains(&(TICKS_PER_DAY as i32));
+        saw_wake_up |= client
+            .rec
+            .animates
+            .iter()
+            .any(|(id, action)| *id == player_entity_id && *action == AnimatePacket::WAKE_UP);
+        if saw_all_sleeping && saw_time_jump && saw_wake_up {
+            break;
+        }
+    }
+    assert!(
+        saw_all_sleeping,
+        "LevelEvent(ALL_PLAYERS_SLEEPING) expected: {:?}",
+        client.rec.level_events
+    );
+    assert!(
+        saw_time_jump,
+        "time must jump to the beginning of the day: {:?}",
+        client.rec.set_times
+    );
+    assert!(saw_wake_up, "sleeping player gets Animate(WAKE_UP)");
+    assert!(!server.level.entities[0].is_sleeping());
+    assert!(
+        server.level.time >= TICKS_PER_DAY,
+        "time must jump into the next day: {}",
+        server.level.time
+    );
+    assert!(!server.server_level.all_players_are_sleeping);
+    assert_eq!(server.level.entities[0].mob.health, MAX_HEALTH);
 }

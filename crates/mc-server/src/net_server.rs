@@ -19,6 +19,7 @@ use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::{RakNetInstance, RakPeer};
 use mc_net::server_handler::{ServerNetworkCallback, ServerPacketSink, ServerSideNetworkHandler};
+use mc_net::server_level::ServerLevel;
 use mc_net::server_player::ServerPlayer;
 use mc_world::level::Level;
 
@@ -131,6 +132,8 @@ pub struct NetServer {
     /// 源每玩家 `ServerPlayer` 状态（`_sentHealth` / `_containerCounter`），key = owner guid。
     /// 玩家 Ready 进世界后由 `tick_server_players` 创建，断开时清理。
     pub server_players: HashMap<u64, ServerPlayer>,
+    /// 源 `ServerLevel` 的世界时间/睡眠状态（PORT-NET-106）。
+    pub server_level: ServerLevel,
 }
 
 impl NetServer {
@@ -174,6 +177,7 @@ impl NetServer {
             event_random: Random::new(0),
             ticks: 0,
             server_players: HashMap::new(),
+            server_level: ServerLevel::new(),
         })
     }
 
@@ -206,8 +210,14 @@ impl NetServer {
         };
         self.login_random = login_random;
         self.event_random = event_random;
-        // 源 `Minecraft::tick` 顺序：`runEvents` → 实体 tick（ServerPlayer::tick）→ 发送。
+        // 源 `Minecraft::tick` 顺序：`runEvents` → 实体 tick（ServerPlayer::tick）→ `level->tick()` → 发送。
         self.tick_server_players();
+        // 源 `Player::startSleepInBed`/`stopSleepInBed` 内调用 `level->updateSleepingPlayerList()`；
+        // Rust 入睡路径未移植 → 每 tick 收敛（差异登记，PORT-NET-106）。
+        self.server_level
+            .update_sleeping_player_list(&mut self.level, &mut self.sink);
+        self.server_level
+            .tick(&mut self.level, &mut self.server_players, &mut self.sink);
         self.flush_outgoing();
         self.ticks += 1;
     }
@@ -232,6 +242,8 @@ impl NetServer {
             if player.owner == 0 {
                 continue;
             }
+            // 源 `ServerPlayer::tick` 先 `super::tick()`（含 `Player::tick` 的睡眠计数/起床判定，PORT-NET-106）。
+            player.tick_sleep(&mut self.level);
             let state = self.server_players.entry(player.owner).or_default();
             state.tick(player, &mut self.sink);
         }

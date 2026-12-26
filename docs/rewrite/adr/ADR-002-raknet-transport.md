@@ -109,6 +109,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-6（PORT-NET-123，已完成）**：联机本地输入发包（`MultiplayerSession::send_packet`；`MovePlayer`/`PlayerEquipment` 阈值发包；`RemoveBlock` 破坏成功发包；`UseItem` 命中先发）；
      - **4c-follow-7（PORT-NET-124，已完成）**：连接重试参数对齐（`UdpRakPeer::connect` → `RequestedConnectionAttempt::new_connect(target, 12, 500, now)`，源 `RakNetInstance::connect` 的 `Connect(..., 12, 500, 0)`）；
      - **4c-follow-8（PORT-NET-125，已完成）**：联机窗口帧级收口（`PlayApp::update` 帧级 `update_lights`；HUD `remote_gui_messages` 同步/aging 接入 `HudInput.messages`）；
+     - **4c-follow-9（PORT-NET-126，已完成）**：CLI 默认 GUID 运行时生成（`default_guid()` 时间/进程/计数器；`--guid N` 显式覆盖；源 `RakPeer::GetMyGUID`）；
 
 ## 后果
 
@@ -304,5 +305,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 
 - `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **59/59**（+1 `play::remote_mesh_tests::remote_game_syncs_gui_messages_with_ticks`）、
   `multiplayer_loopback` 12/12；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-9 验证（PORT-NET-126）
+
+- `cargo test -p mc-client --bin mcpe-rs` **2/2**（`default_guid_differs_between_calls`、`guid_arg_prefers_explicit_value`）；
+  `cargo test -j 2 -p mc-client` 全绿；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

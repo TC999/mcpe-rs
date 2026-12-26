@@ -13,6 +13,24 @@ fn next_arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+/// 源 `RakPeer` 的运行时生成 GUID（`GetMyGUID`）；Rust 无随机 RakPeer → 以时间/进程/计数器生成（PORT-NET-126）。
+fn default_guid() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos ^ ((std::process::id() as u64) << 32) ^ NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// `--guid N` 显式指定；否则用 `default_guid()`（不再固定 2002）。
+fn guid_arg(args: &[String]) -> u64 {
+    next_arg(args, "--guid")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(default_guid)
+}
+
 /// 解析 `--connect <host:port>`（缺省/格式错误返回 None）。
 fn connect_target(args: &[String]) -> Option<(String, u16)> {
     let addr = next_arg(args, "--connect")?;
@@ -29,9 +47,7 @@ fn run_connect(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let name = next_arg(args, "--name").unwrap_or("Steve").to_string();
-    let guid: u64 = next_arg(args, "--guid")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(2002);
+    let guid = guid_arg(args);
     let max_ticks: u64 = next_arg(args, "--ticks")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
@@ -88,9 +104,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         };
         let name = next_arg(&args, "--name").unwrap_or("Steve").to_string();
-        let guid: u64 = next_arg(&args, "--guid")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(2002);
+        let guid = guid_arg(&args);
         let Some(session) =
             mc_client::multiplayer::MultiplayerSession::connect(&host, port, guid, &name)
         else {
@@ -137,5 +151,26 @@ fn main() -> ExitCode {
             eprintln!("窗口启动失败：{e}（可用 --headless 运行无窗口模式）");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_guid_differs_between_calls() {
+        let a = default_guid();
+        let b = default_guid();
+        assert_ne!(a, b);
+        assert_ne!(a, 0);
+    }
+
+    #[test]
+    fn guid_arg_prefers_explicit_value() {
+        let args: Vec<String> = vec!["prog".into(), "--guid".into(), "2002".into()];
+        assert_eq!(guid_arg(&args), 2002);
+        let args2: Vec<String> = vec!["prog".into()];
+        assert_ne!(guid_arg(&args2), 0);
     }
 }

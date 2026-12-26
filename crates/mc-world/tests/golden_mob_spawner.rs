@@ -199,3 +199,30 @@ fn mutation_water_category_uses_liquid() {
         "非液体不可刷水生物"
     );
 }
+
+/// PORT-NET-098：`MobSpawner::finalizeMobSettings`（MobSpawner.cpp:244-263）：仅 Sheep 随机颜色。
+#[test]
+fn finalize_mob_settings_colors_only_sheep() {
+    use mc_world::entity::mob::kinds::{sheep_get_color, spawn_pig, spawn_sheep};
+    use mc_world::entity::EntityIdCounter;
+    use mc_world::mob_spawner::finalize_mob_settings;
+    let counter = EntityIdCounter::new();
+    let mut rng = Random::new(5);
+    let mut sheep = spawn_sheep(&counter, &mut rng);
+    let mut r2 = Random::new(7);
+    let expect = sheep_get_color(&mut r2);
+    finalize_mob_settings(&mut sheep, &mut Random::new(7));
+    assert_eq!(sheep.sheep_color(), expect);
+    assert!(!sheep.sheep_is_sheared());
+    // 非羊：不消费随机、不改字段
+    let mut pig = spawn_pig(&counter, &mut rng);
+    let mut probe = Random::new(7);
+    let _ = pig.entity.entity_type;
+    let mut r3 = Random::new(7);
+    finalize_mob_settings(&mut pig, &mut r3);
+    assert_eq!(
+        r3.next_int_bounded(100),
+        probe.next_int_bounded(100),
+        "非羊不消费随机"
+    );
+}

@@ -576,3 +576,68 @@ fn sheep_nbt_roundtrip_sheared_and_color() {
     assert!(!pig_tag.contains_key("Sheared"));
     assert!(!pig_tag.contains_key("Color"));
 }
+
+/// PORT-NET-098：`DyePowderItem::interactEnemy`（染羊，DyePowderItem.cpp:111-124）。
+#[test]
+fn dye_interact_enemy_dyes_only_unsheared_sheep() {
+    use mc_world::entity::mob::kinds::{cloth_tile_data_for_item_aux_value, dye_interact_enemy};
+    assert_eq!(cloth_tile_data_for_item_aux_value(1), 14);
+    assert_eq!(cloth_tile_data_for_item_aux_value(0), 15);
+    let mut sheep = spawn_with(spawn_sheep);
+    let mut item = ItemInstance::new(351, 2, 1);
+    dye_interact_enemy(&mut item, &mut sheep);
+    assert_eq!(sheep.sheep_color(), 14, "红色染料 aux=1 → cloth data 14");
+    assert_eq!(item.count, 1);
+    // 颜色相同 → 不消耗
+    dye_interact_enemy(&mut item, &mut sheep);
+    assert_eq!(sheep.sheep_color(), 14);
+    assert_eq!(item.count, 1);
+    // 已剪毛 → 不染色不消耗
+    sheep.sheep_set_sheared(true);
+    let mut item2 = ItemInstance::new(351, 3, 4);
+    dye_interact_enemy(&mut item2, &mut sheep);
+    assert_eq!(sheep.sheep_color(), 14);
+    assert_eq!(item2.count, 3);
+    // 非羊 → 无变化
+    let mut pig = spawn_with(spawn_pig);
+    let mut item3 = ItemInstance::new(351, 1, 4);
+    dye_interact_enemy(&mut item3, &mut pig);
+    assert_eq!(item3.count, 1);
+    // 非染料物品 → 无变化
+    let mut sheep2 = spawn_with(spawn_sheep);
+    let mut shears = ItemInstance::new(359, 1, 0);
+    dye_interact_enemy(&mut shears, &mut sheep2);
+    assert_eq!(sheep2.sheep_color(), 0);
+    assert_eq!(shears.count, 1);
+}
+
+/// PORT-NET-098：`Sheep::getSheepColor`（Sheep.cpp:148-165）逐 seed 对拍。
+#[test]
+fn sheep_get_color_matches_source_distribution() {
+    use mc_world::entity::mob::kinds::sheep_get_color;
+    let mut saw_nonzero = false;
+    for seed in 0..96i64 {
+        let mut r = Random::new(seed);
+        let got = sheep_get_color(&mut r);
+        let mut r2 = Random::new(seed);
+        let n = r2.next_int_bounded(100);
+        let expect = if n < 5 {
+            15
+        } else if n < 10 {
+            7
+        } else if n < 15 {
+            8
+        } else if n < 18 {
+            12
+        } else if r2.next_int_bounded(500) == 0 {
+            6
+        } else {
+            0
+        };
+        assert_eq!(got, expect, "seed={seed}");
+        if got != 0 {
+            saw_nonzero = true;
+        }
+    }
+    assert!(saw_nonzero, "应有非白色结果");
+}

@@ -211,6 +211,15 @@ pub fn create_mob(
     })
 }
 
+/// 源 `MobSpawner::finalizeMobSettings(Mob*, Level*, float xx, float yy, float zz)`（MobSpawner.cpp:244-263）：
+/// `if (getEntityTypeId() == Sheep) ((Sheep*)mob)->setColor(Sheep::getSheepColor(&level->random)); makeBabyMob(mob, 0.5f);`
+/// 差异：`makeBabyMob`（幼年 50%）未建模；`random` 参数等价 `level->random`。
+pub fn finalize_mob_settings(mob: &mut crate::entity::mob::Mob, random: &mut Random) {
+    if mob.entity.entity_type == crate::entity::mob::kinds::mob_types::SHEEP {
+        mob.sheep_set_color(crate::entity::mob::kinds::sheep_get_color(random));
+    }
+}
+
 /// 源 MobSpawner::postProcessSpawnMobs（:175-224）。返回生成数量。
 ///
 /// 差异：源用 level->random 做权重选择，这里统一用传入 random（避免 Level 持随机状态）。
@@ -255,6 +264,8 @@ pub fn post_process_spawn_mobs(
                     };
                     mob.entity
                         .move_to(xx, yy, zz, random.next_float() * 360.0, 0.0);
+                    // 源 `addMob` → `addEntity` 后 `finalizeMobSettings`（羊随机颜色）
+                    finalize_mob_settings(&mut mob, random);
                     level.add_mob(mob);
                     spawned += 1;
                     success = true;

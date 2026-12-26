@@ -7,6 +7,7 @@
 use super::EntityIdCounter;
 use super::{Mob, MobLevel};
 use crate::entity::synched::DataValue;
+use crate::item_instance::ItemInstance;
 use crate::level::Level;
 use mc_core::random::Random;
 
@@ -497,6 +498,55 @@ pub fn spawn_sheep(counter: &EntityIdCounter, random: &mut Random) -> Mob {
     m
 }
 
+/// 源 `ClothTile::getTileDataForItemAuxValue(int)`（ClothTile.h:47-49）：`~auxValue & 0xf`。
+pub fn cloth_tile_data_for_item_aux_value(aux_value: i32) -> i32 {
+    !aux_value & 0xf
+}
+
+/// 源 `ClothTile::getItemAuxValueForTileData(int)`（ClothTile.h:52-54）：`~data & 0xf`。
+pub fn cloth_item_aux_value_for_tile_data(data: i32) -> i32 {
+    !data & 0xf
+}
+
+/// 源 `DyePowderItem::interactEnemy(ItemInstance*, Mob*)`（DyePowderItem.cpp:111-124）：
+/// 目标为羊：`newColor = ClothTile::getTileDataForItemAuxValue(item.aux)`；
+/// `!isSheared() && getColor() != newColor` → `setColor(newColor)` + `item.count--`。
+/// 源由 `ItemInstance::interactEnemy` 虚分派到 DyePowderItem（`Item::items[id]`）；此处显式校验 id。
+pub fn dye_interact_enemy(item: &mut ItemInstance, mob: &mut Mob) {
+    if item.id != crate::tile_drop::ITEM_DYE_POWDER {
+        return;
+    }
+    if mob.entity.entity_type == mob_types::SHEEP {
+        let new_color = cloth_tile_data_for_item_aux_value(item.aux_value);
+        if !mob.sheep_is_sheared() && mob.sheep_color() != new_color {
+            mob.sheep_set_color(new_color);
+            item.count -= 1;
+        }
+    }
+}
+
+/// 源 `Sheep::getSheepColor(Random*)`（Sheep.cpp:148-165）：
+/// `nextInt(100)`：<5→`15-BLACK`(15)、<10→`15-GRAY`(7)、<15→`15-SILVER`(8)、<18→`15-BROWN`(12)；
+/// 随后 `nextInt(500)==0` → `15-PINK`(6)；否则 0（白）。
+pub fn sheep_get_color(random: &mut Random) -> i32 {
+    let next_int = random.next_int_bounded(100);
+    if next_int < 5 {
+        return 15 - crate::recipes::dye::BLACK;
+    }
+    if next_int < 10 {
+        return 15 - crate::recipes::dye::GRAY;
+    }
+    if next_int < 15 {
+        return 15 - crate::recipes::dye::SILVER;
+    }
+    if next_int < 18 {
+        return 15 - crate::recipes::dye::BROWN;
+    }
+    if random.next_int_bounded(500) == 0 {
+        return 15 - crate::recipes::dye::PINK;
+    }
+    0
+}
 /// 源 `Sheep::interact(Player*)`（Sheep.cpp:87-103）。
 ///
 /// 手持 `Item::shears(359)` 且未剪毛且非 baby：
@@ -506,7 +556,7 @@ pub fn spawn_sheep(counter: &EntityIdCounter, random: &mut Random) -> Mob {
 /// - 始终返回 `super::interact`（Animal/Entity 基类 false）。
 ///
 /// `random` 为源 `Mob::random` 成员 → 使用 `mob.random`（借出后归还）。
-/// 差异：baby 标志（`isBaby()`）未建模 → 视为非 baby；`DyePowderItem::interactEnemy`（染羊）未移植。
+/// 差异：baby 标志（`isBaby()`）未建模 → 视为非 baby；`DyePowderItem::interactEnemy`（染羊）已另行移植（PORT-NET-098）。
 pub fn sheep_interact(level: &mut Level, mob: &mut Mob, player_idx: usize) -> bool {
     let Some(mut item) = level.entities[player_idx].inventory.get_selected() else {
         return false;

@@ -964,7 +964,7 @@ impl ServerSideNetworkHandler {
     /// - `GameMode::interact` → `player->interact(entity)`（Player.cpp:696-706）：`entity->interact(this)`
     ///   仅 `Sheep::interact`（剪毛）已移植；Pig/PigZombie 显式 false、Cow 委托基类 false、
     ///   Player/ItemEntity 为 `Entity::interact` 基类 false → 无副作用。若未 true，则
-    ///   `item->interactEnemy((Mob*)entity)`（Item 基类空；`DyePowderItem` 染羊未移植）→ 仅
+    ///   `item->interactEnemy((Mob*)entity)`（Item 基类空；`DyePowderItem` 染羊已移植，PORT-NET-098）→
     ///   `item->count <= 0` 清选中槽；
     /// - `getEntity` 统一表 → Rust：src 必须在 players 表；target 按 players→mobs→item_entities 查找；
     /// - `redistributePacket(packet, source)` → `send_except(packet.clone(), source)`（src&&entity&&src-is-player
@@ -1098,7 +1098,14 @@ impl ServerSideNetworkHandler {
                         mc_world::entity::mob::kinds::sheep_interact(level, &mut mob, src_idx);
                     }
                     level.mobs[mi] = mob;
-                    if let Some(item) = level.entities[src_idx].inventory.get_selected() {
+                    // 源 `item->interactEnemy((Mob*)entity)`：DyePowderItem 覆写（染羊）已移植（PORT-NET-098）；
+                    // 其余物品基类空。随后 `item->count <= 0` → `clearSlot(selected)`。
+                    if let Some(mut item) = level.entities[src_idx].inventory.get_selected() {
+                        mc_world::entity::mob::kinds::dye_interact_enemy(
+                            &mut item,
+                            &mut level.mobs[mi],
+                        );
+                        level.entities[src_idx].set_carried_item(Some(item));
                         if item.count <= 0 {
                             let sel = level.entities[src_idx].inventory.selected;
                             level.entities[src_idx].inventory.base.clear_slot(sel);
@@ -5087,5 +5094,74 @@ mod tests {
         h.handle_interact(Some(&mut level), 7, &pig_inter, &mut sink, &mut rng);
         assert_eq!(level.item_entities.len(), before);
         assert_eq!(sink.except, vec![(7, Packet::Interact(pig_inter))]);
+    }
+
+    #[test]
+    fn handle_interact_dyes_sheep_and_consumes_dye() {
+        use crate::packet::interact;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut a = make_player(11, "Alex");
+        a.mob.entity.entity_id = 50;
+        level.add_player(a);
+        level.entities[0]
+            .inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(351, 2, 1)));
+        assert!(level.entities[0].inventory.move_to_selected_slot(40, false));
+        let mut sheep =
+            mc_world::entity::mob::kinds::spawn_sheep(&EntityIdCounter::new(), &mut Random::new(3));
+        sheep.entity.entity_id = 201;
+        level.add_mob(sheep);
+        let mut sheared =
+            mc_world::entity::mob::kinds::spawn_sheep(&EntityIdCounter::new(), &mut Random::new(4));
+        sheared.entity.entity_id = 202;
+        sheared.sheep_set_sheared(true);
+        level.add_mob(sheared);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(6);
+        let inter = InteractPacket {
+            action: interact::INTERACT,
+            source_id: 50,
+            target_id: 201,
+        };
+        h.handle_interact(Some(&mut level), 7, &inter, &mut sink, &mut rng);
+        assert_eq!(level.mobs[0].sheep_color(), 14, "aux=1 → cloth data 14");
+        assert_eq!(
+            level.entities[0].inventory.get_selected().unwrap().count,
+            1,
+            "染料消耗 1"
+        );
+        assert_eq!(sink.except, vec![(7, Packet::Interact(inter.clone()))]);
+        // 已经同色 → 不消耗
+        sink.except.clear();
+        h.handle_interact(Some(&mut level), 7, &inter, &mut sink, &mut rng);
+        assert_eq!(level.entities[0].inventory.get_selected().unwrap().count, 1);
+        // 已剪毛羊 → 不染色不消耗
+        sink.except.clear();
+        let sheared_inter = InteractPacket {
+            target_id: 202,
+            ..inter.clone()
+        };
+        h.handle_interact(Some(&mut level), 7, &sheared_inter, &mut sink, &mut rng);
+        assert!(level.mobs[1].sheep_is_sheared());
+        assert_eq!(level.mobs[1].sheep_color(), 0);
+        assert_eq!(level.entities[0].inventory.get_selected().unwrap().count, 1);
+        // 最后 1 个染料：染上后 count=0 → 清选中槽
+        let mut sheep3 =
+            mc_world::entity::mob::kinds::spawn_sheep(&EntityIdCounter::new(), &mut Random::new(5));
+        sheep3.entity.entity_id = 203;
+        level.add_mob(sheep3);
+        level.entities[0]
+            .inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(351, 1, 4)));
+        let inter3 = InteractPacket {
+            target_id: 203,
+            ..inter.clone()
+        };
+        h.handle_interact(Some(&mut level), 7, &inter3, &mut sink, &mut rng);
+        assert_eq!(level.mobs[2].sheep_color(), !4 & 0xf);
+        assert!(level.entities[0].inventory.get_selected().is_none());
     }
 }

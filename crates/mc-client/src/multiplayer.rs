@@ -13,6 +13,7 @@ use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::*;
 use mc_net::raknet::udp_peer::UdpRakPeer;
 use mc_net::raknet_instance::{RakNetInstance, RakPeer};
+use mc_world::entity::mob::ClientSideMobLevel;
 use mc_world::level::Level;
 use mc_world::level_data::GameType;
 
@@ -89,6 +90,8 @@ impl NetEventCallback for ClientState {
     /// LocalPlayer + `levelGenerated`（Ready CLIENTGENERATION + arrange + 首个 RequestChunk）。
     fn handle_start_game(&mut self, _source: u64, packet: &StartGamePacket) {
         let mut level = Level::new();
+        // 源 `MultiPlayerLevel` 子类（PORT-NET-118/119）：客户端联机语义（tick/方块写入/计划刻覆写）。
+        level.multiplayer_client = true;
         self.handler.handle_start_game(
             Some(&mut level),
             packet,
@@ -391,6 +394,23 @@ impl MultiplayerSession {
         for packet in client.sink.packets.drain(..) {
             instance.send(&packet, peer);
         }
+    }
+
+    /// 客户端世界的一个 1/20 秒 tick（源 `Minecraft::tick` 的 `level->tickEntities()` + `level->tick()`，
+    /// Minecraft.cpp:563-565；`MultiPlayerLevel::tick` 语义，PORT-NET-118）。
+    /// `Minecraft::update` 的 `level->updateLights()`（:469-470）在同一调用内执行（帧/刻合一的 headless 差异）。
+    pub fn tick_level(&mut self) {
+        let ClientState {
+            level,
+            event_random,
+            ..
+        } = &mut self.client;
+        let Some(level) = level.as_mut() else {
+            return;
+        };
+        level.tick_entities(event_random, &mut ClientSideMobLevel);
+        level.tick();
+        while level.update_lights() {}
     }
 
     /// 源 `RakNetInstance::disconnect`（RakNetInstance.cpp:101-110）。

@@ -117,6 +117,9 @@ pub struct Level {
     /// 源 skyDarken（0..11）。
     pub sky_darken: i32,
     pub is_client_side: bool,
+    /// 源 `MultiPlayerLevel` 子类标记（PORT-NET-118）：客户端联机 Level 的 tick/方块写入语义
+    /// （`MultiPlayerLevel::tick`、`addToTickNextTick`/`tickPendingTicks`/`tickTiles` 覆写；PORT-NET-119 追加本地预测重置）。
+    pub multiplayer_client: bool,
     pub counter: EntityIdCounter,
     pub difficulty_peaceful: bool,
     pub spawn_mobs: bool,
@@ -210,6 +213,7 @@ impl Level {
             adventure_settings: AdventureSettings::default(),
             sky_darken: 0,
             is_client_side: false,
+            multiplayer_client: false,
             counter: EntityIdCounter::new(),
             difficulty_peaceful: false,
             spawn_mobs: true,
@@ -878,6 +882,10 @@ impl Level {
     ///
     /// 差异：未加载区块源 `getChunk` 会懒加载/生成；Rust `get_tile` 返回 0（采样仍发生）。
     pub fn tick_tiles(&mut self) -> Vec<(i32, i32, i32)> {
+        // 源 `MultiPlayerLevel::tickTiles` 覆写为空（MultiPlayerLevel.h:201-202，PORT-NET-118）。
+        if self.multiplayer_client {
+            return Vec::new();
+        }
         let mut chunks: BTreeSet<(i32, i32)> = BTreeSet::new();
         for player in &self.entities {
             let pcx = mc_core::mth::floor(player.mob.entity.x / 16.0);
@@ -914,6 +922,15 @@ impl Level {
     ///
     /// 差异：`_nightMode`/SetTimePacket、`sendEntityData` 未建模（sendEntityData 在 `ServerLevel::tick`）。
     pub fn tick(&mut self) {
+        // 源 `MultiPlayerLevel::tick`（MultiPlayerLevel.h:51-77，PORT-NET-118）：客户端联机 Level 只推进
+        // 世界时间（doTickTime）与 skyDarken；不执行 `Level::tick` 的 tickPendingTicks/tickTiles/光照队列。
+        if self.multiplayer_client {
+            if self.adventure_settings.do_tick_time {
+                self.time += TIME_STEP;
+            }
+            self.update_sky_darken();
+            return;
+        }
         self.time += TIME_STEP;
         self.update_sky_darken();
         // 源 :223 `tickPendingTicks(false)`（在光照更新之前）
@@ -1077,6 +1094,10 @@ impl Level {
     /// `instaTick` → 若周围 8 格区块在 → 立即 `Tile::tick`；否则在区块在时按 `delay = tickDelay + time` 入集合。
     /// 差异：源 `_tickNextTickSet` 为 `std::set`（`find` 走 `operator<` 含 `c`，实际总插入）；Rust `BTreeSet` 同为 (delay,c) 排序。
     pub fn add_to_tick_next_tick(&mut self, x: i32, y: i32, z: i32, tile_id: i32, tick_delay: i32) {
+        // 源 `MultiPlayerLevel::addToTickNextTick` 覆写为空（MultiPlayerLevel.h:93-94，PORT-NET-118）。
+        if self.multiplayer_client {
+            return;
+        }
         let mut td = TickNextTickData::new(x, y, z, tile_id);
         let r = 8;
         if self.insta_tick {
@@ -1107,6 +1128,10 @@ impl Level {
     /// `tile_heavy::tile_tick`；其余 → `tile_tick::tick_tile` 通用分派，变更坐标收集到 `tick_tile_changes`）；
     /// 之后擦除该条；返回集合是否非空。
     pub fn tick_pending_ticks(&mut self, force: bool) -> bool {
+        // 源 `MultiPlayerLevel::tickPendingTicks` 恒 false（MultiPlayerLevel.h:96-98，PORT-NET-118）。
+        if self.multiplayer_client {
+            return false;
+        }
         let mut count = self.tick_next_tick_set.len();
         if count > MAX_TICK_TILES_PER_TICK {
             count = MAX_TICK_TILES_PER_TICK;

@@ -99,6 +99,12 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      connect / tick `run_events` / 发包队列 flush；Login → LoginStatus → `is_logged_in`）+ StartGame（客户端 Level =
      MultiPlayerLevel 语义 + LocalPlayer + `levelGenerated`：Ready CLIENTGENERATION + arrangeRequestChunkOrder + 首个 RequestChunk）+
      ChunkData/UpdateBlock 应用到 Level（256 块状态机 → Ready REQUESTEDCHUNKS + 缓冲回放）+ `mcpe-rs --connect` headless 入口；
+   - **4c 后续（PORT-NET-118+）**：客户端 `MultiPlayerLevel` 语义补齐，逐项提交：
+     - **4c-follow-1（PORT-NET-118，已完成）**：客户端世界 tick（`level->tickEntities()` + `MultiPlayerLevel::tick`；
+       `addToTickNextTick`/`tickPendingTicks`/`tickTiles` 覆写；`MultiplayerSession::tick_level`）；
+     - **4c-follow-2（PORT-NET-119，待开卡）**：本地预测/`updatesToReset`（`setDataNoUpdate`/`setTile*NoUpdate`、`doSetTileAndData`/`clearResetRegion`、tick 回滚）；
+     - **4c-follow-3（PORT-NET-120，待开卡）**：服务器发现/`JoinGameScreen` UI（`pingForHosts`/`stopPingForHosts`、服务器列表维护与选择）；
+     - **4c-follow-4（PORT-NET-121，待开卡）**：窗口联机主循环入口（`Game`/winit 窗口模式接入 `MultiplayerSession`）；
 
 ## 后果
 
@@ -236,3 +242,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
   `multiplayer ok: ticks=3000 logged_in=true seed=Some(42) chunks=256 all_chunks=true player=Some((128.5, 80.759995, 128.5))`；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203, inputs=1）通过。
+
+### 阶段 4c 后续-1 验证（PORT-NET-118）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-server -p mc-client` 全绿：`mc-client` `multiplayer_loopback` **10/10**
+  （+1 `client_world_tick_advances_time_and_sky_darken_only`：时间 +1 / skyDarken / 玩家 baseTick / `doTickTime=false` 不推进 /
+  `addToTickNextTick`/`tickPendingTicks`/`tickTiles` 客户端覆写 no-op）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过（`multiplayer_client` 默认 false，单机/服务端行为不变）。

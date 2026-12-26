@@ -180,6 +180,59 @@ fn configured_server() -> TestServer {
 }
 
 #[test]
+fn client_world_tick_advances_time_and_sky_darken_only() {
+    let mut server = configured_server();
+    let port = server.port();
+    let mut client =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut now = 1000u64;
+    pump_until(
+        &mut server,
+        &mut client,
+        &mut now,
+        |_, c| c.level().is_some(),
+        "start game",
+    );
+    let time0 = client.level().expect("level").time;
+    let tick0 = client.level().expect("level").entities[0]
+        .mob
+        .entity
+        .tick_count;
+    client.tick_level();
+    {
+        let level = client.level().expect("level");
+        assert_eq!(
+            level.time,
+            time0 + 1,
+            "MultiPlayerLevel::tick：doTickTime 时间 +1"
+        );
+        assert_eq!(level.sky_darken, level.get_sky_darken(1.0));
+        assert!(
+            level.entities[0].mob.entity.tick_count > tick0,
+            "tickEntities 应驱动 Player::baseTick"
+        );
+    }
+    // 源 `MultiPlayerLevel::tick`：`adventureSettings.doTickTime == false` → 不推进时间。
+    client
+        .level_mut()
+        .expect("level")
+        .adventure_settings
+        .do_tick_time = false;
+    let t = client.level().expect("level").time;
+    client.tick_level();
+    assert_eq!(client.level().expect("level").time, t);
+    // 源 `MultiPlayerLevel` 覆写：addToTickNextTick 空 / tickPendingTicks false / tickTiles 空。
+    {
+        let level = client.level_mut().expect("level");
+        level.tick_next_tick_set.clear();
+        level.add_to_tick_next_tick(3, 20, 5, 1, 0);
+        assert!(level.tick_next_tick_set.is_empty(), "addToTickNextTick 空");
+        assert!(level.tick_tiles().is_empty(), "tickTiles 空");
+        assert!(!level.tick_pending_ticks(true), "tickPendingTicks false");
+    }
+}
+
+#[test]
 fn connect_login_start_game_and_chunk_data_reach_level() {
     let mut server = configured_server();
     let port = server.port();

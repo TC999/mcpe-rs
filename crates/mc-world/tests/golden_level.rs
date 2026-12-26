@@ -695,3 +695,135 @@ fn level_set_tile_entity_hooks_follow_source() {
     );
     level.is_client_side = false;
 }
+
+#[test]
+fn level_tile_hooks_drop_container_contents_on_remove() {
+    use mc_world::item_instance::ItemInstance;
+    use mc_world::storage::entities_dat::StoredTileEntity;
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    // chest(54)：onPlace 建 TE，塞两件物品
+    assert!(level.set_tile(1, 64, 2, 54));
+    if let Some(StoredTileEntity::Chest(chest)) = level.get_tile_entity_mut(1, 64, 2) {
+        chest
+            .container
+            .set_item(0, Some(&ItemInstance::new(264, 5, 0)));
+        chest
+            .container
+            .set_item(1, Some(&ItemInstance::new(265, 70, 1)));
+    } else {
+        panic!("expected Chest");
+    }
+    // 移除 chest -> onRemove 掉落箱内物 + removeTileEntity
+    assert!(level.set_tile(1, 64, 2, 0));
+    assert!(level.get_tile_entity(1, 64, 2).is_none());
+    assert!(!level.item_entities.is_empty(), "chest contents dropped");
+    let sum_264: i32 = level
+        .item_entities
+        .iter()
+        .filter(|e| e.item.id == 264)
+        .map(|e| e.item.count)
+        .sum();
+    let sum_265: i32 = level
+        .item_entities
+        .iter()
+        .filter(|e| e.item.id == 265)
+        .map(|e| e.item.count)
+        .sum();
+    assert_eq!(sum_264, 5, "264 全部掉落");
+    assert_eq!(sum_265, 70, "265 全部掉落");
+    for e in &level.item_entities {
+        assert!(
+            (1.1..=1.9).contains(&e.entity.x)
+                && (64.1..=64.9).contains(&e.entity.y)
+                && (2.1..=2.9).contains(&e.entity.z),
+            "掉落位置在方块内随机偏移: {:?}",
+            (e.entity.x, e.entity.y, e.entity.z)
+        );
+    }
+    // furnace(61)：同样掉落 3 槽物品
+    level.item_entities.clear();
+    assert!(level.set_tile(3, 64, 2, 61));
+    if let Some(StoredTileEntity::Furnace(furnace)) = level.get_tile_entity_mut(3, 64, 2) {
+        furnace.items[0] = ItemInstance::new(263, 3, 0);
+        furnace.items[1] = ItemInstance::null();
+        furnace.items[2] = ItemInstance::new(4, 12, 0);
+    } else {
+        panic!("expected Furnace");
+    }
+    assert!(level.set_tile(3, 64, 2, 0));
+    assert!(level.get_tile_entity(3, 64, 2).is_none());
+    let sum_263: i32 = level
+        .item_entities
+        .iter()
+        .filter(|e| e.item.id == 263)
+        .map(|e| e.item.count)
+        .sum();
+    let sum_4: i32 = level
+        .item_entities
+        .iter()
+        .filter(|e| e.item.id == 4)
+        .map(|e| e.item.count)
+        .sum();
+    assert_eq!((sum_263, sum_4), (3, 12));
+    // 客户端：onRemove 不落物（源 !level->isClientSide 守卫）
+    level.item_entities.clear();
+    assert!(level.set_tile(5, 64, 2, 54));
+    if let Some(StoredTileEntity::Chest(chest)) = level.get_tile_entity_mut(5, 64, 2) {
+        chest
+            .container
+            .set_item(0, Some(&ItemInstance::new(264, 9, 0)));
+    } else {
+        panic!("expected Chest");
+    }
+    level.is_client_side = true;
+    assert!(level.set_tile(5, 64, 2, 0));
+    assert!(
+        level.item_entities.is_empty(),
+        "client removal drops nothing"
+    );
+    level.is_client_side = false;
+    // 空箱：不产生掉落物
+    level.item_entities.clear();
+    assert!(level.set_tile(7, 64, 2, 54));
+    assert!(level.set_tile(7, 64, 2, 0));
+    assert!(level.item_entities.is_empty(), "empty chest drops nothing");
+}
+
+#[test]
+fn level_tile_hooks_recalc_lock_dir_for_chest_and_furnace() {
+    use mc_world::storage::entities_dat::StoredTileEntity;
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    // chest：data=2(NORTH) 且北侧实心、南侧空 -> lockDir 调整为 3(SOUTH)
+    level.set_tile(1, 64, 1, 1);
+    assert!(level.set_tile_and_data(1, 64, 2, 54, 2));
+    assert_eq!(level.get_data(1, 64, 2), 3, "ChestTile::recalcLockDir");
+    assert!(matches!(
+        level.get_tile_entity(1, 64, 2),
+        Some(StoredTileEntity::Chest(_))
+    ));
+    // chest：data=0（set_tile 路径恒清 data）-> 不进入调整分支、保持 0
+    assert!(level.set_tile(3, 64, 2, 54));
+    assert_eq!(level.get_data(3, 64, 2), 0);
+    // chest：data=2 但北侧为空 -> 保持 2
+    assert!(level.set_tile_and_data(5, 64, 2, 54, 2));
+    assert_eq!(level.get_data(5, 64, 2), 2);
+    // furnace：默认 3，仅东侧实心 -> 4(WEST)
+    level.set_tile(8, 64, 2, 1);
+    assert!(level.set_tile_and_data(7, 64, 2, 61, 0));
+    assert_eq!(level.get_data(7, 64, 2), 4, "FurnaceTile::recalcLockDir");
+    // furnace：仅西侧实心 -> 5(EAST)
+    level.set_tile(11, 64, 2, 1);
+    assert!(level.set_tile_and_data(12, 64, 2, 62, 0));
+    assert_eq!(level.get_data(12, 64, 2), 5);
+    // furnace：四周皆空 -> 3(SOUTH)
+    assert!(level.set_tile_and_data(15, 64, 2, 61, 0));
+    assert_eq!(level.get_data(15, 64, 2), 3);
+    // 客户端：recalcLockDir 直接返回（源 isClientSide 守卫），data 保持传入值
+    level.set_tile(9, 64, 1, 1);
+    level.is_client_side = true;
+    assert!(level.set_tile_and_data(9, 64, 2, 54, 2));
+    assert_eq!(level.get_data(9, 64, 2), 2, "client 不重算 lockDir");
+    level.is_client_side = false;
+}

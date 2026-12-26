@@ -108,6 +108,9 @@ pub struct Level {
     pub destroy_ticks: i32,
     pub destroy_delay: i32,
     pub destroy_pos: Option<(i32, i32, i32)>,
+    /// 源 `Level.h:309` 的 `Random random`（方块/实体随机行为，如 `ChestTile::onRemove` 掉落用）。
+    /// 差异：源默认构造以 `getTimeMs()` 播种，Rust 以 0 播种（headless 可复现；调用方可 set_seed）。
+    pub random: Random,
 }
 
 impl Default for Level {
@@ -168,6 +171,7 @@ impl Level {
             destroy_ticks: 0,
             destroy_delay: 0,
             destroy_pos: None,
+            random: Random::new(0),
         }
     }
 
@@ -336,24 +340,23 @@ impl Level {
     /// 源 LevelChunk::setTile（LevelChunk.cpp:106-142）：blocks 写入后 old != 0 → Tile::tiles[old]->onRemove；
     /// 末尾 tile != 0 && !isClientSide → Tile::tiles[tile]->onPlace。
     ///
-    /// PORT-NET-085 子集：仅建模 EntityTile 的 onRemove/onPlace（EntityTile.cpp:6-25）：
-    /// old 为 EntityTile → Level::remove_tile_entity(x,y,z)；new 为 EntityTile 且 !is_client_side →
-    /// newTileEntity() 默认构造 → Level::set_tile_entity（该处已写入 EntityTile 方块的校验通过）。
-    /// 差异登记：其它 Tile 子类的 onPlace/onRemove（ChestTile::onRemove 掉落箱内物/FurnaceTile 等）未移植。
+    /// PORT-NET-086：onRemove/onPlace 按方块 id 分派（见 on_tile_remove / on_tile_place）：
+    /// 54 ChestTile、61/62 FurnaceTile 覆写 recalcLockDir 与容器掉落；63/68/247 仅 EntityTile 基类
+    /// （创建/移除 TE）；其它方块基类为空。
+    ///
+    /// 差异登记：HeavyTile / StoneSlabTile / LiquidTileDynamic 等 onPlace 未移植（见 on_tile_place）。
     pub fn set_tile(&mut self, x: i32, y: i32, z: i32, tile: i32) -> bool {
         let old = self.get_tile(x, y, z);
         if self.set_tile_no_update(x, y, z, tile) {
             let new_tile = tile & 0xff;
-            // 源 LevelChunk::setTile :116-118：old != 0 → old->onRemove（EntityTile 子集 → removeTileEntity）
-            if old != 0 && tile_entity::is_entity_tile(old) {
-                self.remove_tile_entity(x, y, z);
+            // 源 LevelChunk::setTile :116-118：old != 0 → old->onRemove
+            if old != 0 {
+                self.on_tile_remove(x, y, z, old);
             }
             self.on_block_changed(x, y, z);
-            // 源 :135-137：tile != 0 && !isClientSide → new->onPlace（EntityTile 子集 → setTileEntity(newTileEntity())）
-            if new_tile != 0 && !self.is_client_side && tile_entity::is_entity_tile(new_tile) {
-                if let Some(te) = tile_entity::new_tile_entity_for_tile(new_tile) {
-                    self.set_tile_entity(x, y, z, te);
-                }
+            // 源 :135-137：tile != 0 && !isClientSide → new->onPlace
+            if new_tile != 0 && !self.is_client_side {
+                self.on_tile_place(x, y, z, new_tile);
             }
             true
         } else {
@@ -482,30 +485,201 @@ impl Level {
         c.unsaved = true;
         c.mark_update(lx, y, lz);
         let is_client_side = self.is_client_side;
-        let old_removed = if old != 0 {
+        // 源 :70-76：old != 0 → 服务端 old->onRemove；客户端仅 old != tile && isEntityTile[old] → removeTileEntity
+        if old != 0 {
             if !is_client_side {
-                // 源 :71-72：服务端/单机 old->onRemove（EntityTile 子集）
-                tile_entity::is_entity_tile(old)
-            } else {
-                // 源 :73-74：客户端且 old != tile && isEntityTile[old] → removeTileEntity
-                old != new as i32 && tile_entity::is_entity_tile(old)
+                self.on_tile_remove(x, y, z, old);
+            } else if old != new as i32 && tile_entity::is_entity_tile(old) {
+                self.remove_tile_entity(x, y, z);
             }
-        } else {
-            false
-        };
-        if old_removed {
-            self.remove_tile_entity(x, y, z);
         }
         self.on_block_changed(x, y, z);
-        if !is_client_side && new != 0 && tile_entity::is_entity_tile(new as i32) {
-            // 源 :95-97：!isClientSide && tile != 0 → tile->onPlace（EntityTile 子集 → setTileEntity）
-            if let Some(te) = tile_entity::new_tile_entity_for_tile(new as i32) {
-                self.set_tile_entity(x, y, z, te);
-            }
+        // 源 :95-97：!isClientSide && tile != 0 → tile->onPlace
+        if !is_client_side && new != 0 {
+            self.on_tile_place(x, y, z, new as i32);
         }
         true
     }
 
+    /// 源 `Tile` 子类 `onRemove` 分派（PORT-NET-086）：
+    /// - 54：`ChestTile::onRemove`（ChestTile.cpp:241-276）→ 服务端掉落箱内全部物品 →
+    ///   `super::onRemove`（EntityTile.cpp:12-16 → `Level::removeTileEntity`）；
+    /// - 61/62：`FurnaceTile::onRemove`（FurnaceTile.cpp:126-155）→ 服务端掉落 3 槽物品（`!noDrop`）→
+    ///   `super::onRemove`（同上）；
+    /// - 63/68/247：仅 `EntityTile::onRemove` → `removeTileEntity`；
+    /// - 其它：`Tile::onRemove` 基类空（Tile.h:287）→ 无动作。
+    ///
+    /// 差异登记：`FurnaceTile::noDrop` 静态标志（点燃/熄灭切换方块时抑制掉落）未建模，等价 `noDrop=false`；
+    /// `ItemEntity` 构造的随机消耗顺序与源 ctor 不同（既有差异，PORT-NET-079）。
+    fn on_tile_remove(&mut self, x: i32, y: i32, z: i32, tile: i32) {
+        match tile {
+            54 | 61 | 62 => {
+                self.drop_tile_entity_contents(x, y, z, tile);
+                self.remove_tile_entity(x, y, z);
+            }
+            63 | 68 | 247 => {
+                self.remove_tile_entity(x, y, z);
+            }
+            _ => {}
+        }
+    }
+
+    /// 源 `ChestTile::onRemove` / `FurnaceTile::onRemove` 的容器物品散落（ChestTile.cpp:241-276、
+    /// FurnaceTile.cpp:126-155）：`if (!level->isClientSide)` 时逐槽处理非空物品——
+    /// `xo/yo/zo = random.nextFloat() * 0.8 + 0.1`（每槽三次）；随后 `while (count > 0)`：
+    /// `c = random.nextInt(21) + 10`（若大于剩余则取剩余）→ 生成 `ItemEntity(x+xo, y+yo, z+zo, id, c, aux)`
+    /// → `pow = 0.05`；`xd/yd/zd = random.nextGaussian() * pow`（`yd += 0.2`）→ `addEntity`。
+    ///
+    /// 注意：源在 `LevelChunk::setTile` 写入新方块**之后**才调用 `onRemove`，但 `LevelChunk::getTileEntity`
+    /// 先查 `tileEntities` map（LevelChunk.cpp:546-565），故仍能取到即将移除的 TE——Rust 的
+    /// `get_tile_entity_mut` 同序（本函数在 `remove_tile_entity` 之前调用）。
+    fn drop_tile_entity_contents(&mut self, x: i32, y: i32, z: i32, tile: i32) {
+        if self.is_client_side {
+            return;
+        }
+        let items: Vec<crate::item_instance::ItemInstance> = match tile {
+            54 => match self.get_tile_entity_mut(x, y, z) {
+                Some(StoredTileEntity::Chest(chest)) => (0..chest.container_size())
+                    .filter_map(|i| chest.container.get_item(i))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            61 | 62 => match self.get_tile_entity_mut(x, y, z) {
+                Some(StoredTileEntity::Furnace(furnace)) => furnace.items.to_vec(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+        for item in items {
+            if item.is_null() || item.count <= 0 {
+                continue;
+            }
+            let xo = rng.next_float() * 0.8 + 0.1;
+            let yo = rng.next_float() * 0.8 + 0.1;
+            let zo = rng.next_float() * 0.8 + 0.1;
+            let mut remaining = item.count;
+            while remaining > 0 {
+                let mut count = rng.next_int_bounded(21) + 10;
+                if count > remaining {
+                    count = remaining;
+                }
+                remaining -= count;
+                let idx = self.spawn_item(
+                    x as f32 + xo,
+                    y as f32 + yo,
+                    z as f32 + zo,
+                    item.id,
+                    count,
+                    item.aux_value,
+                    &mut rng,
+                );
+                let pow = 0.05f32;
+                let e = &mut self.item_entities[idx];
+                e.entity.xd = rng.next_gaussian() * pow;
+                e.entity.yd = rng.next_gaussian() * pow + 0.2;
+                e.entity.zd = rng.next_gaussian() * pow;
+            }
+        }
+        self.random = rng;
+    }
+
+    /// 源 `Tile` 子类 `onPlace` 分派（PORT-NET-086）：
+    /// - 54：`ChestTile::onPlace`（ChestTile.cpp:32-36）→ `EntityTile::onPlace`（EntityTile.cpp:6-10）
+    ///   + `recalcLockDir`（:79-132）；
+    /// - 61/62：`FurnaceTile::onPlace`（FurnaceTile.cpp:27-31）→ `EntityTile::onPlace` + `recalcLockDir`（:157-175）；
+    /// - 63/68/247：仅 `EntityTile::onPlace`（SignTile / NetherReactor 未覆写）；
+    /// - 其它：`Tile::onPlace` 基类空（Tile.h:286）→ 无动作。
+    ///
+    /// 差异登记：`HeavyTile::onPlace`（HeavyTile.cpp:18，重力方块下落）、`StoneSlabTile::onPlace`
+    /// （StoneSlabTile.cpp:86-87，双半砖合并）、`LiquidTileDynamic::onPlace`（LiquidTileDynamic.h:105，流体扩散）
+    /// 未移植。
+    fn on_tile_place(&mut self, x: i32, y: i32, z: i32, tile: i32) {
+        match tile {
+            54 => {
+                self.on_entity_tile_place(x, y, z, tile);
+                self.chest_recalc_lock_dir(x, y, z);
+            }
+            61 | 62 => {
+                self.on_entity_tile_place(x, y, z, tile);
+                self.furnace_recalc_lock_dir(x, y, z);
+            }
+            63 | 68 | 247 => self.on_entity_tile_place(x, y, z, tile),
+            _ => {}
+        }
+    }
+
+    /// 源 `EntityTile::onPlace`（EntityTile.cpp:6-10）：`super::onPlace`（Tile 基类空）+
+    /// `level->setTileEntity(x, y, z, newTileEntity())`。
+    fn on_entity_tile_place(&mut self, x: i32, y: i32, z: i32, tile: i32) {
+        if let Some(te) = tile_entity::new_tile_entity_for_tile(tile) {
+            self.set_tile_entity(x, y, z, te);
+        }
+    }
+
+    /// 源 `ChestTile::recalcLockDir`（ChestTile.cpp:79-132）：`if (level->isClientSide) return;`；
+    /// `lockDir = getData(x,y,z)`（默认分支，双箱逻辑在源已注释）；当前朝向被对应实心邻居阻挡时
+    /// （`NORTH&&solid[n]` / `SOUTH&&solid[s]` / `WEST&&solid[w]` / `EAST&&solid[e]`）按 n/s/w/e 四个独立 if
+    /// 依次调整；最后 `setData(x, y, z, lockDir)`。`Tile::solid[id]` → `tile_table::is_solid`。
+    fn chest_recalc_lock_dir(&mut self, x: i32, y: i32, z: i32) {
+        if self.is_client_side {
+            return;
+        }
+        const NORTH: i32 = 2;
+        const SOUTH: i32 = 3;
+        const WEST: i32 = 4;
+        const EAST: i32 = 5;
+        let solid = |t: i32| -> bool { (0..=255).contains(&t) && tile_table::is_solid(t as u8) };
+        let n = self.get_tile(x, y, z - 1);
+        let s = self.get_tile(x, y, z + 1);
+        let w = self.get_tile(x - 1, y, z);
+        let e = self.get_tile(x + 1, y, z);
+        let mut lock_dir = self.get_data(x, y, z);
+        if (lock_dir == NORTH && solid(n))
+            || (lock_dir == SOUTH && solid(s))
+            || (lock_dir == WEST && solid(w))
+            || (lock_dir == EAST && solid(e))
+        {
+            if solid(n) && !solid(s) {
+                lock_dir = SOUTH;
+            }
+            if solid(s) && !solid(n) {
+                lock_dir = NORTH;
+            }
+            if solid(w) && !solid(e) {
+                lock_dir = EAST;
+            }
+            if solid(e) && !solid(w) {
+                lock_dir = WEST;
+            }
+        }
+        self.set_data(x, y, z, lock_dir);
+    }
+
+    /// 源 `FurnaceTile::recalcLockDir`（FurnaceTile.cpp:157-175）：`if (isClientSide) return;`；
+    /// `lockDir = 3(SOUTH)`；`solid[e]&&!solid[w] → 4(WEST)`；`solid[w]&&!solid[e] → 5(EAST)`；
+    /// `solid[s]&&!solid[n] → 2(NORTH)`；`solid[n]&&!solid[s] → 3(SOUTH)`；最后 `setData`。
+    fn furnace_recalc_lock_dir(&mut self, x: i32, y: i32, z: i32) {
+        if self.is_client_side {
+            return;
+        }
+        let solid = |t: i32| -> bool { (0..=255).contains(&t) && tile_table::is_solid(t as u8) };
+        let n = self.get_tile(x, y, z - 1);
+        let s = self.get_tile(x, y, z + 1);
+        let w = self.get_tile(x - 1, y, z);
+        let e = self.get_tile(x + 1, y, z);
+        let mut lock_dir = 3;
+        if solid(e) && !solid(w) {
+            lock_dir = 4;
+        } else if solid(w) && !solid(e) {
+            lock_dir = 5;
+        } else if solid(s) && !solid(n) {
+            lock_dir = 2;
+        } else if solid(n) && !solid(s) {
+            lock_dir = 3;
+        }
+        self.set_data(x, y, z, lock_dir);
+    }
     /// 源 Level::isDay（:841-843）：skyDarken < 4。
     pub fn is_day(&self) -> bool {
         self.sky_darken < 4

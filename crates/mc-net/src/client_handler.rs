@@ -4215,9 +4215,12 @@ mod tests {
                 "D".to_string(),
             ],
         };
-        // level 缺失 -> no-op
+        // set_tile 的 onPlace 钩子自动创建可编辑 Sign；level 缺失时 SignUpdate 不改 messages
         h.handle_sign_update(None, &pkt);
-        assert!(level.get_tile_entity(1, 64, 2).is_none());
+        match level.get_tile_entity(1, 64, 2) {
+            Some(StoredTileEntity::Sign(sign)) => assert!(sign.messages[0].is_empty()),
+            _ => panic!("expected Sign created by set_tile onPlace"),
+        }
         h.handle_sign_update(Some(&mut level), &pkt);
         match level.get_tile_entity(1, 64, 2) {
             Some(StoredTileEntity::Sign(sign)) => {

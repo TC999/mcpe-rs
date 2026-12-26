@@ -527,12 +527,24 @@ fn level_tile_entity_lazy_create_set_and_remove() {
         StoredTileEntity::Chest(Box::new(ChestTileEntity::new()))
     ));
     assert!(level.get_tile_entity(1, 64, 2).is_none());
-    // chest(54)：removed TE 被源入口拒绝（Level::setTileEntity: !te || te.isRemoved() -> return）
+    // chest(54)：set_tile 的 onPlace 钩子自动创建 Chest TE（EntityTile::onPlace → setTileEntity(newTileEntity())）
     level.set_tile(1, 64, 2, 54);
+    let te = level.get_tile_entity(1, 64, 2).unwrap();
+    assert_eq!(te.type_id(), mc_world::tile_entity::tile_entity_type::CHEST);
+    assert_eq!(te.pos(), (1, 64, 2));
+    assert!(!te.is_removed());
+    assert!(level
+        .chunks
+        .get(&(0, 0))
+        .unwrap()
+        .entities
+        .tile_entities
+        .contains_key(&(1, 64, 2)));
+    // removed TE 被源入口拒绝（Level::setTileEntity: !te || te.isRemoved() -> return）
     let mut removed_chest = ChestTileEntity::new();
     removed_chest.base.removed = true;
     assert!(!level.set_tile_entity(1, 64, 2, StoredTileEntity::Chest(Box::new(removed_chest))));
-    // 正常 TE -> 设置坐标/clearRemoved/插入区块局部 map
+    // 正常 TE -> 设置坐标/clearRemoved/替换 map 项
     assert!(level.set_tile_entity(
         1,
         64,
@@ -541,17 +553,16 @@ fn level_tile_entity_lazy_create_set_and_remove() {
     ));
     let te = level.get_tile_entity(1, 64, 2).unwrap();
     assert_eq!(te.type_id(), mc_world::tile_entity::tile_entity_type::CHEST);
-    assert_eq!(te.pos(), (1, 64, 2));
     assert!(!te.is_removed(), "clearRemoved");
-    assert!(level
-        .chunks
-        .get(&(0, 0))
-        .unwrap()
-        .entities
-        .tile_entities
-        .contains_key(&(1, 64, 2)));
-    // 懒创建：sign(63) 无 TE -> get_tile_entity_mut 创建 Sign（editable=true）并入 map
+    // onPlace 钩子：set_tile(sign) 自动创建 editable Sign TE
     level.set_tile(3, 64, 2, 63);
+    assert!(matches!(
+        level.get_tile_entity(3, 64, 2),
+        Some(StoredTileEntity::Sign(_))
+    ));
+    // 移除 TE 后该处仍为 EntityTile -> get_tile_entity_mut 懒创建（LevelChunk::getTileEntity :546-565）
+    assert!(level.remove_tile_entity(3, 64, 2).is_some());
+    assert!(level.get_tile_entity(3, 64, 2).is_none());
     {
         let te = level.get_tile_entity_mut(3, 64, 2).unwrap();
         assert_eq!(te.type_id(), mc_world::tile_entity::tile_entity_type::SIGN);
@@ -594,4 +605,93 @@ fn level_tile_entity_lazy_create_set_and_remove() {
         2,
         StoredTileEntity::Sign(Box::new(SignTileEntity::new()))
     ));
+}
+#[test]
+fn level_set_tile_entity_hooks_follow_source() {
+    use mc_world::storage::entities_dat::StoredTileEntity;
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    // server 侧 set_tile(54) -> onPlace 创建 Chest TE
+    assert!(level.set_tile(1, 64, 2, 54));
+    assert!(matches!(
+        level.get_tile_entity(1, 64, 2),
+        Some(StoredTileEntity::Chest(_))
+    ));
+    // set_tile(0) -> old onRemove -> remove TE
+    assert!(level.set_tile(1, 64, 2, 0));
+    assert!(level.get_tile_entity(1, 64, 2).is_none());
+    // chest -> stone：old onRemove 移除 TE
+    assert!(level.set_tile(1, 64, 2, 54));
+    assert!(level.set_tile(1, 64, 2, 1));
+    assert!(level.get_tile_entity(1, 64, 2).is_none());
+    // 同值 set_tile 返回 false、不触发钩子（保留手工 TE 状态）
+    assert!(level.set_tile(2, 64, 2, 54));
+    if let Some(StoredTileEntity::Chest(chest)) = level.get_tile_entity_mut(2, 64, 2) {
+        chest.open_count = 7;
+    } else {
+        panic!("expected Chest");
+    }
+    assert!(!level.set_tile(2, 64, 2, 54));
+    match level.get_tile_entity(2, 64, 2) {
+        Some(StoredTileEntity::Chest(chest)) => {
+            assert_eq!(
+                chest.open_count, 7,
+                "same tile returns false, no re-onPlace"
+            );
+        }
+        _ => panic!("expected Chest"),
+    }
+    // client 侧 set_tile：new onPlace 不执行（源 LevelChunk::setTile :135-136 !isClientSide）
+    level.is_client_side = true;
+    assert!(level.set_tile(4, 64, 2, 63));
+    assert!(
+        level.get_tile_entity(4, 64, 2).is_none(),
+        "client set_tile does not create TE"
+    );
+    // client 侧 set_tile：old entity tile 的 onRemove 仍执行（源 setTile 无客户端分支）
+    level.is_client_side = false;
+    assert!(level.set_tile(5, 64, 2, 54));
+    assert!(level.get_tile_entity(5, 64, 2).is_some());
+    level.is_client_side = true;
+    assert!(level.set_tile(5, 64, 2, 0));
+    assert!(
+        level.get_tile_entity(5, 64, 2).is_none(),
+        "client set_tile old onRemove"
+    );
+    level.is_client_side = false;
+    // set_tile_and_data server：old entity -> onRemove；new entity -> onPlace
+    assert!(level.set_tile_and_data(6, 64, 2, 54, 0));
+    assert!(matches!(
+        level.get_tile_entity(6, 64, 2),
+        Some(StoredTileEntity::Chest(_))
+    ));
+    assert!(level.set_tile_and_data(6, 64, 2, 61, 2)); // furnace
+    match level.get_tile_entity(6, 64, 2) {
+        Some(StoredTileEntity::Furnace(_)) => {}
+        _ => panic!("expected Furnace after set_tile_and_data replacement"),
+    }
+    assert!(level.set_tile_and_data(6, 64, 2, 0, 0));
+    assert!(level.get_tile_entity(6, 64, 2).is_none());
+    // client set_tile_and_data：new entity 不创建 TE（:95-97 !isClientSide）
+    level.is_client_side = true;
+    assert!(level.set_tile_and_data(7, 64, 2, 63, 0));
+    assert!(
+        level.get_tile_entity(7, 64, 2).is_none(),
+        "client set_tile_and_data does not create TE"
+    );
+    level.is_client_side = false;
+    // server set_tile_and_data 创建 Sign TE
+    assert!(level.set_tile_and_data(8, 64, 2, 63, 0));
+    assert!(matches!(
+        level.get_tile_entity(8, 64, 2),
+        Some(StoredTileEntity::Sign(_))
+    ));
+    // client set_tile_and_data：old entity tile 变更 -> removeTileEntity（:73-74），new 不创建
+    level.is_client_side = true;
+    assert!(level.set_tile_and_data(8, 64, 2, 54, 0));
+    assert!(
+        level.get_tile_entity(8, 64, 2).is_none(),
+        "client set_tile_and_data removes old TE but does not create new"
+    );
+    level.is_client_side = false;
 }

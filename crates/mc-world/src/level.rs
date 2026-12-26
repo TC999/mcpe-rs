@@ -333,10 +333,28 @@ impl Level {
     }
 
     /// 源 Level::setTile（:643-650）：setTileNoUpdate + tileUpdated。
-    /// 源 LevelChunk::setTile 会重算高度列并排队光照更新（LevelChunk.cpp:106-140）。
+    /// 源 LevelChunk::setTile（LevelChunk.cpp:106-142）：blocks 写入后 old != 0 → Tile::tiles[old]->onRemove；
+    /// 末尾 tile != 0 && !isClientSide → Tile::tiles[tile]->onPlace。
+    ///
+    /// PORT-NET-085 子集：仅建模 EntityTile 的 onRemove/onPlace（EntityTile.cpp:6-25）：
+    /// old 为 EntityTile → Level::remove_tile_entity(x,y,z)；new 为 EntityTile 且 !is_client_side →
+    /// newTileEntity() 默认构造 → Level::set_tile_entity（该处已写入 EntityTile 方块的校验通过）。
+    /// 差异登记：其它 Tile 子类的 onPlace/onRemove（ChestTile::onRemove 掉落箱内物/FurnaceTile 等）未移植。
     pub fn set_tile(&mut self, x: i32, y: i32, z: i32, tile: i32) -> bool {
+        let old = self.get_tile(x, y, z);
         if self.set_tile_no_update(x, y, z, tile) {
+            let new_tile = tile & 0xff;
+            // 源 LevelChunk::setTile :116-118：old != 0 → old->onRemove（EntityTile 子集 → removeTileEntity）
+            if old != 0 && tile_entity::is_entity_tile(old) {
+                self.remove_tile_entity(x, y, z);
+            }
             self.on_block_changed(x, y, z);
+            // 源 :135-137：tile != 0 && !isClientSide → new->onPlace（EntityTile 子集 → setTileEntity(newTileEntity())）
+            if new_tile != 0 && !self.is_client_side && tile_entity::is_entity_tile(new_tile) {
+                if let Some(te) = tile_entity::new_tile_entity_for_tile(new_tile) {
+                    self.set_tile_entity(x, y, z, te);
+                }
+            }
             true
         } else {
             false
@@ -435,7 +453,14 @@ impl Level {
         true
     }
 
-    /// 源 Level::setTileAndData。
+    /// 源 Level::setTileAndData（Level.cpp:652-658）→ LevelChunk::setTileAndData（LevelChunk.cpp:59-102）。
+    ///
+    /// PORT-NET-085 子集（EntityTile onRemove/onPlace）：
+    /// - old != 0：!isClientSide → old->onRemove；isClientSide && old != tile && isEntityTile[old] →
+    ///   removeTileEntity（源 :70-76）；
+    /// - 新方块：!isClientSide && tile != 0 → tile->onPlace（源 :95-97；EntityTile 子集 → setTileEntity）。
+    ///
+    /// 差异登记：其它 Tile 子类 onPlace/onRemove 与 lightGaps/heightmap 细节未移植。
     pub fn set_tile_and_data(&mut self, x: i32, y: i32, z: i32, tile: i32, data: i32) -> bool {
         if !(0..LEVEL_HEIGHT).contains(&y) {
             return false;
@@ -451,11 +476,33 @@ impl Level {
         if c.data.blocks[slot] == new && c.data.data.get_at(lx, y, lz) as i32 == data {
             return false;
         }
+        let old = c.data.blocks[slot] as i32;
         c.data.blocks[slot] = new;
         c.data.data.set_at(lx, y, lz, data);
         c.unsaved = true;
         c.mark_update(lx, y, lz);
+        let is_client_side = self.is_client_side;
+        let old_removed = if old != 0 {
+            if !is_client_side {
+                // 源 :71-72：服务端/单机 old->onRemove（EntityTile 子集）
+                tile_entity::is_entity_tile(old)
+            } else {
+                // 源 :73-74：客户端且 old != tile && isEntityTile[old] → removeTileEntity
+                old != new as i32 && tile_entity::is_entity_tile(old)
+            }
+        } else {
+            false
+        };
+        if old_removed {
+            self.remove_tile_entity(x, y, z);
+        }
         self.on_block_changed(x, y, z);
+        if !is_client_side && new != 0 && tile_entity::is_entity_tile(new as i32) {
+            // 源 :95-97：!isClientSide && tile != 0 → tile->onPlace（EntityTile 子集 → setTileEntity）
+            if let Some(te) = tile_entity::new_tile_entity_for_tile(new as i32) {
+                self.set_tile_entity(x, y, z, te);
+            }
+        }
         true
     }
 

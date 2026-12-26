@@ -500,3 +500,98 @@ fn level_remove_entity_marks_and_removes_really_remove_players() {
         "chunk entity segment entry removed"
     );
 }
+#[test]
+fn level_tile_entity_lazy_create_set_and_remove() {
+    use mc_world::storage::entities_dat::StoredTileEntity;
+    use mc_world::tile_entity::chest::ChestTileEntity;
+    use mc_world::tile_entity::sign::SignTileEntity;
+    let mut level = Level::new();
+    // 无区块 -> get None / mut None；set false；remove None
+    assert!(level.get_tile_entity(1, 64, 2).is_none());
+    assert!(level.get_tile_entity_mut(1, 64, 2).is_none());
+    assert!(!level.set_tile_entity(
+        1,
+        64,
+        2,
+        StoredTileEntity::Sign(Box::new(SignTileEntity::new()))
+    ));
+    assert!(level.remove_tile_entity(1, 64, 2).is_none());
+    level.ensure_chunk(0, 0);
+    // 非 EntityTile（stone=1）-> 不懒创建、set 拒绝（源 LevelChunk::setTileEntity LOGW return）
+    level.set_tile(1, 64, 2, 1);
+    assert!(level.get_tile_entity_mut(1, 64, 2).is_none());
+    assert!(!level.set_tile_entity(
+        1,
+        64,
+        2,
+        StoredTileEntity::Chest(Box::new(ChestTileEntity::new()))
+    ));
+    assert!(level.get_tile_entity(1, 64, 2).is_none());
+    // chest(54)：removed TE 被源入口拒绝（Level::setTileEntity: !te || te.isRemoved() -> return）
+    level.set_tile(1, 64, 2, 54);
+    let mut removed_chest = ChestTileEntity::new();
+    removed_chest.base.removed = true;
+    assert!(!level.set_tile_entity(1, 64, 2, StoredTileEntity::Chest(Box::new(removed_chest))));
+    // 正常 TE -> 设置坐标/clearRemoved/插入区块局部 map
+    assert!(level.set_tile_entity(
+        1,
+        64,
+        2,
+        StoredTileEntity::Chest(Box::new(ChestTileEntity::new()))
+    ));
+    let te = level.get_tile_entity(1, 64, 2).unwrap();
+    assert_eq!(te.type_id(), mc_world::tile_entity::tile_entity_type::CHEST);
+    assert_eq!(te.pos(), (1, 64, 2));
+    assert!(!te.is_removed(), "clearRemoved");
+    assert!(level
+        .chunks
+        .get(&(0, 0))
+        .unwrap()
+        .entities
+        .tile_entities
+        .contains_key(&(1, 64, 2)));
+    // 懒创建：sign(63) 无 TE -> get_tile_entity_mut 创建 Sign（editable=true）并入 map
+    level.set_tile(3, 64, 2, 63);
+    {
+        let te = level.get_tile_entity_mut(3, 64, 2).unwrap();
+        assert_eq!(te.type_id(), mc_world::tile_entity::tile_entity_type::SIGN);
+        assert_eq!(te.pos(), (3, 64, 2));
+        if let StoredTileEntity::Sign(sign) = te {
+            assert!(sign.is_editable());
+            sign.messages[0] = "hello".to_string();
+        } else {
+            panic!("expected Sign");
+        }
+    }
+    assert!(matches!(
+        level.get_tile_entity(3, 64, 2),
+        Some(StoredTileEntity::Sign(_))
+    ));
+    // 已存在 -> get_tile_entity_mut 返回已有（不覆盖）
+    if let Some(StoredTileEntity::Sign(sign)) = level.get_tile_entity_mut(3, 64, 2) {
+        assert_eq!(sign.messages[0], "hello");
+    } else {
+        panic!("expected Sign");
+    }
+    // remove -> 返回被移除项并移除 map；再次获取重新懒创建（新实例）
+    let removed = level.remove_tile_entity(3, 64, 2).unwrap();
+    if let StoredTileEntity::Sign(sign) = removed {
+        assert_eq!(sign.messages[0], "hello");
+    } else {
+        panic!("expected Sign");
+    }
+    assert!(level.get_tile_entity(3, 64, 2).is_none());
+    if let Some(StoredTileEntity::Sign(sign)) = level.get_tile_entity_mut(3, 64, 2) {
+        assert!(sign.messages[0].is_empty());
+    } else {
+        panic!("expected recreated Sign");
+    }
+    // y 越界 -> None / set false
+    assert!(level.get_tile_entity_mut(1, -1, 2).is_none());
+    assert!(!level.set_tile_entity(
+        1,
+        -1,
+        2,
+        StoredTileEntity::Sign(Box::new(SignTileEntity::new()))
+    ));
+}

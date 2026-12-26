@@ -16,7 +16,8 @@ use crate::entity::mob::player::Player;
 use crate::entity::{EntityIdCounter, EntityLevel};
 use crate::game_mode::{GameMode, GameModeLevel, ItemRef};
 use crate::phys::aabb::AABB;
-use crate::storage::entities_dat::ChunkEntities;
+use crate::storage::entities_dat::{ChunkEntities, StoredTileEntity};
+use crate::tile_entity;
 use crate::tile_table;
 use crate::travel_support::WorldEntityLevel;
 use mc_core::random::Random;
@@ -236,6 +237,76 @@ impl Level {
         }
     }
 
+    /// 源 `Level::getTileEntity(x, y, z)`（Level.cpp:1729-1742）→ `LevelChunk::getTileEntity`
+    /// （LevelChunk.cpp:546-565）：先查区块 `tileEntities[(x&15, y, z&15)]`；未命中且该处方块为
+    /// EntityTile → `newTileEntity()` 懒创建并经 `level->setTileEntity` 插入（本函数为不可变查询，**不**懒创建；
+    /// 需要源懒创建语义的调用方用 `get_tile_entity_mut`）；`pendingTileEntities` 未建模（差异登记）。
+    pub fn get_tile_entity(&self, x: i32, y: i32, z: i32) -> Option<&StoredTileEntity> {
+        let chunk = self.chunks.get(&(x >> 4, z >> 4))?;
+        chunk.entities.tile_entities.get(&(x & 15, y, z & 15))
+    }
+
+    /// 源 `Level::getTileEntity`（Level.cpp:1729-1742）与 `LevelChunk::getTileEntity`
+    /// （LevelChunk.cpp:546-565）的完整语义（含懒创建）：
+    /// - 无区块 → None（源 getChunk NULL → NULL）；
+    /// - 命中 map → 返回已有 TE；
+    /// - 未命中且该处方块为 EntityTile（`tile_entity::is_entity_tile`；tile==0 或非 EntityTile → None）→
+    ///   按类型 `newTileEntity()` 默认构造（Chest/Furnace/Sign/NetherReactor）→ `setLevelAndPos`（记 x/y/z）
+    ///   → `clearRemoved` → 插入 map（= 源 `LevelChunk::getTileEntity` 调 `level->setTileEntity` 的等价）；
+    /// - `pendingTileEntities` 未建模（差异登记）。
+    pub fn get_tile_entity_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut StoredTileEntity> {
+        let chunk = self.chunks.get_mut(&(x >> 4, z >> 4))?;
+        let local = (x & 15, y, z & 15);
+        if !chunk.entities.tile_entities.contains_key(&local) {
+            if !(0..LEVEL_HEIGHT).contains(&y) {
+                return None;
+            }
+            let tile =
+                chunk.data.blocks[((local.0 << 11) | (local.2 << 7) | local.1) as usize] as i32;
+            let mut te = tile_entity::new_tile_entity_for_tile(tile)?;
+            te.set_pos(x, y, z);
+            te.clear_removed();
+            chunk.entities.tile_entities.insert(local, te);
+        }
+        chunk.entities.tile_entities.get_mut(&local)
+    }
+
+    /// 源 `Level::setTileEntity(x, y, z, te)`（Level.cpp:1744-1759）→ `LevelChunk::setTileEntity`
+    /// （LevelChunk.cpp:598-610）：`!te || te.isRemoved()` → return false；设置坐标（setLevelAndPos）；
+    /// 若该处 `t==0 || !isEntityTile[t]` → LOGW return false（不插入，但坐标已设置，同源）；否则
+    /// `clearRemoved` + 插入 map，返回 true。
+    /// 差异：Rust 无 `tileEntities`/`pendingTileEntities` 全局列表与 `updatingTileEntities` 暂存队列；
+    /// 无区块时源仍把 TE 推入全局列表（坐标未设）；Rust 此时直接返回 false（差异登记）。
+    pub fn set_tile_entity(&mut self, x: i32, y: i32, z: i32, mut te: StoredTileEntity) -> bool {
+        if te.is_removed() {
+            return false;
+        }
+        let Some(chunk) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
+            return false;
+        };
+        te.set_pos(x, y, z);
+        if !(0..LEVEL_HEIGHT).contains(&y) {
+            return false;
+        }
+        let lx = x & 15;
+        let lz = z & 15;
+        let tile = chunk.data.blocks[((lx << 11) | (lz << 7) | y) as usize] as i32;
+        if tile <= 0 || !tile_entity::is_entity_tile(tile) {
+            return false;
+        }
+        te.clear_removed();
+        chunk.entities.tile_entities.insert((lx, y, lz), te);
+        true
+    }
+
+    /// 源 `Level::removeTileEntity(x, y, z)`（Level.cpp:1761-1776）：取 te；非 updating 分支 → 区块
+    /// `removeTileEntity(x&15, y, z&15)` 并从 `pendingTileEntities`/`tileEntities` 列表移除并 delete。
+    /// 差异：Rust 无 pending/tileEntities 全局列表与 `updatingTileEntities`（setRemoved）分支 →
+    /// 等价为从区块 map 移除并返回被移除项。
+    pub fn remove_tile_entity(&mut self, x: i32, y: i32, z: i32) -> Option<StoredTileEntity> {
+        let chunk = self.chunks.get_mut(&(x >> 4, z >> 4))?;
+        chunk.entities.remove_tile_entity(x & 15, y, z & 15)
+    }
     /// 源 Level::setTileNoUpdate（:579）。
     pub fn set_tile_no_update(&mut self, x: i32, y: i32, z: i32, tile: i32) -> bool {
         if !(0..LEVEL_HEIGHT).contains(&y) {

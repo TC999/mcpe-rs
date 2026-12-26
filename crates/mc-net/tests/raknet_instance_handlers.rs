@@ -12,7 +12,7 @@ use mc_net::packet::{
     PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket, RemoveBlockPacket,
     RemoveEntityPacket, RemovePlayerPacket, RequestChunkPacket, RespawnPacket, SendInventoryPacket,
     SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket, SetSpawnPositionPacket,
-    SetTimePacket, StartGamePacket, TakeItemEntityPacket,
+    SetTimePacket, SignUpdatePacket, StartGamePacket, TakeItemEntityPacket, TileEventPacket,
 };
 use mc_net::raknet::connection_state::ConnectMode;
 use mc_net::raknet::udp_peer::UdpRakPeer;
@@ -3981,5 +3981,171 @@ fn client_start_game_and_remove_player_after_login() {
             .iter()
             .map(|p| p.mob.entity.entity_id)
             .collect::<Vec<_>>()
+    );
+}
+#[test]
+fn sign_update_and_tile_event_after_login() {
+    use mc_world::storage::entities_dat::StoredTileEntity;
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    // 两端放 sign(63) 与 chest(54) 方块
+    let mut client_level = Level::new();
+    for lvl in [&mut server_level, &mut client_level] {
+        lvl.ensure_chunk(0, 0);
+        lvl.set_tile(1, 64, 2, 63);
+        lvl.set_tile(5, 64, 2, 54);
+    }
+
+    // server -> client: SignUpdate + TileEvent(chest open count)
+    server_inst.send_to(
+        2002,
+        &Packet::SignUpdate(SignUpdatePacket {
+            x: 1,
+            y: 64,
+            z: 2,
+            lines: [
+                "A".to_string(),
+                "B".to_string(),
+                "C".to_string(),
+                "D".to_string(),
+            ],
+        }),
+        &mut server_peer,
+    );
+    server_inst.send_to(
+        2002,
+        &Packet::TileEvent(TileEventPacket {
+            x: 5,
+            y: 64,
+            z: 2,
+            b0: 1,
+            b1: 2,
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 20_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        let sign_ok = match client_level.get_tile_entity(1, 64, 2) {
+            Some(StoredTileEntity::Sign(sign)) => sign.messages[0] == "A",
+            _ => false,
+        };
+        let chest_ok = match client_level.get_tile_entity(5, 64, 2) {
+            Some(StoredTileEntity::Chest(chest)) => chest.open_count == 2,
+            _ => false,
+        };
+        if sign_ok && chest_ok {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(applied, "client should apply SignUpdate and TileEvent");
+
+    // client -> server: SignUpdate -> server 更新 TE 并 redistribute（仅 1 客户端，无其它接收者）
+    client_inst.send(
+        &Packet::SignUpdate(SignUpdatePacket {
+            x: 1,
+            y: 64,
+            z: 2,
+            lines: [
+                "W".to_string(),
+                "X".to_string(),
+                "Y".to_string(),
+                "Z".to_string(),
+            ],
+        }),
+        &mut client_peer,
+    );
+    let mut server_applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        server_sink.to.clear();
+        server_sink.except.clear();
+        server_sink.all.clear();
+        let ok = match server_level.get_tile_entity(1, 64, 2) {
+            Some(StoredTileEntity::Sign(sign)) => sign.messages[0] == "W",
+            _ => false,
+        };
+        if ok {
+            server_applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        server_applied,
+        "server should apply SignUpdate to its tile entity"
     );
 }

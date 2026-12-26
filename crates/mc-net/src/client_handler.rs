@@ -23,6 +23,7 @@ use mc_world::entity::mob::ClientSideMobLevel;
 use mc_world::game_mode::GameMode;
 use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
+use mc_world::storage::entities_dat::StoredTileEntity;
 use mc_world::tile_table::transform_to_valid_block_id;
 
 /// 源 `CHUNK_CACHE_WIDTH`（LevelConstants.h:6）= 16。
@@ -1161,12 +1162,24 @@ impl ClientSideNetworkHandler {
     /// 源 `handle(TileEventPacket*)`（ClientSideNetworkHandler.cpp:447-450）：
     /// `if (!level) return; minecraft->level->tileEvent(packet->x, packet->y, packet->z, packet->b0, packet->b1);`
     ///
-    /// `Level::tileEvent`（Level.cpp:974-981）：`t>0 → Tile::tiles[t]->triggerEvent(...)`（EntityTile→TE triggerEvent，
-    /// 如 ChestTileEntity open_count）+ 遍历 listeners；Rust Level 无 listener 注册与运行时 TileEntity 存储 → 等价 no-op（差异）。
-    pub fn handle_tile_event(&mut self, level: Option<&mut Level>, _packet: &TileEventPacket) {
-        let Some(_level) = level else {
+    /// 映射：`Level::tileEvent`（Level.cpp:974-981）：`t = getTile; if (t > 0) Tile::tiles[t]->triggerEvent(...)`；
+    /// 仅 EntityTile 覆写 `triggerEvent`（EntityTile.cpp:18-25）：`super::triggerEvent`（Tile 基类空）→
+    /// `te = level->getTileEntity(x,y,z)`（EntityTile 懒创建，LevelChunk.cpp:546-565）→ `te->triggerEvent(b0,b1)`；
+    /// 仅 ChestTileEntity 覆写 `triggerEvent`（ChestTileEntity.cpp:215-220：b0 == EVENT_SET_OPEN_COUNT(1) → openCount=b1；
+    /// Furnace/Sign/NetherReactor 未覆写）。Rust 经 `Level::get_tile_entity_mut` 复刻懒创建。
+    /// 差异：Rust Level 无 LevelListener 注册（headless 无监听者）→ 源末尾 listeners 循环不建模。
+    pub fn handle_tile_event(&mut self, level: Option<&mut Level>, packet: &TileEventPacket) {
+        let Some(level) = level else {
             return;
         };
+        let tile = level.get_tile(packet.x, packet.y, packet.z);
+        if tile > 0 && mc_world::tile_entity::is_entity_tile(tile) {
+            if let Some(StoredTileEntity::Chest(chest)) =
+                level.get_tile_entity_mut(packet.x, packet.y, packet.z)
+            {
+                chest.trigger_event(packet.b0, packet.b1);
+            }
+        }
     }
 
     /// 源 `handle(InteractPacket*)`（ClientSideNetworkHandler.cpp:708-723）：
@@ -1372,12 +1385,23 @@ impl ClientSideNetworkHandler {
     /// 源 `handle(SignUpdatePacket*)`（ClientSideNetworkHandler.cpp:892-907）：
     /// `if (!level) return; TileEntity* te = level->getTileEntity(x,y,z);
     ///  if (TileEntity::isType(te, Sign)) { SignTileEntity* ste = ...; if (ste->isEditable()) for i: ste->messages[i] = packet->lines[i]; }`
-    /// 差异登记：Rust Level 无运行时 TileEntity 存储（SignTileEntity 仅 storage 模型）→ 仅保留 level 判空，
-    /// editable/messages 更新未生效。
-    pub fn handle_sign_update(&mut self, level: Option<&mut Level>, _packet: &SignUpdatePacket) {
-        let Some(_level) = level else {
+    ///
+    /// 映射：`getTileEntity` → `Level::get_tile_entity_mut`（含 EntityTile 懒创建：sign=63/68 无 TE 时创建
+    /// editable=true 的 SignTileEntity）；`isType` → 匹配 `StoredTileEntity::Sign`；editable → 直接写 messages
+    /// （不截断，源同）。差异：`pendingTileEntities`/全局 `tileEntities` 列表未建模（见 Level API 文档）。
+    pub fn handle_sign_update(&mut self, level: Option<&mut Level>, packet: &SignUpdatePacket) {
+        let Some(level) = level else {
             return;
         };
+        if let Some(StoredTileEntity::Sign(sign)) =
+            level.get_tile_entity_mut(packet.x, packet.y, packet.z)
+        {
+            if sign.is_editable() {
+                for i in 0..4 {
+                    sign.messages[i] = packet.lines[i].clone();
+                }
+            }
+        }
     }
     /// 源 `handle(RemoveEntityPacket*)`（ClientSideNetworkHandler.cpp:321-330）：
     /// `if (!level) return; Entity* entity = level->getEntity(packet->entityId);
@@ -4169,5 +4193,165 @@ mod tests {
         );
         assert!(level.item_entities[0].entity.hurt_marked);
         assert!(sink.sent.is_empty());
+    }
+
+    #[test]
+    fn client_sign_update_and_tile_event_apply_to_tile_entities() {
+        use mc_world::storage::entities_dat::StoredTileEntity;
+        use mc_world::tile_entity::chest::ChestTileEntity;
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        // sign(63) 无 TE -> 源 getTileEntity 懒创建（editable=true），messages 更新
+        level.set_tile(1, 64, 2, 63);
+        let pkt = SignUpdatePacket {
+            x: 1,
+            y: 64,
+            z: 2,
+            lines: [
+                "A".to_string(),
+                "B".to_string(),
+                "C".to_string(),
+                "D".to_string(),
+            ],
+        };
+        // level 缺失 -> no-op
+        h.handle_sign_update(None, &pkt);
+        assert!(level.get_tile_entity(1, 64, 2).is_none());
+        h.handle_sign_update(Some(&mut level), &pkt);
+        match level.get_tile_entity(1, 64, 2) {
+            Some(StoredTileEntity::Sign(sign)) => {
+                assert_eq!(sign.messages[0], "A");
+                assert_eq!(sign.messages[1], "B");
+                assert_eq!(sign.messages[2], "C");
+                assert_eq!(sign.messages[3], "D");
+                assert!(sign.is_editable());
+            }
+            _ => panic!("expected lazily created Sign"),
+        }
+        // editable=false -> 不更新
+        if let Some(StoredTileEntity::Sign(sign)) = level.get_tile_entity_mut(1, 64, 2) {
+            sign.set_editable(false);
+        }
+        h.handle_sign_update(
+            Some(&mut level),
+            &SignUpdatePacket {
+                x: 1,
+                y: 64,
+                z: 2,
+                lines: [
+                    "X".to_string(),
+                    "Y".to_string(),
+                    "Z".to_string(),
+                    "W".to_string(),
+                ],
+            },
+        );
+        if let Some(StoredTileEntity::Sign(sign)) = level.get_tile_entity(1, 64, 2) {
+            assert_eq!(sign.messages[0], "A", "non-editable sign keeps messages");
+        } else {
+            panic!("expected Sign");
+        }
+        // 非 EntityTile 处（tile 0）SignUpdate -> 不创建 TE（源 getTileEntity 对非 EntityTile 返回 NULL）
+        h.handle_sign_update(
+            Some(&mut level),
+            &SignUpdatePacket {
+                x: 9,
+                y: 64,
+                z: 9,
+                lines: [
+                    "N".to_string(),
+                    "".to_string(),
+                    "".to_string(),
+                    "".to_string(),
+                ],
+            },
+        );
+        assert!(level.get_tile_entity(9, 64, 9).is_none());
+        // 非 Sign TE（chest）-> messages 无关；TE 保持 Chest
+        level.set_tile(5, 64, 2, 54);
+        level.set_tile_entity(
+            5,
+            64,
+            2,
+            StoredTileEntity::Chest(Box::new(ChestTileEntity::new())),
+        );
+        h.handle_tile_event(
+            Some(&mut level),
+            &TileEventPacket {
+                x: 5,
+                y: 64,
+                z: 2,
+                b0: 1,
+                b1: 3,
+            },
+        );
+        match level.get_tile_entity(5, 64, 2) {
+            Some(StoredTileEntity::Chest(chest)) => {
+                assert_eq!(
+                    chest.open_count, 3,
+                    "EVENT_SET_OPEN_COUNT(1) -> openCount=b1"
+                );
+            }
+            _ => panic!("expected Chest"),
+        }
+        // b0 != 1 -> openCount 不变
+        h.handle_tile_event(
+            Some(&mut level),
+            &TileEventPacket {
+                x: 5,
+                y: 64,
+                z: 2,
+                b0: 2,
+                b1: 9,
+            },
+        );
+        match level.get_tile_entity(5, 64, 2) {
+            Some(StoredTileEntity::Chest(chest)) => assert_eq!(chest.open_count, 3),
+            _ => panic!("expected Chest"),
+        }
+        // 非 EntityTile（stone=1）位置即便有 TE 也不触发（源 Tile::triggerEvent 基类空）
+        level.set_tile(7, 64, 2, 1);
+        level
+            .chunks
+            .get_mut(&(0, 0))
+            .unwrap()
+            .entities
+            .tile_entities
+            .insert(
+                (7, 64, 2),
+                StoredTileEntity::Chest(Box::new(ChestTileEntity::new())),
+            );
+        h.handle_tile_event(
+            Some(&mut level),
+            &TileEventPacket {
+                x: 7,
+                y: 64,
+                z: 2,
+                b0: 1,
+                b1: 8,
+            },
+        );
+        match level.get_tile_entity(7, 64, 2) {
+            Some(StoredTileEntity::Chest(chest)) => {
+                assert_eq!(chest.open_count, 0, "non-EntityTile does not trigger");
+            }
+            _ => panic!("expected Chest"),
+        }
+        // level 缺失 -> no-op
+        h.handle_tile_event(
+            None,
+            &TileEventPacket {
+                x: 5,
+                y: 64,
+                z: 2,
+                b0: 1,
+                b1: 7,
+            },
+        );
+        match level.get_tile_entity(5, 64, 2) {
+            Some(StoredTileEntity::Chest(chest)) => assert_eq!(chest.open_count, 3),
+            _ => panic!("expected Chest"),
+        }
     }
 }

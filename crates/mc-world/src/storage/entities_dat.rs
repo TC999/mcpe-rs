@@ -12,7 +12,7 @@ use crate::phys::aabb::AABB;
 use crate::tile_entity::chest::ChestTileEntity;
 use crate::tile_entity::nether_reactor::NetherReactorTileEntity;
 use crate::tile_entity::sign::SignTileEntity;
-use crate::tile_entity::{tile_entity_type, FurnaceTileEntity};
+use crate::tile_entity::{tile_entity_type, FurnaceTileEntity, TileEntityBase};
 use mc_core::nbt::Tag;
 use std::collections::BTreeMap;
 use std::fs;
@@ -99,6 +99,44 @@ impl StoredTileEntity {
             StoredTileEntity::Sign(t) => (t.base.x, t.base.y, t.base.z),
             StoredTileEntity::NetherReactor(t) => (t.base.x, t.base.y, t.base.z),
         }
+    }
+
+    /// 源 `TileEntity` 基座字段访问（PORT-NET-084 运行时 TE API）。
+    pub fn base(&self) -> &TileEntityBase {
+        match self {
+            StoredTileEntity::Furnace(t) => &t.base,
+            StoredTileEntity::Chest(t) => &t.base,
+            StoredTileEntity::Sign(t) => &t.base,
+            StoredTileEntity::NetherReactor(t) => &t.base,
+        }
+    }
+
+    /// 源 `TileEntity` 基座字段可变访问（PORT-NET-084）。
+    pub fn base_mut(&mut self) -> &mut TileEntityBase {
+        match self {
+            StoredTileEntity::Furnace(t) => &mut t.base,
+            StoredTileEntity::Chest(t) => &mut t.base,
+            StoredTileEntity::Sign(t) => &mut t.base,
+            StoredTileEntity::NetherReactor(t) => &mut t.base,
+        }
+    }
+
+    /// 源 `TileEntity::isRemoved()`。
+    pub fn is_removed(&self) -> bool {
+        self.base().removed
+    }
+
+    /// 源 `TileEntity::clearRemoved()`（LevelChunk::setTileEntity :608）。
+    pub fn clear_removed(&mut self) {
+        self.base_mut().removed = false;
+    }
+
+    /// 源 `TileEntity::setLevelAndPos` 的坐标部分（LevelChunk::setTileEntity :600）。
+    pub fn set_pos(&mut self, x: i32, y: i32, z: i32) {
+        let base = self.base_mut();
+        base.x = x;
+        base.y = y;
+        base.z = z;
     }
 
     /// 源 shouldSave（各子类覆写）。

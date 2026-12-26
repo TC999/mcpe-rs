@@ -19,6 +19,7 @@ use mc_world::game_mode::{GameMode, ItemRef};
 use mc_world::item_instance::ItemInstance;
 use mc_world::level::Level;
 use mc_world::level_data::GameType;
+use mc_world::storage::entities_dat::StoredTileEntity;
 use mc_world::tile_drop;
 use mc_world::tile_table;
 use mc_world::travel_support::cubes_at;
@@ -1048,21 +1049,31 @@ impl ServerSideNetworkHandler {
     /// `redistributePacket(packet, source); if (!level) return; TileEntity* te = level->getTileEntity(x,y,z);
     ///  if (TileEntity::isType(te, Sign)) { SignTileEntity* ste = ...; if (ste->isEditable()) for i: ste->messages[i] = packet->lines[i]; }`
     ///
-    /// 差异登记：Rust Level 无运行时 TileEntity 存储（SignTileEntity 仅 storage 模型）→ 跳过 messages 更新；
-    /// redistribute 在 level 判空前无条件执行（源同）。
+    /// 映射：`getTileEntity` → `Level::get_tile_entity_mut`（含 EntityTile 懒创建，同 LevelChunk::getTileEntity
+    /// LevelChunk.cpp:546-565）；`isType(te, Sign)` → 匹配 `StoredTileEntity::Sign`；editable → 直接写 messages
+    /// （不截断，源同）。redistribute 在 level 判空前无条件执行（源同）。
+    /// 差异：`pendingTileEntities`/全局 `tileEntities` 列表未建模（见 Level API 文档）。
     pub fn handle_sign_update(
         &mut self,
-        level: Option<&Level>,
+        level: Option<&mut Level>,
         source: u64,
         packet: &SignUpdatePacket,
         sink: &mut dyn ServerPacketSink,
     ) {
         // 源 :646 `redistributePacket(packet, source);`
         sink.send_except(Packet::SignUpdate(packet.clone()), source);
-        let Some(_level) = level else {
+        let Some(level) = level else {
             return;
         };
-        // 差异登记：Level 无运行时 TileEntity（Sign）存储 → editable/messages 更新未生效。
+        if let Some(StoredTileEntity::Sign(sign)) =
+            level.get_tile_entity_mut(packet.x, packet.y, packet.z)
+        {
+            if sign.is_editable() {
+                for i in 0..4 {
+                    sign.messages[i] = packet.lines[i].clone();
+                }
+            }
+        }
     }
     /// 源 `handle(const RakNetGUID& source, SetHealthPacket* packet)`（ServerSideNetworkHandler.cpp:630-643）：
     /// 遍历 `level->players` 找 `owner == source`（命中即 break）：
@@ -1423,7 +1434,7 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
 
     /// 源 `ServerSideNetworkHandler::handle(SignUpdatePacket*)`（:645-660）。
     fn handle_sign_update(&mut self, source: u64, packet: &SignUpdatePacket) {
-        let level = self.level.as_deref();
+        let level = self.level.as_deref_mut();
         self.handler
             .handle_sign_update(level, source, packet, &mut *self.sink);
     }
@@ -4012,7 +4023,7 @@ mod tests {
         // 注入玩家的默认库存内容不被 ContainerSetSlot 改动（containerMenu 未移植差异）
         let before9 = level.entities[0].inventory.base.get_item(9);
         assert_eq!(level.entities[0].inventory.base.get_item(9), before9);
-        // SignUpdate: level 缺失仍 redistribute；有 level 也 redistribute（Level 无 TE -> 不改状态，差异）
+        // SignUpdate: level 缺失仍 redistribute；有 level 也 redistribute（(1,64,2) 非 EntityTile -> 不创建 TE，状态不变）
         let sign = SignUpdatePacket {
             x: 1,
             y: 64,
@@ -4027,7 +4038,7 @@ mod tests {
         h.handle_sign_update(None, 7, &sign, &mut sink);
         assert_eq!(sink.except, vec![(7, Packet::SignUpdate(sign.clone()))]);
         sink.except.clear();
-        h.handle_sign_update(Some(&level), 7, &sign, &mut sink);
+        h.handle_sign_update(Some(&mut level), 7, &sign, &mut sink);
         assert_eq!(sink.except, vec![(7, Packet::SignUpdate(sign))]);
         assert!(sink.all.is_empty() && sink.to.is_empty());
     }
@@ -4064,5 +4075,75 @@ mod tests {
         assert_eq!(sink.except.len(), 1);
         assert!(matches!(sink.except[0].1, Packet::SignUpdate(_)));
         assert_eq!(sink.except[0].0, 7);
+    }
+
+    #[test]
+    fn server_sign_update_updates_editable_sign_messages() {
+        use mc_world::storage::entities_dat::StoredTileEntity;
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        level.set_tile(1, 64, 2, 63);
+        let mut sink = RecordSink::new();
+        let pkt = SignUpdatePacket {
+            x: 1,
+            y: 64,
+            z: 2,
+            lines: [
+                "A".to_string(),
+                "B".to_string(),
+                "C".to_string(),
+                "D".to_string(),
+            ],
+        };
+        // 源 getTileEntity 对 sign 懒创建（editable=true）-> messages 更新；同时 redistribute
+        h.handle_sign_update(Some(&mut level), 7, &pkt, &mut sink);
+        assert_eq!(sink.except, vec![(7, Packet::SignUpdate(pkt.clone()))]);
+        match level.get_tile_entity(1, 64, 2) {
+            Some(StoredTileEntity::Sign(sign)) => {
+                assert_eq!(sign.messages[0], "A");
+                assert_eq!(sign.messages[3], "D");
+                assert!(sign.is_editable());
+            }
+            _ => panic!("expected lazily created Sign"),
+        }
+        // editable=false -> 不更新，但仍 redistribute
+        if let Some(StoredTileEntity::Sign(sign)) = level.get_tile_entity_mut(1, 64, 2) {
+            sign.set_editable(false);
+        }
+        sink.except.clear();
+        let pkt2 = SignUpdatePacket {
+            x: 1,
+            y: 64,
+            z: 2,
+            lines: [
+                "X".to_string(),
+                "".to_string(),
+                "".to_string(),
+                "".to_string(),
+            ],
+        };
+        h.handle_sign_update(Some(&mut level), 7, &pkt2, &mut sink);
+        assert_eq!(sink.except, vec![(7, Packet::SignUpdate(pkt2))]);
+        match level.get_tile_entity(1, 64, 2) {
+            Some(StoredTileEntity::Sign(sign)) => assert_eq!(sign.messages[0], "A"),
+            _ => panic!("expected Sign"),
+        }
+        // 非 EntityTile 位置 -> 不创建 TE（无状态变化）
+        sink.except.clear();
+        let pkt3 = SignUpdatePacket {
+            x: 9,
+            y: 64,
+            z: 9,
+            lines: [
+                "N".to_string(),
+                "".to_string(),
+                "".to_string(),
+                "".to_string(),
+            ],
+        };
+        h.handle_sign_update(Some(&mut level), 7, &pkt3, &mut sink);
+        assert_eq!(sink.except.len(), 1);
+        assert!(level.get_tile_entity(9, 64, 9).is_none());
     }
 }

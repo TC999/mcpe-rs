@@ -5,6 +5,7 @@
 //! Chest/NetherReactor/Sign TileEntity 与 Level 写入交互属后续卡。
 
 use crate::item_instance::ItemInstance;
+use crate::storage::entities_dat::StoredTileEntity;
 use mc_core::nbt::Tag;
 use std::collections::BTreeMap;
 
@@ -18,6 +19,24 @@ pub mod tile_entity_type {
     pub const CHEST: i32 = 2;
     pub const NETHER_REACTOR: i32 = 3;
     pub const SIGN: i32 = 4;
+}
+
+/// 源 `Tile::isEntityTile[t]`（EntityTile.cpp:27-36 构造置位；Tile.cpp:205-263 的 EntityTile 子类：
+/// ChestTile 54、FurnaceTile 61/62、SignTile 63、wallSign 68、NetherReactor 247）。
+/// 用于 `Level::getTileEntity` 的懒创建与 `EntityTile::triggerEvent` 判定（PORT-NET-084）。
+pub fn is_entity_tile(tile: i32) -> bool {
+    matches!(tile, 54 | 61 | 62 | 63 | 68 | 247)
+}
+
+/// 按 EntityTile 类型创建对应 TileEntity 默认实例（源 `EntityTile::newTileEntity()` 各覆写）。
+pub fn new_tile_entity_for_tile(tile: i32) -> Option<StoredTileEntity> {
+    match tile {
+        54 => Some(StoredTileEntity::Chest(Box::default())),
+        61 | 62 => Some(StoredTileEntity::Furnace(Box::default())),
+        63 | 68 => Some(StoredTileEntity::Sign(Box::default())),
+        247 => Some(StoredTileEntity::NetherReactor(Box::default())),
+        _ => None,
+    }
 }
 
 /// 源 TileEntity::initTileEntities 的类型名映射（TileEntity.cpp:35-50）。

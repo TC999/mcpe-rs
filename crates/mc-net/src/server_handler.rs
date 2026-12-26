@@ -15,6 +15,7 @@ use mc_core::random::Random;
 use mc_world::entity::item::ItemEntity;
 use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::mob::{Mob, MobLevel};
+use mc_world::entity::primed_tnt::PrimedTnt;
 use mc_world::explosion::ExplosionSource;
 use mc_world::game_mode::{GameMode, ItemRef};
 use mc_world::item_instance::ItemInstance;
@@ -99,11 +100,12 @@ pub struct ServerSideNetworkHandler {
     pub pending_players: Vec<Player>,
 }
 
-/// 源 `Entity*` 的类别输入（Rust Level 按 players / mobs / item_entities 分开存储）。
+/// 源 `Entity*` 的类别输入（Rust Level 按 players / mobs / item_entities / primed_tnts 分开存储）。
 pub enum LevelEntity<'a> {
     Player(&'a Player),
     Mob(&'a Mob),
     ItemEntity(&'a ItemEntity),
+    PrimedTnt(&'a PrimedTnt),
 }
 
 impl ServerSideNetworkHandler {
@@ -230,6 +232,7 @@ impl ServerSideNetworkHandler {
         let Some(level) = level else {
             return;
         };
+        let before_tnt = level.primed_tnts.len();
         let (to_blow, spawns) = {
             let mut mob_level = ServerMobLevel::new(sink);
             let to_blow = level.explode(source, x, y, z, r, fire, &mut mob_level, random);
@@ -239,6 +242,8 @@ impl ServerSideNetworkHandler {
             let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
             level.item_entities[item_idx].throw_time = 10;
         }
+        // 源 finalize 内 `wasExploded` → addEntity → entityAdded 广播 AddEntityPacket（先于 ExplodePacket）
+        self.announce_new_primed_tnts(level, before_tnt, sink);
         let Some(to_blow) = to_blow else {
             return;
         };
@@ -278,12 +283,14 @@ impl ServerSideNetworkHandler {
     /// 源 `onNewClient(const RakNetGUID& clientGuid)`（:137-140）：仅日志。
     pub fn on_new_client(&self, _client_guid: u64) {}
 
-    /// 源 `getAddPacketFromEntity(Entity*)`（:54-92）的 Mob / ItemEntity 子集。
+    /// 源 `getAddPacketFromEntity(Entity*)`（:54-92）的 Mob / ItemEntity / PrimedTnt 子集。
     ///
     /// - Player → NULL（:62-63 空分支）；
     /// - Mob → `AddMobPacket`，仅当源 `minecraft->player` 非空（`minecraft_has_player`，:56-60）；
     /// - ItemEntity → `AddItemEntityPacket`（源 :65-68 的速度回写由调用方执行）；
-    /// - Painting / 通用 AddEntity 分支未移植（Rust Level 无对应实体，差异登记）。
+    /// - 其余（含 PrimedTnt）→ 通用分支（:73-90）：`type = getEntityTypeId()`、`data = getAuxData()`
+    ///   （基类 0 → `hasMovementData()` false，不携带速度）、`AddEntityPacket(entity, data)`；
+    /// - Painting / IdFallingTile 的 data 特殊分支未移植（对应实体未移植，差异登记）。
     pub fn get_add_packet_from_entity(
         &self,
         entity: LevelEntity<'_>,
@@ -301,6 +308,84 @@ impl ServerSideNetworkHandler {
             LevelEntity::ItemEntity(item_entity) => Some(Packet::AddItemEntity(
                 AddItemEntityPacket::from_item_entity(item_entity),
             )),
+            LevelEntity::PrimedTnt(tnt) => Some(Packet::AddEntity(AddEntityPacket {
+                entity_id: tnt.entity.entity_id,
+                type_: tnt.entity.entity_type,
+                x: tnt.entity.x,
+                y: tnt.entity.y,
+                z: tnt.entity.z,
+                xd: 0.0,
+                yd: 0.0,
+                zd: 0.0,
+                data: 0,
+            })),
+        }
+    }
+
+    /// 源 `ServerSideNetworkHandler::entityAdded(Entity* e)`（:93-105）：
+    /// `packet = getAddPacketFromEntity(e); if (packet) { if (e->isMob() && !e->isPlayer())
+    ///   redistributePacket(packet, rakPeer->GetMyGUID()); else raknetInstance->send(packet); }`
+    /// → 非 Mob：`send_all`；Mob：`send_except(server_guid)`。
+    pub fn entity_added(
+        &self,
+        entity: LevelEntity<'_>,
+        minecraft_has_player: bool,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        let is_mob = matches!(entity, LevelEntity::Mob(_));
+        let Some(packet) = self.get_add_packet_from_entity(entity, minecraft_has_player) else {
+            return;
+        };
+        if is_mob {
+            sink.send_except(packet, self.server_guid);
+        } else {
+            sink.send_all(packet);
+        }
+    }
+
+    /// 源 `ServerSideNetworkHandler::entityRemoved(Entity* e)`（:107-117）：
+    /// 非玩家 → `RemoveEntityPacket(e->entityId)`；玩家 → `RemovePlayerPacket(e->entityId, e->owner)`；
+    /// 均经 `redistributePacket(..., GetMyGUID())` → `send_except(..., server_guid)`。
+    pub fn entity_removed(&self, entity: LevelEntity<'_>, sink: &mut dyn ServerPacketSink) {
+        match entity {
+            LevelEntity::Player(p) => sink.send_except(
+                Packet::RemovePlayer(RemovePlayerPacket {
+                    entity_id: p.mob.entity.entity_id,
+                    owner: p.owner,
+                }),
+                self.server_guid,
+            ),
+            LevelEntity::Mob(m) => sink.send_except(
+                Packet::RemoveEntity(RemoveEntityPacket {
+                    entity_id: m.entity.entity_id,
+                }),
+                self.server_guid,
+            ),
+            LevelEntity::ItemEntity(it) => sink.send_except(
+                Packet::RemoveEntity(RemoveEntityPacket {
+                    entity_id: it.entity.entity_id,
+                }),
+                self.server_guid,
+            ),
+            LevelEntity::PrimedTnt(t) => sink.send_except(
+                Packet::RemoveEntity(RemoveEntityPacket {
+                    entity_id: t.entity.entity_id,
+                }),
+                self.server_guid,
+            ),
+        }
+    }
+
+    /// 广播 `level.primed_tnts[before..]` 的新增 PrimedTnt（源 `Level::addEntity` → `entityAdded` 的 AddEntityPacket；
+    /// Rust Level 无监听回环，由调用方在动作后按新增数量补发）。
+    fn announce_new_primed_tnts(
+        &self,
+        level: &Level,
+        before: usize,
+        sink: &mut dyn ServerPacketSink,
+    ) {
+        for t in level.primed_tnts.iter().skip(before) {
+            self.entity_added(LevelEntity::PrimedTnt(t), false, sink);
         }
     }
 
@@ -619,7 +704,10 @@ impl ServerSideNetworkHandler {
                 );
             }
             // 源 :365 `oldTile->destroy(level, x, y, z, data)`（Tile::destroy 基类空；TntTile 的 EXPLODE_BIT 引燃，PORT-NET-091）
+            let before_tnt = level.primed_tnts.len();
             mc_world::tile_tnt::destroy(level, x, y, z, data, random);
+            // 源 addEntity → entityAdded 广播 AddEntityPacket（PORT-NET-092）
+            self.announce_new_primed_tnts(level, before_tnt, sink);
         }
     }
 
@@ -923,6 +1011,7 @@ impl ServerSideNetworkHandler {
         packet: &UseItemPacket,
         is_creative: bool,
         random: &mut Random,
+        sink: &mut dyn ServerPacketSink,
     ) {
         let Some(level) = level else {
             return;
@@ -942,10 +1031,15 @@ impl ServerSideNetworkHandler {
         }
         // 源 `if (t && t->use(level, x, y, z, player)) return;`：仅 TNT 方块 use 已移植（PORT-NET-091），
         // 其余方块（床/箱子/工作台/门等）的 Tile::use 仍未移植 → false（差异登记）。
-        if tile_id == mc_world::tile_tnt::TNT_TILE_ID
-            && mc_world::tile_tnt::use_tile(level, x, y, z, idx, random)
-        {
-            return;
+        if tile_id == mc_world::tile_tnt::TNT_TILE_ID {
+            let before_tnt = level.primed_tnts.len();
+            if mc_world::tile_tnt::use_tile(level, x, y, z, idx, random) {
+                // 源：TntTile::destroy 内 addEntity → entityAdded 广播 AddEntityPacket（先），
+                // 随后 setTile(0) → tileChanged 广播 UpdateBlockPacket（后）。
+                self.announce_new_primed_tnts(level, before_tnt, sink);
+                self.tile_changed(level, x, y, z, sink);
+                return;
+            }
         }
         if packet.item.is_null() {
             return;
@@ -1528,8 +1622,13 @@ impl NetEventCallback for ServerNetworkCallback<'_> {
     /// 源 `ServerSideNetworkHandler::handle(UseItemPacket*)`（:500-532）。
     fn handle_use_item(&mut self, _source: u64, packet: &UseItemPacket) {
         let level = self.level.as_deref_mut();
-        self.handler
-            .handle_use_item(level, packet, self.is_creative, &mut self.event_random);
+        self.handler.handle_use_item(
+            level,
+            packet,
+            self.is_creative,
+            &mut self.event_random,
+            &mut *self.sink,
+        );
     }
 
     /// 源 `ServerSideNetworkHandler::handle(SendInventoryPacket*)`（:566-579）。
@@ -3769,7 +3868,13 @@ mod tests {
             item: ItemInstance::new(3, 2, 0),
         };
         // level 缺失 -> no-op
-        h.handle_use_item(None, &pkt, false, &mut Random::new(0));
+        h.handle_use_item(
+            None,
+            &pkt,
+            false,
+            &mut Random::new(0),
+            &mut RecordSink::new(),
+        );
         assert_eq!(level.get_tile(4, 65, 4), 0);
         // entity 未命中 -> no-op
         h.handle_use_item(
@@ -3780,11 +3885,18 @@ mod tests {
             },
             false,
             &mut Random::new(0),
+            &mut RecordSink::new(),
         );
         assert_eq!(level.get_tile(4, 65, 4), 0);
         // invisible_bedrock(95) -> early return（源 :511）
         level.set_tile(4, 64, 4, 95);
-        h.handle_use_item(Some(&mut level), &pkt, false, &mut Random::new(0));
+        h.handle_use_item(
+            Some(&mut level),
+            &pkt,
+            false,
+            &mut Random::new(0),
+            &mut RecordSink::new(),
+        );
         assert_eq!(level.get_tile(4, 65, 4), 0, "invisible bedrock guard");
         level.set_tile(4, 64, 4, 0);
         // item null -> return
@@ -3796,6 +3908,7 @@ mod tests {
             },
             false,
             &mut Random::new(0),
+            &mut RecordSink::new(),
         );
         assert_eq!(level.get_tile(4, 65, 4), 0);
         // 网络路径：read 由 itemId/itemData 构造 item（源 :74-76）
@@ -3817,7 +3930,13 @@ mod tests {
             (3, 1, 0)
         );
         // face != 255: GameMode::useItemOn -> tile (4,65,4) 放置、carried count 2->1 写回
-        h.handle_use_item(Some(&mut level), &read_pkt, false, &mut Random::new(0));
+        h.handle_use_item(
+            Some(&mut level),
+            &read_pkt,
+            false,
+            &mut Random::new(0),
+            &mut RecordSink::new(),
+        );
         assert_eq!(level.get_tile(4, 65, 4), 3);
         assert_eq!(level.get_tile(4, 64, 4), 0, "clicked block untouched");
         assert_eq!(
@@ -3835,7 +3954,13 @@ mod tests {
             item: ItemInstance::new(3, 1, 0),
             ..pkt.clone()
         };
-        h.handle_use_item(Some(&mut level), &creative_pkt, true, &mut Random::new(0));
+        h.handle_use_item(
+            Some(&mut level),
+            &creative_pkt,
+            true,
+            &mut Random::new(0),
+            &mut RecordSink::new(),
+        );
         assert_eq!(level.get_tile(5, 65, 4), 3);
         assert_eq!(level.entities[0].inventory.get_selected().unwrap().count, 1);
         // face == 255: aim_direction = (x/32768, y/32768, z/32768)
@@ -3848,7 +3973,13 @@ mod tests {
             item: ItemInstance::new(3, 1, 0),
             ..pkt.clone()
         };
-        h.handle_use_item(Some(&mut level), &aim_pkt, false, &mut Random::new(0));
+        h.handle_use_item(
+            Some(&mut level),
+            &aim_pkt,
+            false,
+            &mut Random::new(0),
+            &mut RecordSink::new(),
+        );
         assert_eq!(level.entities[0].mob.aim_direction, (0.5, 0.0, -0.5));
     }
 
@@ -4394,8 +4525,27 @@ mod tests {
             item: ItemInstance::new(259, 1, 0),
         };
         let mut rng = Random::new(0);
-        h.handle_use_item(Some(&mut level), &pkt, false, &mut rng);
+        let mut sink = RecordSink::new();
+        h.handle_use_item(Some(&mut level), &pkt, false, &mut rng, &mut sink);
         assert_eq!(level.get_tile(4, 64, 4), 0, "TNT removed");
+        // 源 entityAdded 广播 AddEntityPacket(65) 先于 setTile 的 UpdateBlock
+        assert_eq!(sink.all.len(), 2, "AddEntity + UpdateBlock: {:?}", sink.all);
+        match &sink.all[0] {
+            Packet::AddEntity(p) => {
+                assert_eq!(p.type_, 65);
+                assert_eq!((p.x, p.y, p.z), (4.5, 64.5, 4.5));
+                assert_eq!(p.entity_id, level.primed_tnts[0].entity.entity_id);
+                assert_eq!(p.data, 0);
+                assert_eq!((p.xd, p.yd, p.zd), (0.0, 0.0, 0.0));
+            }
+            other => panic!("expected AddEntity, got {other:?}"),
+        }
+        match &sink.all[1] {
+            Packet::UpdateBlock(p) => {
+                assert_eq!((p.x, p.z, p.y, p.block_id, p.block_data), (4, 4, 64, 0, 0));
+            }
+            other => panic!("expected UpdateBlock, got {other:?}"),
+        }
         assert_eq!(level.primed_tnts.len(), 1);
         assert_eq!(
             (
@@ -4433,9 +4583,11 @@ mod tests {
             item: ItemInstance::new(3, 1, 0),
             ..pkt
         };
-        h.handle_use_item(Some(&mut level2), &pkt2, false, &mut rng);
+        h.handle_use_item(Some(&mut level2), &pkt2, false, &mut rng, &mut sink);
         assert_eq!(level2.get_tile(4, 64, 4), 46);
         assert!(level2.primed_tnts.is_empty());
+        // 非 TNT 无 AddEntity 广播（sink 不变）
+        assert_eq!(sink.all.len(), 2);
     }
 
     #[test]
@@ -4458,6 +4610,10 @@ mod tests {
         h.handle_remove_block(Some(&mut level), 11, &pkt, &mut sink, false, &mut rng);
         assert_eq!(level.get_tile(4, 64, 4), 0);
         assert_eq!(level.primed_tnts.len(), 1, "data & EXPLODE_BIT → PrimedTnt");
+        assert!(sink
+            .all
+            .iter()
+            .any(|p| matches!(p, Packet::AddEntity(a) if a.type_ == 65)));
         // data=0 → 不引燃
         let mut level2 = Level::new();
         level2.ensure_chunk(0, 0);
@@ -4468,5 +4624,123 @@ mod tests {
         h.handle_remove_block(Some(&mut level2), 12, &pkt, &mut sink, false, &mut rng);
         assert_eq!(level2.get_tile(4, 64, 4), 0);
         assert!(level2.primed_tnts.is_empty());
+        assert_eq!(
+            sink.all
+                .iter()
+                .filter(|p| matches!(p, Packet::AddEntity(_)))
+                .count(),
+            1,
+            "data=0 → 不广播 AddEntity"
+        );
+    }
+
+    #[test]
+    fn get_add_packet_from_entity_primed_tnt_uses_generic_add_entity() {
+        let h = ServerSideNetworkHandler::new();
+        let counter = EntityIdCounter::new();
+        let mut rng = Random::new(3);
+        let mut tnt =
+            mc_world::entity::primed_tnt::PrimedTnt::new_at(&counter, 2.5, 64.5, 3.5, &mut rng);
+        tnt.entity.entity_id = 910;
+        match h.get_add_packet_from_entity(LevelEntity::PrimedTnt(&tnt), false) {
+            Some(Packet::AddEntity(p)) => {
+                assert_eq!(p.entity_id, 910);
+                assert_eq!(p.type_, 65);
+                assert_eq!((p.x, p.y, p.z), (2.5, 64.5, 3.5));
+                assert_eq!(p.data, 0);
+                assert_eq!((p.xd, p.yd, p.zd), (0.0, 0.0, 0.0));
+                assert!(!p.has_movement_data());
+            }
+            other => panic!("expected AddEntity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn entity_added_and_removed_broadcast_semantics() {
+        let mut h = ServerSideNetworkHandler::new();
+        h.server_guid = 0x5555;
+        let counter = EntityIdCounter::new();
+        let mut rng = Random::new(3);
+        let tnt = mc_world::entity::primed_tnt::PrimedTnt::new_default(&counter);
+        let mut sink = RecordSink::new();
+        h.entity_added(LevelEntity::PrimedTnt(&tnt), false, &mut sink);
+        assert_eq!(sink.all.len(), 1);
+        assert!(matches!(&sink.all[0], Packet::AddEntity(p) if p.type_ == 65));
+        assert!(sink.except.is_empty());
+        // Mob → send_except(server_guid)（源 redistributePacket(..., GetMyGUID())）
+        let zombie = mc_world::entity::mob::kinds::spawn_zombie(&counter, &mut rng);
+        let mut sink2 = RecordSink::new();
+        h.entity_added(LevelEntity::Mob(&zombie), true, &mut sink2);
+        assert!(sink2.all.is_empty());
+        assert_eq!(sink2.except.len(), 1);
+        assert_eq!(sink2.except[0].0, 0x5555);
+        // entity_removed: PrimedTnt → RemoveEntity except server guid
+        let mut sink3 = RecordSink::new();
+        h.entity_removed(LevelEntity::PrimedTnt(&tnt), &mut sink3);
+        assert_eq!(sink3.except.len(), 1);
+        assert_eq!(sink3.except[0].0, 0x5555);
+        assert!(matches!(
+            &sink3.except[0].1,
+            Packet::RemoveEntity(p) if p.entity_id == tnt.entity.entity_id
+        ));
+        // Player → RemovePlayer(entityId, owner) except server guid
+        let mut player = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        player.owner = 2002;
+        player.mob.entity.entity_id = 77;
+        let mut sink4 = RecordSink::new();
+        h.entity_removed(LevelEntity::Player(&player), &mut sink4);
+        assert_eq!(sink4.except.len(), 1);
+        assert_eq!(sink4.except[0].0, 0x5555);
+        assert!(matches!(
+            &sink4.except[0].1,
+            Packet::RemovePlayer(p) if p.entity_id == 77 && p.owner == 2002
+        ));
+    }
+
+    #[test]
+    fn explode_broadcasts_add_entity_for_was_exploded_tnt_before_explode_packet() {
+        let h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                level.set_tile(x, 64, z, 1);
+            }
+        }
+        level.set_tile(8, 64, 8, mc_world::tile_tnt::TNT_TILE_ID);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        h.explode(
+            Some(&mut level),
+            None,
+            8.0,
+            64.0,
+            8.0,
+            4.0,
+            false,
+            &mut sink,
+            &mut rng,
+        );
+        assert_eq!(level.get_tile(8, 64, 8), 0);
+        assert!(level
+            .primed_tnts
+            .iter()
+            .any(|t| (t.entity.x, t.entity.y, t.entity.z) == (8.5, 64.5, 8.5)));
+        let add_idx = sink.all.iter().position(|p| {
+            matches!(
+                p,
+                Packet::AddEntity(a) if a.type_ == 65 && a.x == 8.5 && a.y == 64.5 && a.z == 8.5
+            )
+        });
+        let explode_idx = sink
+            .all
+            .iter()
+            .position(|p| matches!(p, Packet::Explode(_)));
+        let add_idx = add_idx.expect("AddEntity broadcast for PrimedTnt");
+        let explode_idx = explode_idx.expect("Explode broadcast");
+        assert!(
+            add_idx < explode_idx,
+            "源 wasExploded 的 AddEntity 先于 ExplodePacket"
+        );
     }
 }

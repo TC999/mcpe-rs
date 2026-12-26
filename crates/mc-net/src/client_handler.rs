@@ -1045,12 +1045,14 @@ impl ClientSideNetworkHandler {
     ///  if (packet->hasMovementData()) e->lerpMotion(xd,yd,zd); mpcast(level)->putEntity(entityId, e);`
     ///
     /// 映射/差异登记：
-    /// - EntityFactory（EntityFactory.cpp:12-24）7 种中仅 `IdItemEntity(64)` 有 Rust 实体模型（ItemEntity）；
-    ///   IdPrimedTnt(65)/IdFallingTile(66)/IdArrow(80)/IdSnowball(81)/IdThrownEgg(82)/IdPainting(83) 未移植 → return；
+    /// - EntityFactory（EntityFactory.cpp:12-24）7 种中 `IdItemEntity(64)` 与 `IdPrimedTnt(65)` 有 Rust 实体模型；
+    ///   IdFallingTile(66)/IdArrow(80)/IdSnowball(81)/IdThrownEgg(82)/IdPainting(83) 未移植 → return；
     /// - IdItemEntity：`ItemEntity::new_at`（默认构造子集差异：new_at 带随机 yRot/速度；无 movementData 时按源
     ///   默认构造语义清零速度）→ entity_id/set_pos → hasMovementData → lerp_motion；
+    /// - IdPrimedTnt：`PrimedTnt::new_default`（默认构造：life=80 / type 65 / 速度 0）→ entity_id/set_pos →
+    ///   hasMovementData → lerp_motion（源 EntityFactory `new PrimedTnt(level)` 同）；
     /// - IdFallingTile/IdArrow 的 type-specific data 分支未覆盖（对应实体未移植）；
-    /// - `putEntity` → `level.item_entities.push`（同 PORT-NET-081）。
+    /// - `putEntity` → `level.item_entities.push` / `level.primed_tnts.push`（同 PORT-NET-081）。
     pub fn handle_add_entity(
         &mut self,
         level: Option<&mut Level>,
@@ -1061,6 +1063,18 @@ impl ClientSideNetworkHandler {
             return;
         };
         const ID_ITEM_ENTITY: i32 = 64;
+        const ID_PRIMED_TNT: i32 = 65;
+        if packet.type_ == ID_PRIMED_TNT {
+            // 源 EntityFactory::CreateEntity(IdPrimedTnt) → `new PrimedTnt(level)`（默认构造）
+            let mut tnt = mc_world::entity::primed_tnt::PrimedTnt::new_default(&level.counter);
+            tnt.entity.entity_id = packet.entity_id;
+            tnt.entity.set_pos(packet.x, packet.y, packet.z);
+            if packet.has_movement_data() {
+                tnt.entity.lerp_motion(packet.xd, packet.yd, packet.zd);
+            }
+            level.primed_tnts.push(tnt);
+            return;
+        }
         if packet.type_ != ID_ITEM_ENTITY {
             return;
         }
@@ -3908,6 +3922,65 @@ mod tests {
             (0.25, 0.5, -0.25)
         );
         assert_eq!((e2.entity.x, e2.entity.y, e2.entity.z), (3.0, 65.0, 4.0));
+    }
+
+    #[test]
+    fn client_add_entity_primed_tnt_uses_default_ctor_and_movement() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut rng = Random::new(0);
+        // level 缺失 -> no-op
+        h.handle_add_entity(
+            None,
+            &AddEntityPacket {
+                entity_id: 900,
+                type_: 65,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 900,
+                type_: 65,
+                x: 2.5,
+                y: 64.5,
+                z: 3.5,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert_eq!(level.primed_tnts.len(), 1);
+        let t = &level.primed_tnts[0];
+        assert_eq!(t.entity.entity_type, 65);
+        assert_eq!(t.entity.entity_id, 900);
+        assert_eq!(t.life, 80, "默认构造 life=80");
+        assert_eq!((t.entity.x, t.entity.y, t.entity.z), (2.5, 64.5, 3.5));
+        assert_eq!((t.entity.xd, t.entity.yd, t.entity.zd), (0.0, 0.0, 0.0));
+        // 有 movement data → lerp_motion
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 901,
+                type_: 65,
+                x: 1.0,
+                y: 64.0,
+                z: 1.0,
+                xd: 0.1,
+                yd: 0.2,
+                zd: -0.1,
+                data: 1,
+            },
+            &mut rng,
+        );
+        assert_eq!(level.primed_tnts.len(), 2);
+        let t2 = &level.primed_tnts[1];
+        assert_eq!((t2.entity.xd, t2.entity.yd, t2.entity.zd), (0.1, 0.2, -0.1));
+        // RemoveEntityPacket → Level::remove_entity 置 removed（含 primed_tnts 分支）
+        h.handle_remove_entity(Some(&mut level), &RemoveEntityPacket { entity_id: 900 });
+        assert!(level.primed_tnts[0].entity.removed);
+        assert!(!level.primed_tnts[1].entity.removed);
     }
 
     #[test]

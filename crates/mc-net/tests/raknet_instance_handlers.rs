@@ -5,11 +5,11 @@ use mc_core::random::Random;
 use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, PacketSink};
 use mc_net::net_event_callback::NetEventCallback;
 use mc_net::packet::{
-    adventure_flags, player_action, ready, AddItemEntityPacket, AddMobPacket, AddPlayerPacket,
-    AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket, DropItemPacket,
-    EntityEventPacket, ExplodePacket, HurtArmorPacket, LevelEventPacket, LoginPacket,
-    LoginStatusPacket, MessagePacket, MoveEntityPacketPosRot, MovePlayerPacket, Packet,
-    PlayerActionPacket, PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket,
+    adventure_flags, player_action, ready, AddEntityPacket, AddItemEntityPacket, AddMobPacket,
+    AddPlayerPacket, AdventureSettingsPacket, AnimatePacket, ChatPacket, ChunkDataPacket,
+    DropItemPacket, EntityEventPacket, ExplodePacket, HurtArmorPacket, LevelEventPacket,
+    LoginPacket, LoginStatusPacket, MessagePacket, MoveEntityPacketPosRot, MovePlayerPacket,
+    Packet, PlayerActionPacket, PlayerArmorEquipmentPacket, PlayerEquipmentPacket, ReadyPacket,
     RemoveBlockPacket, RemoveEntityPacket, RemovePlayerPacket, RequestChunkPacket, RespawnPacket,
     SendInventoryPacket, SetEntityDataPacket, SetEntityMotionPacket, SetHealthPacket,
     SetSpawnPositionPacket, SetTimePacket, SignUpdatePacket, StartGamePacket, TakeItemEntityPacket,
@@ -4354,4 +4354,125 @@ fn server_explode_broadcast_clears_client_blocks_after_login() {
         server_level.get_tile(2, 64, 2)
     );
     assert!(client_level.item_entities.is_empty(), "客户端不落物");
+}
+
+#[test]
+fn server_primed_tnt_add_entity_and_remove_entity_reach_client_after_login() {
+    let mut server_peer = UdpRakPeer::new(1001);
+    let mut server_inst = RakNetInstance::new();
+    assert!(server_inst.host("srv", 0, 4, &mut server_peer));
+    let port = server_peer.local_port().expect("server port");
+
+    let mut client_peer = UdpRakPeer::new(2002);
+    let mut client_inst = RakNetInstance::new();
+    assert!(client_inst.connect("127.0.0.1", port as i32, &mut client_peer));
+
+    let mut handler = ClientSideNetworkHandler::new();
+    let mut sink = VecSink::default();
+    let mut server_level = Level::new();
+    let mut server_handler = ServerSideNetworkHandler::new();
+    server_handler.allow_incoming_connections(true);
+    let mut server_sink = VecServerSink::default();
+
+    // 登录
+    let mut logged_in = false;
+    for tick in 0..600u32 {
+        let now = 1000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        for packet in sink.sent.drain(..) {
+            client_inst.send(&packet, &mut client_peer);
+        }
+        {
+            let mut scb = ServerNetworkCallback::new(
+                &mut server_handler,
+                &mut server_sink,
+                Some(&mut server_level),
+            );
+            server_inst.run_events(Some(&mut scb), &mut server_peer, now);
+        }
+        for (guid, packet) in server_sink.to.drain(..) {
+            server_inst.send_to(guid, &packet, &mut server_peer);
+        }
+        if client_inst.is_logged_in {
+            logged_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(logged_in, "client should log in");
+
+    let mut client_level = Level::new();
+    client_level.ensure_chunk(0, 0);
+    client_level.is_client_side = true;
+    // 服务端 entityAdded → AddEntityPacket(type 65)
+    server_inst.send_to(
+        2002,
+        &Packet::AddEntity(AddEntityPacket {
+            entity_id: 9001,
+            type_: 65,
+            x: 8.5,
+            y: 64.5,
+            z: 8.5,
+            ..Default::default()
+        }),
+        &mut server_peer,
+    );
+    let mut applied = false;
+    for tick in 0..400u32 {
+        let now = 30_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level.primed_tnts.len() == 1 {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(applied, "client should add PrimedTnt from AddEntityPacket");
+    let t = &client_level.primed_tnts[0];
+    assert_eq!(t.entity.entity_id, 9001);
+    assert_eq!(t.entity.entity_type, 65);
+    assert_eq!(t.life, 80);
+    assert_eq!((t.entity.x, t.entity.y, t.entity.z), (8.5, 64.5, 8.5));
+
+    // 服务端 entityRemoved → RemoveEntityPacket
+    server_inst.send_to(
+        2002,
+        &Packet::RemoveEntity(RemoveEntityPacket { entity_id: 9001 }),
+        &mut server_peer,
+    );
+    let mut removed = false;
+    for tick in 0..400u32 {
+        let now = 50_000 + tick as u64 * 10;
+        client_peer.update(now as u32);
+        server_peer.update(now as u32);
+        {
+            let mut cb = ClientNetworkCallback::new(&mut handler, &mut sink, "Me");
+            cb.level = Some(&mut client_level);
+            client_inst.run_events(Some(&mut cb), &mut client_peer, now);
+        }
+        if client_level
+            .primed_tnts
+            .first()
+            .is_some_and(|t| t.entity.removed)
+        {
+            removed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        removed,
+        "client should remove PrimedTnt on RemoveEntityPacket"
+    );
 }

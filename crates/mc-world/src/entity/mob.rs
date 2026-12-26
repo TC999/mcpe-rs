@@ -65,8 +65,10 @@ pub mod entity_event {
 
 /// 死亡掉落/击杀分/实体生成钩子（源 dropDeathLoot/spawnAtLocation/awardKillScore）。
 pub trait MobLevel {
-    /// 源 spawnAtLocation(item, yOffs)。
-    fn spawn_at_location(&mut self, item_id: i32, count: i32, aux: i32);
+    /// 源 `Entity::spawnAtLocation(resource, count, yOffs)`（Entity.cpp:899-917）：
+    /// 在实体自身坐标 `(x, y + yOffs, z)` 生成 `ItemEntity`（`throwTime = 10`）。
+    /// Rust 由调用方传入实体坐标（源 `Entity` 的 `this->x/y/z`）。
+    fn spawn_at_location(&mut self, x: f32, y: f32, z: f32, item_id: i32, count: i32, aux: i32);
     /// 源 awardKillScore(victim, score)。
     fn award_kill_score(&mut self, victim_id: i32, score: i32);
     /// 源 `Level::broadcastEntityEvent(Entity* e, char event)`（HURT/DEATH 事件）。
@@ -82,7 +84,16 @@ pub trait MobLevel {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoMobLevel;
 impl MobLevel for NoMobLevel {
-    fn spawn_at_location(&mut self, _item_id: i32, _count: i32, _aux: i32) {}
+    fn spawn_at_location(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _z: f32,
+        _item_id: i32,
+        _count: i32,
+        _aux: i32,
+    ) {
+    }
     fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
     fn broadcast_entity_event(&mut self, _entity_id: i32, _event: i32) {}
     fn play_sound(&mut self, _name: &str) {}
@@ -98,7 +109,16 @@ impl MobLevel for NoMobLevel {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ClientSideMobLevel;
 impl MobLevel for ClientSideMobLevel {
-    fn spawn_at_location(&mut self, _item_id: i32, _count: i32, _aux: i32) {}
+    fn spawn_at_location(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _z: f32,
+        _item_id: i32,
+        _count: i32,
+        _aux: i32,
+    ) {
+    }
     fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
     fn broadcast_entity_event(&mut self, _entity_id: i32, _event: i32) {}
     fn play_sound(&mut self, _name: &str) {}
@@ -365,6 +385,7 @@ impl Mob {
     }
 
     /// 源 die(source)（:487-497）。
+    /// 子类 `Zombie::die` 覆写（Zombie.cpp:109-116）：`super::die(source)` 后非客户端再判羽毛掉落。
     pub fn die(&mut self, has_source: bool, level: &mut impl MobLevel) {
         if self.death_score > 0 && has_source {
             level.award_kill_score(0, self.death_score);
@@ -373,24 +394,36 @@ impl Mob {
             // 非 baby（基类 false）
             self.drop_death_loot(level);
             level.broadcast_entity_event(self.entity.entity_id, entity_event::DEATH);
-        }
-    }
-
-    /// 源 dropDeathLoot()（:499-507）。
-    pub fn drop_death_loot(&mut self, level: &mut impl MobLevel) {
-        let loot = self.death_loot();
-        if loot > 0 {
-            let mut rng = Random::new(0);
-            let count = rng.next_int_bounded(3);
-            for _ in 0..count {
-                level.spawn_at_location(loot, 1, 0);
+            if self.entity.entity_type == kinds::mob_types::ZOMBIE {
+                // 源 Zombie::die 的 random 为 Mob::random 成员（本实体的 random）
+                let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+                self.zombie_die_feather_drop(level, &mut rng);
+                self.random = rng;
             }
         }
     }
 
-    /// 源 getDeathLoot() 基类（:509-512）。
+    /// 源 dropDeathLoot()（:499-507）+ 子类覆写分发（`KindExtras.drop`，PORT-WORLD-039 数据）。
+    /// `random` 为源 `Mob::random` 成员 → Rust `self.random`（取代早期 `Random::new(0)` 占位）。
+    pub fn drop_death_loot(&mut self, level: &mut impl MobLevel) {
+        let loot = self.death_loot();
+        let pattern = kinds::extras_for(self.entity.entity_type)
+            .map(|e| e.drop)
+            .unwrap_or(kinds::DropPattern::Default);
+        let mut out: Vec<(i32, i32)> = Vec::new();
+        let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+        kinds::roll_death_loot(&pattern, loot, &mut rng, &mut out);
+        self.random = rng;
+        for (item, count) in out {
+            level.spawn_at_location(self.entity.x, self.entity.y, self.entity.z, item, count, 0);
+        }
+    }
+
+    /// 源 getDeathLoot() 基类（:509-512）+ 子类覆写（`KindBehavior.death_loot` 快照，PORT-WORLD-039）。
     pub fn death_loot(&self) -> i32 {
-        0
+        kinds::behavior_for(self.entity.entity_type)
+            .map(|b| b.death_loot)
+            .unwrap_or(0)
     }
 
     /// 源 causeFallDamage(distance)（:541-556）。

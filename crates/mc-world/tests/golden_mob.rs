@@ -7,7 +7,7 @@ use mc_world::entity::{EntityIdCounter, EntityLevel, TOTAL_AIR_SUPPLY};
 /// 记录型 MobLevel。
 struct RecMobLevel {
     hurt_calls: Vec<i32>,
-    spawns: Vec<(i32, i32, i32)>,
+    spawns: Vec<(f32, f32, f32, i32, i32, i32)>,
     kill_scores: Vec<i32>,
     events: Vec<i32>,
     sounds: Vec<String>,
@@ -38,8 +38,8 @@ impl EntityLevel for RecMobLevel {
 }
 
 impl MobLevel for RecMobLevel {
-    fn spawn_at_location(&mut self, item_id: i32, count: i32, aux: i32) {
-        self.spawns.push((item_id, count, aux));
+    fn spawn_at_location(&mut self, x: f32, y: f32, z: f32, item_id: i32, count: i32, aux: i32) {
+        self.spawns.push((x, y, z, item_id, count, aux));
     }
     fn award_kill_score(&mut self, _victim_id: i32, score: i32) {
         self.kill_scores.push(score);

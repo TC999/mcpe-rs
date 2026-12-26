@@ -181,7 +181,14 @@ impl Mob {
     ) -> bool {
         if random.next_int_bounded(4) == 0 {
             let count = random.next_int_bounded(1) + 1;
-            level.spawn_at_location(FEATHER_ID, count, 0);
+            level.spawn_at_location(
+                self.entity.x,
+                self.entity.y,
+                self.entity.z,
+                FEATHER_ID,
+                count,
+                0,
+            );
             return true;
         }
         false
@@ -518,6 +525,20 @@ pub fn behavior_for(entity_type: i32) -> Option<&'static KindBehavior> {
         mob_types::COW => Some(&COW_BEHAVIOR),
         mob_types::CHICKEN => Some(&CHICKEN_BEHAVIOR),
         mob_types::SHEEP => Some(&SHEEP_BEHAVIOR),
+        _ => None,
+    }
+}
+
+/// 按 `entity_type` 返回子类附加覆写（`KindExtras`，`dropDeathLoot` 模式等）；
+/// `None` = 未登记/基类（调用方使用 `DropPattern::Default`）。
+pub fn extras_for(entity_type: i32) -> Option<&'static KindExtras> {
+    match entity_type {
+        mob_types::SKELETON => Some(&SKELETON_EXTRAS),
+        mob_types::SPIDER => Some(&SPIDER_EXTRAS),
+        mob_types::PIG_ZOMBIE => Some(&PIG_ZOMBIE_EXTRAS),
+        mob_types::COW => Some(&COW_EXTRAS),
+        mob_types::CHICKEN => Some(&CHICKEN_EXTRAS),
+        mob_types::SHEEP => Some(&SHEEP_EXTRAS),
         _ => None,
     }
 }

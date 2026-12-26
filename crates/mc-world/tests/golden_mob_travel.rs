@@ -55,7 +55,7 @@ impl EntityLevel for EmptyLevel {
     fn hurt(&mut self, _damage: i32) {}
 }
 impl MobLevel for EmptyLevel {
-    fn spawn_at_location(&mut self, _i: i32, _c: i32, _a: i32) {}
+    fn spawn_at_location(&mut self, _x: f32, _y: f32, _z: f32, _i: i32, _c: i32, _a: i32) {}
     fn award_kill_score(&mut self, _v: i32, _s: i32) {}
     fn broadcast_entity_event(&mut self, _id: i32, _e: i32) {}
     fn play_sound(&mut self, _n: &str) {}

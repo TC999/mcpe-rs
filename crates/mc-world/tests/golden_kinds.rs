@@ -10,11 +10,11 @@ use mc_world::entity::EntityIdCounter;
 
 #[derive(Default)]
 struct RecLevel {
-    spawns: Vec<(i32, i32, i32)>,
+    spawns: Vec<(f32, f32, f32, i32, i32, i32)>,
 }
 impl MobLevel for RecLevel {
-    fn spawn_at_location(&mut self, i: i32, c: i32, a: i32) {
-        self.spawns.push((i, c, a));
+    fn spawn_at_location(&mut self, x: f32, y: f32, z: f32, i: i32, c: i32, a: i32) {
+        self.spawns.push((x, y, z, i, c, a));
     }
     fn award_kill_score(&mut self, _v: i32, _s: i32) {}
     fn broadcast_entity_event(&mut self, _id: i32, _e: i32) {}
@@ -336,4 +336,97 @@ fn creeper_header_constants() {
     let (swell_dir, max_swell) = mc_world::entity::mob::kinds::CREEPER_HEADER_CONSTANTS;
     assert_eq!(swell_dir, 16);
     assert_eq!(max_swell, 30);
+}
+
+/// PORT-NET-090：`Mob::die` → `dropDeathLoot` 接线（`KindExtras.drop` 模式 + `Mob::random` 逐字对拍）。
+#[test]
+fn die_drops_kind_loot_matching_patterns_and_uses_mob_random() {
+    type SpawnFn = fn(&EntityIdCounter, &mut Random) -> Mob;
+    let cases: [(SpawnFn, DropPattern, i32); 5] = [
+        (
+            spawn_skeleton,
+            DropPattern::SkeletonArrowsBones,
+            SKELETON_BEHAVIOR.death_loot,
+        ),
+        (spawn_cow, DropPattern::CowLeatherBeef, 0),
+        (spawn_chicken, DropPattern::ChickenFeatherMeat, 0),
+        (spawn_pig_zombie, DropPattern::PigZombieGold, 0),
+        (spawn_pig, DropPattern::Default, PIG_BEHAVIOR.death_loot),
+    ];
+    for (spawn, pattern, death_loot) in cases {
+        let mut saw_drop = false;
+        for seed in 0..24i64 {
+            let c = EntityIdCounter::new();
+            let mut spawn_rng = Random::new(1);
+            let mut mob = spawn(&c, &mut spawn_rng);
+            mob.random = Random::new(seed);
+            mob.entity.set_pos(2.5, 64.0, 3.5);
+            let mut level = RecLevel::default();
+            mob.die(false, &mut level);
+            let mut expect_rng = Random::new(seed);
+            let mut expected = Vec::new();
+            roll_death_loot(&pattern, death_loot, &mut expect_rng, &mut expected);
+            let want: Vec<(f32, f32, f32, i32, i32, i32)> = expected
+                .iter()
+                .map(|(item, count)| (2.5, 64.0, 3.5, *item, *count, 0))
+                .collect();
+            assert_eq!(level.spawns, want, "pattern={pattern:?} seed={seed}");
+            if !want.is_empty() {
+                saw_drop = true;
+            }
+        }
+        assert!(saw_drop, "pattern={pattern:?} 24 个 seed 内应有掉落");
+    }
+}
+
+/// 源 Zombie::die（Zombie.cpp:109-116）：`super::die` 后非客户端 `random.nextInt(4)==0` 掉羽毛。
+#[test]
+fn zombie_die_feather_uses_mob_random_and_entity_position() {
+    let mut saw_drop = false;
+    for seed in 0..24i64 {
+        let mut z = spawn_with(spawn_zombie);
+        z.random = Random::new(seed);
+        z.entity.set_pos(1.5, 64.0, 2.5);
+        let mut level = RecLevel::default();
+        z.die(false, &mut level);
+        let mut expect_rng = Random::new(seed);
+        let want: Vec<(f32, f32, f32, i32, i32, i32)> = if expect_rng.next_int_bounded(4) == 0 {
+            let count = expect_rng.next_int_bounded(1) + 1;
+            vec![(1.5, 64.0, 2.5, FEATHER_ID, count, 0)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(level.spawns, want, "seed={seed}");
+        if !want.is_empty() {
+            saw_drop = true;
+        }
+    }
+    assert!(saw_drop, "24 个 seed 内应出现羽毛掉落");
+}
+
+/// 客户端侧 `die` 不触发掉落（源 `!level->isClientSide` 守卫）。
+#[test]
+fn client_side_die_does_not_drop_loot() {
+    let c = EntityIdCounter::new();
+    let mut spawn_rng = Random::new(1);
+    let mut pig = spawn_pig(&c, &mut spawn_rng);
+    pig.random = Random::new(123);
+    // 使用 is_client_side=true 的记录实现：改造一个自定义 impl
+    struct ClientRec {
+        spawns: Vec<(f32, f32, f32, i32, i32, i32)>,
+    }
+    impl MobLevel for ClientRec {
+        fn spawn_at_location(&mut self, x: f32, y: f32, z: f32, i: i32, c: i32, a: i32) {
+            self.spawns.push((x, y, z, i, c, a));
+        }
+        fn award_kill_score(&mut self, _v: i32, _s: i32) {}
+        fn broadcast_entity_event(&mut self, _id: i32, _e: i32) {}
+        fn play_sound(&mut self, _n: &str) {}
+        fn is_client_side(&self) -> bool {
+            true
+        }
+    }
+    let mut client = ClientRec { spawns: Vec::new() };
+    pig.die(false, &mut client);
+    assert!(client.spawns.is_empty(), "客户端 die 无掉落");
 }

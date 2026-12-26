@@ -19,7 +19,7 @@ struct RecLevel {
     spawns: Vec<(i32, i32, i32)>,
 }
 impl MobLevel for RecLevel {
-    fn spawn_at_location(&mut self, i: i32, c: i32, a: i32) {
+    fn spawn_at_location(&mut self, _x: f32, _y: f32, _z: f32, i: i32, c: i32, a: i32) {
         self.spawns.push((i, c, a));
     }
     fn award_kill_score(&mut self, _v: i32, _s: i32) {}

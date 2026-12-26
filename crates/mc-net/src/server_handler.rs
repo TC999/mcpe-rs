@@ -46,14 +46,16 @@ pub trait ServerPacketSink {
 /// - `broadcast_entity_event(entity_id, event)`：源 `Level::broadcastEntityEvent(Entity* e, char event)`
 ///   （Level.cpp:2064-2069）→ `raknetInstance->send(EntityEventPacket(e->entityId, eventId))` 广播给所有客户端；
 ///   `entity_id` 由 `Mob::hurt` / `Mob::die` 传入 `self.entity.entity_id`（爆炸等多实体场景各自广播）；
-/// - `spawn_at_location`：源 `Entity::spawnAtLocation`（Entity.cpp:899-917）→ 收集请求，
-///   由 handler 在实体坐标生成 `ItemEntity`（`throwTime = 10`）并加入 Level；
+/// - `spawn_at_location(x, y, z, item, count, aux)`：源 `Entity::spawnAtLocation(resource, count, yOffs)`
+///   （Entity.cpp:899-917）→ 以实体坐标 `(x, y, z)` 收集请求，由 handler 生成 `ItemEntity`
+///   （`throwTime = 10`）并加入 Level（爆炸等多实体场景各实体坐标不同，故坐标随请求携带）；
 /// - `award_kill_score`：源 `Mob::die(NULL)` 中 source == NULL 不调用 → no-op；
 /// - `play_sound`：服务端 `Level` 的 `LevelListener::playSound` 默认空（ServerSideNetworkHandler
 ///   未覆写）→ no-op。
 struct ServerMobLevel<'a> {
     sink: &'a mut dyn ServerPacketSink,
-    spawns: Vec<(i32, i32, i32)>,
+    /// (x, y, z, item_id, count, aux)
+    spawns: Vec<(f32, f32, f32, i32, i32, i32)>,
 }
 
 impl<'a> ServerMobLevel<'a> {
@@ -66,8 +68,8 @@ impl<'a> ServerMobLevel<'a> {
 }
 
 impl MobLevel for ServerMobLevel<'_> {
-    fn spawn_at_location(&mut self, item_id: i32, count: i32, aux: i32) {
-        self.spawns.push((item_id, count, aux));
+    fn spawn_at_location(&mut self, x: f32, y: f32, z: f32, item_id: i32, count: i32, aux: i32) {
+        self.spawns.push((x, y, z, item_id, count, aux));
     }
 
     fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
@@ -207,8 +209,10 @@ impl ServerSideNetworkHandler {
     /// 差异登记：
     /// - 世界侧由 mc-world `Level::explode` 执行（`!isClientSide` 守卫 → 客户端侧返回 `None` → 不广播）；
     /// - `MobLevel` 副作用经 `ServerMobLevel`（HURT/DEATH → `EntityEventPacket` 广播，`entity_id` 由
-    ///   `Mob::hurt` / `Mob::die` 传入）；`spawn_at_location` 收集后忽略——当前 `Mob::death_loot()` 恒 0，
-    ///   无实际掉落（PORT-WORLD-039 数据未接线到 die，既有差异）；`play_sound` 服务端无监听者 → no-op；
+    ///   `Mob::hurt` / `Mob::die` 传入）；`spawn_at_location` 收集的掉落按实体坐标 `spawn_item` 落盘
+    ///   （`throw_time = 10`，PORT-NET-090）；`play_sound` 服务端无监听者 → no-op；
+    /// - 掉落落盘在 `finalize_explosion` 之后（源 `spawnAtLocation` 在 hurt 内即时 `addEntity`）→
+    ///   item entity 的创建顺序相对 `spawn_resources` 方块掉落靠后（entity_id 顺序差异登记）；
     /// - `source` 以 `Option<ExplosionSource>` 表达（源 `Entity*`，PORT-NET-088）。
     #[allow(clippy::too_many_arguments)]
     pub fn explode(
@@ -226,12 +230,17 @@ impl ServerSideNetworkHandler {
         let Some(level) = level else {
             return;
         };
-        let to_blow = {
+        let (to_blow, spawns) = {
             let mut mob_level = ServerMobLevel::new(sink);
-            match level.explode(source, x, y, z, r, fire, &mut mob_level, random) {
-                Some(v) => v,
-                None => return,
-            }
+            let to_blow = level.explode(source, x, y, z, r, fire, &mut mob_level, random);
+            (to_blow, mob_level.spawns)
+        };
+        for (sx, sy, sz, item_id, count, aux) in spawns {
+            let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
+            level.item_entities[item_idx].throw_time = 10;
+        }
+        let Some(to_blow) = to_blow else {
+            return;
         };
         let to_blow = to_blow
             .into_iter()
@@ -822,15 +831,37 @@ impl ServerSideNetworkHandler {
                     match target {
                         Target::Player(ti) => {
                             let mut target_p = level.entities[ti].clone();
-                            let mut ml = ServerMobLevel::new(sink);
-                            target_p.hurt(attack_dmg, false, Difficulty::Normal, &mut ml, random);
+                            let spawns = {
+                                let mut ml = ServerMobLevel::new(sink);
+                                target_p.hurt(
+                                    attack_dmg,
+                                    false,
+                                    Difficulty::Normal,
+                                    &mut ml,
+                                    random,
+                                );
+                                ml.spawns
+                            };
                             level.entities[ti] = target_p;
+                            for (sx, sy, sz, item_id, count, aux) in spawns {
+                                let item_idx =
+                                    level.spawn_item(sx, sy, sz, item_id, count, aux, random);
+                                level.item_entities[item_idx].throw_time = 10;
+                            }
                         }
                         Target::Mob(mi) => {
                             let mut m = level.mobs[mi].clone();
-                            let mut ml = ServerMobLevel::new(sink);
-                            m.hurt_base(attack_dmg, Some((ax, az)), &mut ml, random);
+                            let spawns = {
+                                let mut ml = ServerMobLevel::new(sink);
+                                m.hurt_base(attack_dmg, Some((ax, az)), &mut ml, random);
+                                ml.spawns
+                            };
                             level.mobs[mi] = m;
+                            for (sx, sy, sz, item_id, count, aux) in spawns {
+                                let item_idx =
+                                    level.spawn_item(sx, sy, sz, item_id, count, aux, random);
+                                level.item_entities[item_idx].throw_time = 10;
+                            }
                         }
                         Target::Item(ii) => {
                             level.item_entities[ii].entity.hurt(attack_dmg);
@@ -1133,8 +1164,8 @@ impl ServerSideNetworkHandler {
     ///   `Player::hurt(diff, false, Difficulty::Normal, &mut ServerMobLevel, random)`；
     ///   服务端 hurt 链的广播经 `ServerMobLevel` → `send_all(EntityEventPacket)`；
     /// - `p->heal(-diff)`：源继承 `Mob::heal` → Rust `mob.heal(-diff)`；
-    /// - `spawn_at_location`：收集后按玩家坐标 `spawn_item` 落盘并设 `throw_time = 10`
-    ///   （当前 `death_loot()` 恒 0 → 实际无掉落，差异同 PORT-WORLD-039）。
+    /// - `spawn_at_location`：收集后按实体坐标 `spawn_item` 落盘并设 `throw_time = 10`
+    ///   （掉落数据见 PORT-WORLD-039，PORT-NET-090 已接线）。
     ///
     /// 差异登记：
     /// - 源未检查 `level` 为空（直接循环 `level->players`，NULL 为 UB）；Rust `level?` 安全 no-op；
@@ -1160,18 +1191,13 @@ impl ServerSideNetworkHandler {
         }
         let diff = packet.health - SetHealthPacket::HEALTH_MODIFY_OFFSET;
         if diff > 0 {
-            let pos = (
-                level.entities[idx].mob.entity.x,
-                level.entities[idx].mob.entity.y,
-                level.entities[idx].mob.entity.z,
-            );
             let spawns = {
                 let mut mob_level = ServerMobLevel::new(sink);
                 level.entities[idx].hurt(diff, false, Difficulty::Normal, &mut mob_level, random);
                 mob_level.spawns
             };
-            for (item_id, count, aux) in spawns {
-                let item_idx = level.spawn_item(pos.0, pos.1, pos.2, item_id, count, aux, random);
+            for (sx, sy, sz, item_id, count, aux) in spawns {
+                let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
                 level.item_entities[item_idx].throw_time = 10;
             }
         } else if diff < 0 {
@@ -1267,18 +1293,13 @@ impl ServerSideNetworkHandler {
             .position(|p| p.mob.entity.entity_id == packet.entity_id)
         {
             let mut player = level.entities[idx].clone();
-            let pos = (
-                player.mob.entity.x,
-                player.mob.entity.y,
-                player.mob.entity.z,
-            );
             let spawns = {
                 let mut mob_level = ServerMobLevel::new(sink);
                 player.handle_entity_event(event_id, &mut mob_level, random);
                 mob_level.spawns
             };
-            for (item_id, count, aux) in spawns {
-                let item_idx = level.spawn_item(pos.0, pos.1, pos.2, item_id, count, aux, random);
+            for (sx, sy, sz, item_id, count, aux) in spawns {
+                let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
                 level.item_entities[item_idx].throw_time = 10;
             }
             level.entities[idx] = player;
@@ -1290,14 +1311,13 @@ impl ServerSideNetworkHandler {
             .position(|m| m.entity.entity_id == packet.entity_id)
         {
             let mut mob = level.mobs[idx].clone();
-            let pos = (mob.entity.x, mob.entity.y, mob.entity.z);
             let spawns = {
                 let mut mob_level = ServerMobLevel::new(sink);
                 mob.handle_entity_event(event_id, &mut mob_level, random);
                 mob_level.spawns
             };
-            for (item_id, count, aux) in spawns {
-                let item_idx = level.spawn_item(pos.0, pos.1, pos.2, item_id, count, aux, random);
+            for (sx, sy, sz, item_id, count, aux) in spawns {
+                let item_idx = level.spawn_item(sx, sy, sz, item_id, count, aux, random);
                 level.item_entities[item_idx].throw_time = 10;
             }
             level.mobs[idx] = mob;
@@ -2853,11 +2873,11 @@ mod tests {
         let mut sink = RecordSink::new();
         {
             let mut mob_level = ServerMobLevel::new(&mut sink);
-            mob_level.spawn_at_location(264, 2, 5);
+            mob_level.spawn_at_location(1.5, 64.0, 2.5, 264, 2, 5);
             mob_level.award_kill_score(77, 10);
             mob_level.broadcast_entity_event(77, 3);
             mob_level.play_sound("random.hurt");
-            assert_eq!(mob_level.spawns, vec![(264, 2, 5)]);
+            assert_eq!(mob_level.spawns, vec![(1.5, 64.0, 2.5, 264, 2, 5)]);
             assert!(!mob_level.is_client_side());
         }
         assert_eq!(
@@ -4274,5 +4294,65 @@ mod tests {
             &mut rng,
         );
         assert!(sink_c.all.is_empty(), "客户端侧不广播");
+    }
+
+    #[test]
+    fn handle_entity_event_mob_death_drops_loot_at_entity_position() {
+        use mc_world::entity::mob::entity_event;
+        use mc_world::entity::mob::kinds::{roll_death_loot, spawn_pig, DropPattern, PIG_BEHAVIOR};
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut spawn_rng = Random::new(7);
+        let mut pig = spawn_pig(&EntityIdCounter::new(), &mut spawn_rng);
+        pig.entity.entity_id = 202;
+        pig.entity.set_pos(2.5, 64.0, 3.5);
+        // 选一个会产生 porkchop 掉落的 Mob::random seed
+        let seed = (0..64i64)
+            .find(|s| {
+                let mut r = Random::new(*s);
+                let mut out = Vec::new();
+                roll_death_loot(
+                    &DropPattern::Default,
+                    PIG_BEHAVIOR.death_loot,
+                    &mut r,
+                    &mut out,
+                );
+                !out.is_empty()
+            })
+            .expect("seed with porkchop drop");
+        pig.random = Random::new(seed);
+        level.add_mob(pig);
+        let mut sink = RecordSink::new();
+        let mut rng = Random::new(0);
+        h.handle_entity_event(
+            Some(&mut level),
+            7,
+            &EntityEventPacket {
+                entity_id: 202,
+                event_id: entity_event::DEATH as u8,
+            },
+            &mut sink,
+            &mut rng,
+        );
+        let mut expect_rng = Random::new(seed);
+        let mut expected = Vec::new();
+        roll_death_loot(
+            &DropPattern::Default,
+            PIG_BEHAVIOR.death_loot,
+            &mut expect_rng,
+            &mut expected,
+        );
+        assert_eq!(level.item_entities.len(), expected.len());
+        for (i, (item, count)) in expected.iter().enumerate() {
+            let it = &level.item_entities[i];
+            assert_eq!(it.item.id, *item);
+            assert_eq!(it.item.count, *count);
+            assert_eq!((it.entity.x, it.entity.y, it.entity.z), (2.5, 64.0, 3.5));
+            assert_eq!(it.throw_time, 10);
+        }
+        assert!(sink.all.iter().any(|p| matches!(
+            p,
+            Packet::EntityEvent(e) if e.entity_id == 202 && e.event_id == entity_event::DEATH as u8
+        )));
     }
 }

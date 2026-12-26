@@ -1233,6 +1233,31 @@ impl ServerSideNetworkHandler {
                 return;
             }
         }
+        // 源 `if (t && t->use(level, x, y, z, player)) return;`：活板门（96）/栅栏门（107）的 Tile::use（PORT-NET-101）
+        if tile_id == mc_world::tile_use::TRAPDOOR_ID as i32
+            || tile_id == mc_world::tile_use::FENCE_GATE_ID as i32
+        {
+            let y_rot = level.entities[idx].mob.entity.y_rot;
+            let (handled, changed, play_sound) =
+                mc_world::tile_use::use_tile(level, x, y, z, y_rot);
+            if handled {
+                if let Some((cx, cy, cz)) = changed {
+                    self.tile_changed(level, cx, cy, cz, sink);
+                }
+                if play_sound {
+                    self.level_event(
+                        Some(level.entities[idx].owner),
+                        mc_world::tile_door::SOUND_OPEN_DOOR,
+                        x,
+                        y,
+                        z,
+                        0,
+                        sink,
+                    );
+                }
+                return;
+            }
+        }
         if packet.item.is_null() {
             return;
         }
@@ -5448,5 +5473,109 @@ mod tests {
         assert_eq!(level.get_data(4, 64, 4), 0);
         assert!(sink.all.is_empty());
         assert!(sink.except.is_empty());
+    }
+
+    #[test]
+    fn server_use_item_on_trapdoor_and_fence_gate_broadcasts() {
+        let mut h = ServerSideNetworkHandler::new();
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let mut p = make_player(11, "Alex");
+        p.mob.entity.entity_id = 50;
+        p.owner = 0x7777;
+        p.mob.entity.y_rot = 180.0;
+        level.add_player(p);
+        level.set_tile_and_data(4, 64, 4, mc_world::tile_use::TRAPDOOR_ID as i32, 2);
+        level.set_tile_and_data(5, 64, 4, mc_world::tile_use::FENCE_GATE_ID as i32, 0);
+        let pkt = UseItemPacket {
+            x: 4,
+            y: 64,
+            z: 4,
+            face: 1,
+            click_x: 0.5,
+            click_y: 0.5,
+            click_z: 0.5,
+            entity_id: 50,
+            item_id: 0,
+            item_data: 0,
+            item: ItemInstance::null(),
+        };
+        let mut sink = RecordSink::new();
+        // 活板门：dir2 closed → 2|4 = 6；UpdateBlock + LevelEvent(1003) except owner
+        h.handle_use_item(
+            Some(&mut level),
+            &pkt,
+            false,
+            &mut Random::new(0),
+            &mut sink,
+        );
+        assert_eq!(level.get_data(4, 64, 4), 6);
+        assert_eq!(sink.all.len(), 1);
+        match &sink.all[0] {
+            Packet::UpdateBlock(u) => {
+                assert_eq!(
+                    (u.x, u.z, u.y, u.block_id, u.block_data),
+                    (4, 4, 64, mc_world::tile_use::TRAPDOOR_ID, 6)
+                );
+            }
+            other => panic!("expected UpdateBlock, got {other:?}"),
+        }
+        assert_eq!(sink.except.len(), 1);
+        assert_eq!(sink.except[0].0, 0x7777);
+        match &sink.except[0].1 {
+            Packet::LevelEvent(e) => {
+                assert_eq!((e.event_id, e.x, e.y, e.z, e.data), (1003, 4, 64, 4, 0));
+            }
+            other => panic!("expected LevelEvent, got {other:?}"),
+        }
+        // 栅栏门：yRot 180 → dir=2；原方向 0 == (2+2)%4 → data=2|4=6
+        sink.all.clear();
+        sink.except.clear();
+        h.handle_use_item(
+            Some(&mut level),
+            &UseItemPacket {
+                x: 5,
+                ..pkt.clone()
+            },
+            false,
+            &mut Random::new(0),
+            &mut sink,
+        );
+        assert_eq!(level.get_data(5, 64, 4), 6);
+        assert_eq!(sink.all.len(), 1);
+        match &sink.all[0] {
+            Packet::UpdateBlock(u) => {
+                assert_eq!(
+                    (u.x, u.z, u.y, u.block_id, u.block_data),
+                    (5, 4, 64, mc_world::tile_use::FENCE_GATE_ID, 6)
+                );
+            }
+            other => panic!("expected UpdateBlock, got {other:?}"),
+        }
+        match &sink.except[0].1 {
+            Packet::LevelEvent(e) => {
+                assert_eq!((e.event_id, e.x, e.y, e.z, e.data), (1003, 5, 64, 4, 0));
+            }
+            other => panic!("expected LevelEvent, got {other:?}"),
+        }
+        // 再次使用栅栏门 → 关闭（保留方向 2）
+        sink.all.clear();
+        sink.except.clear();
+        h.handle_use_item(
+            Some(&mut level),
+            &UseItemPacket {
+                x: 5,
+                ..pkt.clone()
+            },
+            false,
+            &mut Random::new(0),
+            &mut sink,
+        );
+        assert_eq!(level.get_data(5, 64, 4), 2);
+        match &sink.all[0] {
+            Packet::UpdateBlock(u) => assert_eq!(u.block_data, 2),
+            other => panic!("expected UpdateBlock, got {other:?}"),
+        }
+        assert_eq!(sink.except.len(), 1);
     }
 }

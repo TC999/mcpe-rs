@@ -37,7 +37,7 @@ pub const SHEEP_CLOTH_ID: i32 = 35;
 /// 源 `Sheep::DATA_WOOL_ID`（Sheep.h:25）：char 低 4 位颜色、0x10 剪毛标志。
 pub const DATA_WOOL_ID: i32 = 16;
 /// 源 `Item::shears`（Item.cpp:275 `new ShearsItem(103)`，id = 103 + 256；与 item_table `Shears` 一致）。
-pub const SHEARS_ITEM_ID: i32 = 359;
+pub const SHEARS_ITEM_ID: i32 = crate::tile_drop::ITEM_SHEARS;
 
 /// 子类行为数据表（源各类 get* 覆写的静态快照）。
 #[derive(Debug, Clone, Copy, PartialEq)]

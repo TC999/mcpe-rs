@@ -329,3 +329,35 @@ fn gravel_resource_returns_flint_ten_percent() {
     spawn_resources(&mut level2, TILE_GRAVEL, 4, 64, 4, 0, 1.0, &mut rng2);
     assert_eq!(drops(&level2), vec![(TILE_GRAVEL as i32, 1, 0)]);
 }
+
+/// PORT-NET-097：`tile_drop` 物品 id 与 `item_table` 一致（源 Item 构造 id = 参数+256）。
+#[test]
+fn item_id_constants_match_item_table() {
+    use mc_world::item_table;
+    let cases: &[(i32, &str)] = &[
+        (ITEM_APPLE, "item.apple"),
+        (ITEM_COAL, "item.coal"),
+        (ITEM_EMERALD, "item.emerald"),
+        (ITEM_SEEDS_WHEAT, "item.seeds"),
+        (ITEM_WHEAT, "item.wheat"),
+        (ITEM_DOOR_WOOD, "item.doorWood"),
+        (ITEM_DOOR_IRON, "item.doorIron"),
+        (ITEM_YELLOW_DUST, "item.yellowDust"),
+        (ITEM_DYE_POWDER, "item.dyePowder"),
+        (ITEM_BED, "item.bed"),
+        (ITEM_SHEARS, "item.shears"),
+        (ITEM_MELON, "item.melon"),
+        (ITEM_SEEDS_MELON, "item.seedsMelon"),
+        (ITEM_FLINT, "item.flint"),
+    ];
+    for (id, desc) in cases {
+        let def = item_table::item(*id).unwrap_or_else(|| panic!("missing item {id}"));
+        assert_eq!(def.desc_id, *desc, "id {id}");
+    }
+    assert_eq!(ITEM_SHEARS, 359, "player_destroy shears 分支 id");
+    assert_eq!(
+        mc_world::entity::mob::kinds::SHEARS_ITEM_ID,
+        ITEM_SHEARS,
+        "Sheep::interact 与 tile_drop 共享 shears id"
+    );
+}

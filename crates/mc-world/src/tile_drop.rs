@@ -13,32 +13,34 @@ use crate::level::Level;
 use mc_core::random::Random;
 
 // ---- 物品 id（源 Item.cpp 初始化） ----
-/// 源 `Item::apple`（Item.cpp:172）。
-pub const ITEM_APPLE: i32 = 4;
-/// 源 `Item::coal`（Item.cpp:175）。
-pub const ITEM_COAL: i32 = 7;
-/// 源 `Item::emerald`（Item.cpp:176）。
-pub const ITEM_EMERALD: i32 = 8;
-/// 源 `Item::seeds_wheat`（Item.cpp:207）。
-pub const ITEM_SEEDS_WHEAT: i32 = 39;
-/// 源 `Item::wheat`（Item.cpp:208）。
-pub const ITEM_WHEAT: i32 = 40;
-/// 源 `Item::door_wood`（Item.cpp:242）。
-pub const ITEM_DOOR_WOOD: i32 = 68;
-/// 源 `Item::door_iron`（Item.cpp:248）。
-pub const ITEM_DOOR_IRON: i32 = 74;
-/// 源 `Item::yellowDust`（Item.cpp:266）。
-pub const ITEM_YELLOW_DUST: i32 = 92;
-/// 源 `Item::dye_powder`（Item.cpp:269）。
-pub const ITEM_DYE_POWDER: i32 = 95;
-/// 源 `Item::bed`（Item.cpp:273）。
-pub const ITEM_BED: i32 = 99;
-/// 源 `Item::shears`（Item.cpp:275）。
-pub const ITEM_SHEARS: i32 = 103;
-/// 源 `Item::melon`（Item.cpp:276）。
-pub const ITEM_MELON: i32 = 104;
-/// 源 `Item::seeds_melon`（Item.cpp:277）。
-pub const ITEM_SEEDS_MELON: i32 = 106;
+// 物品 id = 源 `Item::items` 数组下标（源 Item 构造 `id = 参数 + 256`；与 `item_table::item` 一致）。
+// PORT-NET-097：原常量漏 +256（误用 Item.cpp 构造参数），会导致掉落物 id 与物品表/背包不一致。
+/// 源 `Item::apple`（Item.cpp:172；id 260）。
+pub const ITEM_APPLE: i32 = 260;
+/// 源 `Item::coal`（Item.cpp:175；id 263）。
+pub const ITEM_COAL: i32 = 263;
+/// 源 `Item::emerald`（Item.cpp:176；id 264）。
+pub const ITEM_EMERALD: i32 = 264;
+/// 源 `Item::seeds_wheat`（Item.cpp:207；id 295）。
+pub const ITEM_SEEDS_WHEAT: i32 = 295;
+/// 源 `Item::wheat`（Item.cpp:208；id 296）。
+pub const ITEM_WHEAT: i32 = 296;
+/// 源 `Item::door_wood`（Item.cpp:242；id 324）。
+pub const ITEM_DOOR_WOOD: i32 = 324;
+/// 源 `Item::door_iron`（Item.cpp:248；id 330）。
+pub const ITEM_DOOR_IRON: i32 = 330;
+/// 源 `Item::yellowDust`（Item.cpp:266；id 348）。
+pub const ITEM_YELLOW_DUST: i32 = 348;
+/// 源 `Item::dye_powder`（Item.cpp:269；id 351）。
+pub const ITEM_DYE_POWDER: i32 = 351;
+/// 源 `Item::bed`（Item.cpp:273；id 355）。
+pub const ITEM_BED: i32 = 355;
+/// 源 `Item::shears`（Item.cpp:275；id 359）。
+pub const ITEM_SHEARS: i32 = 359;
+/// 源 `Item::melon`（Item.cpp:276；id 360）。
+pub const ITEM_MELON: i32 = 360;
+/// 源 `Item::seeds_melon`（Item.cpp:277；id 362）。
+pub const ITEM_SEEDS_MELON: i32 = 362;
 /// 源 `Item::flint`（Item.cpp:243）。
 pub const ITEM_FLINT: i32 = 318;
 

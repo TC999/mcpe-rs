@@ -127,6 +127,9 @@ pub struct Level {
     pub mob_spawn_tick: i32,
     /// 源 `Level::_randValue`（Level.h:323；构造 42184323，Level.cpp:42）：tickTiles 的 LCG 状态。
     pub rand_value: i32,
+    /// 本 tick `tickTiles` 中 `Tile::tick` 造成的 `set_tile` 变更坐标（源 `setTile` → `tileChanged` 监听；
+    /// PORT-NET-110 由 `ServerLevel::tick` 广播 `UpdateBlock` 后清空）。
+    pub tick_tile_changes: Vec<(i32, i32, i32)>,
     /// 源 Level 的光照更新队列（Level.h:330 _lightUpdates）。
     pub light_updates: Vec<crate::lighting::LightUpdate>,
     /// 源 _maxRecurse（Level.cpp:1790）。
@@ -205,6 +208,7 @@ impl Level {
             spawn_friendlies: true,
             mob_spawn_tick: 0,
             rand_value: RAND_VALUE_INIT,
+            tick_tile_changes: Vec::new(),
             light_updates: Vec::new(),
             max_recurse: 0,
             lights_enabled: true,
@@ -852,7 +856,7 @@ impl Level {
     /// 每区块 20 次 `_randValue = _randValue*3 + _addend` 随机方块刻。
     ///
     /// 差异：未加载区块源 `getChunk` 会懒加载/生成；Rust `get_tile` 返回 0（采样仍发生）。
-    pub fn tick_tiles(&mut self) {
+    pub fn tick_tiles(&mut self) -> Vec<(i32, i32, i32)> {
         let mut chunks: BTreeSet<(i32, i32)> = BTreeSet::new();
         for player in &self.entities {
             let pcx = mc_core::mth::floor(player.mob.entity.x / 16.0);
@@ -865,6 +869,7 @@ impl Level {
                 }
             }
         }
+        let mut changed = Vec::new();
         for (cp_x, cp_z) in chunks {
             let xo = cp_x * 16;
             let zo = cp_z * 16;
@@ -876,10 +881,11 @@ impl Level {
                 let y = (val >> 16) & 127;
                 let id = self.get_tile(xo + x, y, zo + z);
                 if crate::tile_tick::should_tick(id) {
-                    crate::tile_tick::tick_tile(self, id, xo + x, y, zo + z);
+                    changed.extend(crate::tile_tick::tick_tile(self, id, xo + x, y, zo + z));
                 }
             }
         }
+        changed
     }
 
     /// 源 Level::tick（:184-232）的 headless 子集：时间推进 + skyDarken + 计划刻（tickPendingTicks）
@@ -891,8 +897,8 @@ impl Level {
         self.update_sky_darken();
         // 源 :223 `tickPendingTicks(false)`（在光照更新之前）
         self.tick_pending_ticks(false);
-        // 源 `Level::tick` :234 `tickTiles()`（在 tickPendingTicks 之后）。
-        self.tick_tiles();
+        // 源 `Level::tick` :234 `tickTiles()`（在 tickPendingTicks 之后）；变更坐标供 `ServerLevel` 广播。
+        self.tick_tile_changes = self.tick_tiles();
         // 源 Minecraft.cpp:470 每 tick 调 level->updateLights()（最多 500 条/次）
         while self.update_lights() {}
     }

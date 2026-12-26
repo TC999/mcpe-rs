@@ -15,6 +15,7 @@ use mc_world::level::{Level, TICKS_PER_DAY};
 use crate::client_handler::ALL_PLAYERS_SLEEPING;
 use crate::packet::{
     LevelEventPacket, Packet, SetEntityDataPacket, SetHealthPacket, SetTimePacket,
+    UpdateBlockPacket,
 };
 use crate::server_handler::ServerPacketSink;
 use crate::server_player::ServerPlayer;
@@ -153,6 +154,18 @@ impl ServerLevel {
         if (level.time & 255) == 0 {
             sink.send_all(Packet::SetTime(SetTimePacket {
                 time: level.time as i32,
+            }));
+        }
+        // 源 `Tile::tick` 内 `setTile` → `tileChanged` 监听 → `ServerSideNetworkHandler::tileChanged`
+        // → `UpdateBlockPacket` 广播（PORT-NET-110）。Rust 在 `level.tick()` 后统一发送。
+        let tile_changes = std::mem::take(&mut level.tick_tile_changes);
+        for (x, y, z) in tile_changes {
+            sink.send_all(Packet::UpdateBlock(UpdateBlockPacket {
+                x,
+                z,
+                y: (y & 0xff) as u8,
+                block_id: (level.get_tile(x, y, z) & 0xff) as u8,
+                block_data: (level.get_data(x, y, z) & 0xff) as u8,
             }));
         }
         // 源 `Level::tick` 末尾的 `sendEntityData`（Level.cpp:236-244）。
@@ -366,5 +379,47 @@ mod tests {
             .all
             .iter()
             .any(|p| matches!(p, Packet::SetEntityData(_))));
+    }
+
+    #[test]
+    fn tick_broadcasts_tile_changes_from_tick_tiles() {
+        // 找 rand_value 使 tickTiles 第一次采样命中区块 (0,0) 的 (x,z,y)=(0,0,0)：
+        // val = (rand*3 + ADDEND) >> 2；x=val&15, z=(val>>8)&15, y=(val>>16)&127。
+        let addend = mc_world::level::ADDEND;
+        let mut r = 0i32;
+        loop {
+            let v = r.wrapping_mul(3).wrapping_add(addend);
+            let val = v >> 2;
+            if (val & 15) == 0 && ((val >> 8) & 15) == 0 && ((val >> 16) & 127) == 0 {
+                break;
+            }
+            r = r.wrapping_add(1);
+        }
+
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile(0, 0, 0, 74));
+        let counter = EntityIdCounter::new();
+        let mut rng = Random::new(3);
+        let p = Player::new(&counter, &mut rng, false, (0, 64, 0));
+        level.add_player(p);
+        level.rand_value = r;
+
+        let mut server_level = ServerLevel::new();
+        let mut server_players = HashMap::new();
+        let mut sink = RecordSink::default();
+        server_level.tick(&mut level, &mut server_players, &mut sink);
+
+        assert_eq!(level.get_tile(0, 0, 0), 73, "redstone ore lit → unlit");
+        assert!(
+            sink.all.iter().any(|p| matches!(p, Packet::UpdateBlock(u)
+                if u.x == 0 && u.z == 0 && u.y == 0 && u.block_id == 73 && u.block_data == 0)),
+            "UpdateBlock must be broadcast: {:?}",
+            sink.all
+        );
+        assert!(
+            level.tick_tile_changes.is_empty(),
+            "changes cleared after broadcast"
+        );
     }
 }

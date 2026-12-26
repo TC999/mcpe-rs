@@ -43,6 +43,8 @@ pub const ITEM_MELON: i32 = 360;
 pub const ITEM_SEEDS_MELON: i32 = 362;
 /// 源 `Item::flint`（Item.cpp:243）。
 pub const ITEM_FLINT: i32 = 318;
+/// 源 `Item::snowBall`（Item.cpp:250；构造参数 76 → Rust 物品 id = 256 + 76 = 332）。
+pub const ITEM_SNOWBALL: i32 = 332;
 
 // ---- 方块 id（源 Tile::initTiles） ----
 pub const TILE_GRASS: u8 = 2;
@@ -69,6 +71,12 @@ pub const TILE_LIGHT_GEM: u8 = 89;
 pub const TILE_STONE_BRICK_SMOOTH: u8 = 98;
 pub const TILE_MELON: u8 = 103;
 pub const TILE_MELON_STEM: u8 = 105;
+/// 源 `Tile::topSnow`（Tile.cpp:226）。
+pub const TILE_TOP_SNOW: u8 = 78;
+/// 源 `Tile::ice`（Tile.cpp:227）。
+pub const TILE_ICE: u8 = 79;
+/// 源 `Tile::snow`（Tile.cpp:228）。
+pub const TILE_SNOW: u8 = 80;
 pub const TILE_QUARTZ_BLOCK: u8 = 155;
 pub const TILE_LEAVES_CARRIED: u8 = 254;
 
@@ -109,6 +117,10 @@ pub fn resource_count(tile_id: u8, random: &mut Random) -> i32 {
         TILE_LIGHT_GEM => 2 + random.next_int_bounded(3),
         // MelonTile::getResourceCount（MelonTile.cpp:24-26）。
         TILE_MELON => 3 + random.next_int_bounded(5),
+        // SnowTile::getResourceCount（SnowTile.h:26-28）：4。
+        TILE_SNOW => 4,
+        // IceTile/TopSnowTile::getResourceCount（IceTile.h:29-31 / TopSnowTile.h:68-70）：0。
+        TILE_ICE | TILE_TOP_SNOW => 0,
         _ => 1,
     }
 }
@@ -181,6 +193,8 @@ pub fn resource(tile_id: u8, data: i32, random: &mut Random) -> i32 {
         TILE_LAPIS_ORE => ITEM_DYE_POWDER,
         // LeafTile::getResource（LeafTile.h:161-163）。
         TILE_LEAVES | TILE_LEAVES_CARRIED => TILE_SAPLING as i32,
+        // SnowTile/TopSnowTile::getResource（SnowTile.h:22-24 / TopSnowTile.h:64-66）：snowBall。
+        TILE_SNOW | TILE_TOP_SNOW => ITEM_SNOWBALL,
         _ => tile_id as i32,
     }
 }

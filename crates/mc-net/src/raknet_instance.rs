@@ -112,6 +112,12 @@ pub trait RakPeer {
     fn receive(&mut self) -> Option<PeerEvent>;
 
     /// 源 `Send(bitStream, priority, reliability, orderingChannel, guid/systemAddress, broadcast)`。
+    ///
+    /// 语义（源 `RakPeer::Send` 重载）：
+    /// - `Guid(g)` + `broadcast=false`：单播给 g；
+    /// - `Guid(g)` + `broadcast=true`：广播给所有已连接 remote，**排除** g
+    ///   （`ServerSideNetworkHandler::redistributePacket` 用）；
+    /// - `Unassigned` + `broadcast=true`：广播给所有已连接 remote。
     fn send(
         &mut self,
         data: &[u8],
@@ -411,6 +417,21 @@ impl RakNetInstance {
             0,
             SendTarget::Guid(guid),
             false,
+        );
+    }
+
+    /// 源 `ServerSideNetworkHandler::redistributePacket`（:118-124）的传输动作：
+    /// `rakPeer->Send(..., RakNetGUID excludeGuid, true)` 即广播给所有已连接客户端、排除 `guid`。
+    pub fn send_except(&self, guid: u64, packet: &Packet, peer: &mut dyn RakPeer) {
+        let mut bs = BitStream::new();
+        packet.write(&mut bs);
+        peer.send(
+            bs.data(),
+            DEFAULT_PACKET_PRIORITY,
+            DEFAULT_PACKET_RELIABILITY,
+            0,
+            SendTarget::Guid(guid),
+            true,
         );
     }
 

@@ -53,11 +53,17 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
    - 可靠性层（Reliable/ReliableOrdered、ACK/NACK、分片、序号）；
    - `RakPeer` trait 的真实实现。
 3. **阶段 3**：接入平台 UDP 套接字与游戏主循环（`runEvents` 周期调用、发送队列、时钟源）。
+4. **阶段 4（PORT-NET-103+）**：把已验证的联机闭环装进真实进程，分三小步：
+   - **4a（PORT-NET-103，已完成）**：`mc-server` 的 `NetServer` 网络主循环
+     （`UdpRakPeer::update` → `RakNetInstance::run_events` → 发送队列 flush）+ `mcpe-rs-server` 入口；
+   - **4b（待开卡）**：服务端世界加载/生成与 ServerPlayer 生命周期（`LevelSource`/区块生成）；
+   - **4c（待开卡）**：客户端联机接入（mc-client 连接/StartGame/ChunkData 应用到 Level）。
 
 ## 后果
 
 - 不新增任何 crate 依赖；`rust-raknet` / `tokio` 不进入白名单。
-- 本阶段传输层只能通过 `RakPeer` 的内存实现（`FakePeer`）测试；真实联机需等阶段 2/3。
+- 阶段 1 时传输层只能通过 `RakPeer` 的内存实现（`FakePeer`）测试；阶段 3 起由 `UdpRakPeer`
+  真实实现覆盖，阶段 4a 起由 `mc-server::NetServer` 主循环驱动。
 - `runEvents` 的语义（门控、`callback == NULL` 时完全不分发、服务器列表维护）已固化并有单测覆盖。
 - 后续阶段 2 的协议对拍需要新增 golden 源（例如把 `ReliabilityLayer` / `CheckSum` 编进
   `cpp/tools/golden/golden_gen.cpp`；`raknet/` 为只读源，不改动）。
@@ -70,3 +76,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -p mc-net`：7 个既有 golden 测试全绿（本卡无 golden 变更）。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
   `python tools/golden/verify.py`（files=176）全绿。
+
+### 阶段 4a 验证（PORT-NET-103）
+
+- `cargo test -p mc-net -p mc-server`：`mc-net --lib` 284/284（含新增 `Guid+broadcast` 广播排除单测）、
+  `mc-server` 集成 `net_server_loopback` 7/7（真实 UDP 登录 / Ready / 区块 / 排除自身 / 超时清理 / 双客户端 / 端口占用）；
+- `cargo run -q -p mc-server --features server -- --port 0 --ticks 3` 正常启动退出；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-net -p mc-server --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）全绿。

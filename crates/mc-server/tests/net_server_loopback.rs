@@ -1,0 +1,415 @@
+//! PORT-NET-103（ADR-002 阶段 4a）：`NetServer` 网络主循环的真实 UDP 端到端测试。
+//!
+//! 覆盖：启动/登录/StartGame、Ready 转正、区块请求、广播排除（MovePlayer）、
+//! 连接超时清理、双客户端互见、端口占用失败。
+
+use std::time::Duration;
+
+use mc_net::client_handler::{ClientNetworkCallback, ClientSideNetworkHandler, PacketSink};
+use mc_net::net_event_callback::NetEventCallback;
+use mc_net::packet::login_status::SUCCESS;
+use mc_net::packet::{
+    ready, AddPlayerPacket, ChunkDataPacket, LoginStatusPacket, MessagePacket, MovePlayerPacket,
+    Packet, ReadyPacket, RequestChunkPacket, SetTimePacket, StartGamePacket,
+};
+use mc_net::raknet::udp_peer::UdpRakPeer;
+use mc_net::raknet_instance::RakNetInstance;
+use mc_server::net_server::{NetServer, NetServerConfig};
+use mc_world::level_data::GameType;
+
+#[derive(Default)]
+struct VecSink {
+    sent: Vec<Packet>,
+}
+
+impl PacketSink for VecSink {
+    fn send(&mut self, packet: Packet) {
+        self.sent.push(packet);
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    login_statuses: Vec<i32>,
+    start_games: Vec<StartGamePacket>,
+    set_times: Vec<i32>,
+    add_players: Vec<AddPlayerPacket>,
+    chunks: Vec<ChunkDataPacket>,
+    move_players: Vec<MovePlayerPacket>,
+    #[allow(dead_code)]
+    messages: Vec<String>,
+}
+
+struct RecordingCallback<'a> {
+    inner: ClientNetworkCallback<'a>,
+    rec: &'a mut Recorder,
+}
+
+impl NetEventCallback for RecordingCallback<'_> {
+    fn on_connect(&mut self, host_guid: u64) {
+        self.inner.on_connect(host_guid);
+    }
+
+    fn on_unable_to_connect(&mut self) {
+        self.inner.on_unable_to_connect();
+    }
+
+    fn on_disconnect(&mut self, guid: u64) {
+        self.inner.on_disconnect(guid);
+    }
+
+    fn handle_login_status(&mut self, source: u64, packet: &LoginStatusPacket) {
+        self.rec.login_statuses.push(packet.status);
+        self.inner.handle_login_status(source, packet);
+    }
+
+    fn handle_start_game(&mut self, _source: u64, packet: &StartGamePacket) {
+        self.rec.start_games.push(packet.clone());
+    }
+
+    fn handle_set_time(&mut self, source: u64, packet: &SetTimePacket) {
+        self.rec.set_times.push(packet.time);
+        self.inner.handle_set_time(source, packet);
+    }
+
+    fn handle_add_player(&mut self, _source: u64, packet: &AddPlayerPacket) {
+        self.rec.add_players.push(packet.clone());
+    }
+
+    fn handle_chunk_data(&mut self, _source: u64, packet: &ChunkDataPacket) {
+        self.rec.chunks.push(packet.clone());
+    }
+
+    fn handle_message(&mut self, source: u64, packet: &MessagePacket) {
+        self.rec.messages.push(packet.message.clone());
+        self.inner.handle_message(source, packet);
+    }
+
+    fn handle_move_player(&mut self, _source: u64, packet: &MovePlayerPacket) {
+        self.rec.move_players.push(packet.clone());
+    }
+}
+
+struct TestClient {
+    guid: u64,
+    name: String,
+    peer: UdpRakPeer,
+    inst: RakNetInstance,
+    handler: ClientSideNetworkHandler,
+    sink: VecSink,
+    rec: Recorder,
+}
+
+impl TestClient {
+    fn connect(guid: u64, name: &str, port: u16) -> Self {
+        let mut peer = UdpRakPeer::new(guid);
+        let mut inst = RakNetInstance::new();
+        assert!(
+            inst.connect("127.0.0.1", port as i32, &mut peer),
+            "client should start connection attempt"
+        );
+        TestClient {
+            guid,
+            name: name.to_string(),
+            peer,
+            inst,
+            handler: ClientSideNetworkHandler::new(),
+            sink: VecSink::default(),
+            rec: Recorder::default(),
+        }
+    }
+
+    fn send(&mut self, packet: Packet) {
+        self.inst.send(&packet, &mut self.peer);
+    }
+
+    fn pump(&mut self, now_ms: u64) {
+        self.peer.update(now_ms as u32);
+        let name = self.name.clone();
+        {
+            let mut cb = RecordingCallback {
+                inner: ClientNetworkCallback::new(&mut self.handler, &mut self.sink, name),
+                rec: &mut self.rec,
+            };
+            cb.inner.my_guid = self.guid;
+            self.inst.run_events(Some(&mut cb), &mut self.peer, now_ms);
+        }
+        for packet in self.sink.sent.drain(..) {
+            self.inst.send(&packet, &mut self.peer);
+        }
+    }
+
+    fn send_ready(&mut self) {
+        self.send(Packet::Ready(ReadyPacket {
+            type_: ready::CLIENTGENERATION,
+        }));
+    }
+}
+
+fn start_server(guid: u64) -> NetServer {
+    let mut config = NetServerConfig::new(guid);
+    config.port = 0;
+    config.server_name = "Test Server".to_string();
+    NetServer::start(config).expect("server should bind a UDP port")
+}
+
+fn pump_pair(server: &mut NetServer, client: &mut TestClient, now: &mut u64) {
+    server.tick(*now);
+    client.pump(*now);
+    *now += 10;
+    std::thread::sleep(Duration::from_millis(1));
+}
+
+fn pump_until_logged_in(server: &mut NetServer, client: &mut TestClient, now: &mut u64) {
+    for _ in 0..800 {
+        pump_pair(server, client, now);
+        if client.inst.is_logged_in {
+            return;
+        }
+    }
+    panic!("client should log in over real UDP");
+}
+
+fn pump_until_player_ready(server: &mut NetServer, client: &mut TestClient, now: &mut u64) {
+    for _ in 0..800 {
+        pump_pair(server, client, now);
+        if !client.rec.set_times.is_empty() && server.player_count() == 1 {
+            return;
+        }
+    }
+    panic!("client should be promoted after Ready(CLIENTGENERATION)");
+}
+
+#[test]
+fn login_delivers_start_game_and_pends_player() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    assert_eq!(server.handler.server_guid, 1001);
+    assert!(server.handler.allow_incoming);
+    assert_eq!(server.connection_count(), 0);
+
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+
+    assert_eq!(client.inst.server_guid, 1001);
+    assert!(client.rec.login_statuses.contains(&SUCCESS));
+    assert_eq!(client.rec.start_games.len(), 1);
+    let start = &client.rec.start_games[0];
+    assert_eq!(start.game_type, GameType::Survival.as_int());
+    assert_eq!(server.handler.pending_players.len(), 1);
+    assert_eq!(server.handler.pending_players[0].owner, 2002);
+    assert_eq!(server.handler.pending_players[0].name, "Steve");
+    assert_eq!(
+        start.entity_id,
+        server.handler.pending_players[0].mob.entity.entity_id
+    );
+    assert_eq!(server.connection_count(), 1);
+    assert_eq!(server.player_count(), 0);
+}
+
+#[test]
+fn ready_promotes_pending_player_into_level() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    let entity_id = client.rec.start_games[0].entity_id;
+
+    client.send_ready();
+    pump_until_player_ready(&mut server, &mut client, &mut now);
+
+    assert!(server.handler.pending_players.is_empty());
+    assert_eq!(server.player_count(), 1);
+    assert_eq!(server.level.entities[0].mob.entity.entity_id, entity_id);
+    assert_eq!(server.level.entities[0].name, "Steve");
+    assert_eq!(server.level.entities[0].owner, 2002);
+    assert_eq!(client.rec.set_times, vec![0]);
+    // 源 `onReady_ClientGeneration` 的 AddPlayer(newPlayer) 是 `Send(..., source, true)`（排除自己），
+    // 新玩家自身由 StartGamePacket 得知 entityId，因此不应收到自己的 AddPlayer。
+    assert!(client.rec.add_players.is_empty());
+}
+
+#[test]
+fn request_chunk_returns_chunk_data() {
+    let mut server = start_server(1001);
+    server.level.ensure_chunk(0, 0);
+    assert!(server.level.set_tile_and_data(3, 20, 5, 1, 2));
+    let expected = {
+        let chunk = server.level.chunks.get(&(0, 0)).expect("chunk");
+        ChunkDataPacket::from_chunk(0, 0, &chunk.data, &chunk.update_map)
+    };
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+
+    client.send(Packet::RequestChunk(RequestChunkPacket { x: 0, z: 0 }));
+    let mut got = false;
+    for _ in 0..800 {
+        pump_pair(&mut server, &mut client, &mut now);
+        if !client.rec.chunks.is_empty() {
+            got = true;
+            break;
+        }
+    }
+    assert!(
+        got,
+        "client should receive ChunkData for the requested chunk"
+    );
+    assert_eq!(client.rec.chunks[0], expected);
+    assert_eq!((client.rec.chunks[0].x, client.rec.chunks[0].z), (0, 0));
+}
+
+#[test]
+fn move_player_updates_server_entity_and_excludes_sender() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    let entity_id = client.rec.start_games[0].entity_id;
+    client.send_ready();
+    pump_until_player_ready(&mut server, &mut client, &mut now);
+
+    client.send(Packet::MovePlayer(MovePlayerPacket {
+        entity_id,
+        x: 1.5,
+        y: 70.0,
+        z: 2.5,
+        x_rot: 10.0,
+        y_rot: 20.0,
+    }));
+    let mut moved = false;
+    for _ in 0..400 {
+        pump_pair(&mut server, &mut client, &mut now);
+        if server.level.entities[0].mob.entity.x == 1.5 {
+            moved = true;
+            break;
+        }
+    }
+    assert!(moved, "server should apply MovePlayer to the player entity");
+    assert_eq!(server.level.entities[0].mob.entity.y, 70.0);
+    assert_eq!(server.level.entities[0].mob.entity.z, 2.5);
+    // 再跑若干 tick，确保被排除的发送方始终收不到自己的 MovePlayer。
+    for _ in 0..50 {
+        pump_pair(&mut server, &mut client, &mut now);
+    }
+    assert!(
+        client.rec.move_players.is_empty(),
+        "broadcast exclusion must skip the sender: {:?}",
+        client.rec.move_players
+    );
+}
+
+#[test]
+fn connection_timeout_clears_player_and_connection() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut client = TestClient::connect(2002, "Steve", port);
+    let mut now = 1000u64;
+    pump_until_logged_in(&mut server, &mut client, &mut now);
+    client.send_ready();
+    pump_until_player_ready(&mut server, &mut client, &mut now);
+    assert_eq!(server.player_count(), 1);
+
+    // 客户端停止响应（不再 update → 不 ACK），服务端 AckTimeout → ID_CONNECTION_LOST → on_disconnect。
+    let mut cleared = false;
+    for step in 0..200u64 {
+        let t = 100_000 + step * 100;
+        server.tick(t);
+        if server.connection_count() == 0 && server.player_count() == 0 {
+            cleared = true;
+            break;
+        }
+    }
+    assert!(
+        cleared,
+        "server should drop the dead connection and its player"
+    );
+    assert!(server.handler.pending_players.is_empty());
+}
+
+#[test]
+fn two_clients_see_each_other_after_ready() {
+    let mut server = start_server(1001);
+    let port = server.local_port().expect("server port");
+    let mut a = TestClient::connect(2002, "Alice", port);
+    let mut b = TestClient::connect(2003, "Bob", port);
+    let mut now = 1000u64;
+
+    let mut logged = false;
+    for _ in 0..1200 {
+        server.tick(now);
+        a.pump(now);
+        b.pump(now);
+        now += 10;
+        if a.inst.is_logged_in && b.inst.is_logged_in {
+            logged = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(logged, "both clients should log in");
+
+    a.send_ready();
+    for _ in 0..800 {
+        server.tick(now);
+        a.pump(now);
+        b.pump(now);
+        now += 10;
+        if server.player_count() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(server.player_count(), 1, "A should be promoted first");
+
+    b.send_ready();
+    let mut b_got_a = false;
+    let mut a_got_b = false;
+    for _ in 0..800 {
+        server.tick(now);
+        a.pump(now);
+        b.pump(now);
+        now += 10;
+        b_got_a = b.rec.add_players.iter().any(|p| p.name == "Alice");
+        a_got_b = a.rec.add_players.iter().any(|p| p.name == "Bob");
+        if b_got_a && a_got_b && server.player_count() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        b_got_a,
+        "B should receive AddPlayer for Alice: {:?}",
+        b.rec
+            .add_players
+            .iter()
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        a_got_b,
+        "A should receive AddPlayer for Bob: {:?}",
+        a.rec
+            .add_players
+            .iter()
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(server.player_count(), 2);
+}
+
+#[test]
+fn start_fails_when_port_is_taken() {
+    let _first = start_server(1001);
+    let port = _first.local_port().expect("server port");
+    let mut config = NetServerConfig::new(1002);
+    config.port = port;
+    assert!(
+        NetServer::start(config).is_none(),
+        "binding an occupied UDP port must fail like RakPeer::Startup"
+    );
+}

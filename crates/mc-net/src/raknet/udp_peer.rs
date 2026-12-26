@@ -1103,7 +1103,21 @@ impl RakPeer for UdpRakPeer {
         let mut targets: Vec<SystemAddress> = Vec::new();
         match target {
             SendTarget::Guid(g) => {
-                if let Some(i) = self
+                if broadcast {
+                    // 源 `RakPeer::Send` 的 `RakNetGUID + broadcast=true` 重载：广播给所有已连接 remote，
+                    // 排除 guid（ServerSideNetworkHandler::redistributePacket 的排除语义）。
+                    for rs in &self.peer.remote_systems {
+                        if rs.is_active
+                            && rs.connect_mode == ConnectMode::Connected
+                            && rs.guid.g != g
+                        {
+                            targets.push(SystemAddress {
+                                binary_address: rs.system_address.binary_address,
+                                port: rs.system_address.port,
+                            });
+                        }
+                    }
+                } else if let Some(i) = self
                     .peer
                     .get_index_from_guid(PeerGuid::new(g, SYSTEM_INDEX_NONE))
                 {
@@ -1731,5 +1745,133 @@ mod packing_tests {
             datagrams[0].1,
             vec![vec![129u8, 1], vec![129u8, 2], vec![129u8, 3]]
         );
+    }
+
+    fn remote_with_guid(port: u16, guid: u64, connection_time: u64) -> RemoteSystem {
+        RemoteSystem {
+            system_address: PeerAddress::new(0x0100_007F, port, SYSTEM_INDEX_NONE),
+            guid: PeerGuid::new(guid, SYSTEM_INDEX_NONE),
+            is_active: true,
+            connect_mode: ConnectMode::Connected,
+            connection_time,
+            mtu_size: 576,
+            last_reliable_send: u64::MAX,
+            next_ping_time: u64::MAX,
+        }
+    }
+
+    /// 源 `RakPeer::Send(..., RakNetGUID excludeGuid, true)`：广播给所有已连接 remote，排除该 guid。
+    /// PORT-NET-103：`ServerSideNetworkHandler::redistributePacket` 依赖此语义。
+    #[test]
+    fn guid_with_broadcast_excludes_the_guid() {
+        let rx_excluded = UdpTransport::bind(0).expect("rx excluded");
+        let rx_other = UdpTransport::bind(0).expect("rx other");
+        let port_excluded = rx_excluded.local_port().expect("port excluded");
+        let port_other = rx_other.local_port().expect("port other");
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        peer.peer.remote_systems[0] = remote_with_guid(port_excluded, 555, 1000);
+        peer.peer.remote_systems[1] = remote_with_guid(port_other, 777, 1000);
+
+        let payload = [129u8, 5, 9];
+        assert!(peer.send(
+            &payload,
+            PacketPriority::High,
+            PacketReliability::ReliableOrdered,
+            0,
+            SendTarget::Guid(555),
+            true
+        ));
+
+        let has_payload = |rx: &UdpTransport| {
+            let mut buf = [0u8; 2048];
+            let mut found = false;
+            while let Ok(Some((len, _s))) = rx.recv_from(&mut buf) {
+                let mut bs = BitStream::from_data(&buf[..len]);
+                if DatagramHeaderFormat::deserialize(&mut bs).is_none() {
+                    continue;
+                }
+                while let Some(pkt) = create_internal_packet_from_bit_stream(&mut bs) {
+                    if pkt.data == payload {
+                        found = true;
+                    }
+                }
+            }
+            found
+        };
+
+        let mut other_got = false;
+        let mut excluded_got = false;
+        for _ in 0..200 {
+            peer.update(1000);
+            other_got |= has_payload(&rx_other);
+            excluded_got |= has_payload(&rx_excluded);
+            if other_got {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            other_got,
+            "the non-excluded remote must receive the broadcast"
+        );
+        assert!(
+            !excluded_got,
+            "the excluded guid must not receive the broadcast"
+        );
+    }
+
+    /// 单播（`broadcast=false`）仍只发给指定 guid。
+    #[test]
+    fn guid_without_broadcast_sends_only_to_that_guid() {
+        let rx_excluded = UdpTransport::bind(0).expect("rx excluded");
+        let rx_other = UdpTransport::bind(0).expect("rx other");
+        let port_excluded = rx_excluded.local_port().expect("port excluded");
+        let port_other = rx_other.local_port().expect("port other");
+        let mut peer = UdpRakPeer::new(1);
+        assert!(peer.startup(4, 0));
+        peer.peer.remote_systems[0] = remote_with_guid(port_excluded, 555, 1000);
+        peer.peer.remote_systems[1] = remote_with_guid(port_other, 777, 1000);
+
+        let payload = [129u8, 6, 9];
+        assert!(peer.send(
+            &payload,
+            PacketPriority::High,
+            PacketReliability::ReliableOrdered,
+            0,
+            SendTarget::Guid(555),
+            false
+        ));
+
+        let has_payload = |rx: &UdpTransport| {
+            let mut buf = [0u8; 2048];
+            let mut found = false;
+            while let Ok(Some((len, _s))) = rx.recv_from(&mut buf) {
+                let mut bs = BitStream::from_data(&buf[..len]);
+                if DatagramHeaderFormat::deserialize(&mut bs).is_none() {
+                    continue;
+                }
+                while let Some(pkt) = create_internal_packet_from_bit_stream(&mut bs) {
+                    if pkt.data == payload {
+                        found = true;
+                    }
+                }
+            }
+            found
+        };
+
+        let mut excluded_got = false;
+        let mut other_got = false;
+        for _ in 0..200 {
+            peer.update(1000);
+            excluded_got |= has_payload(&rx_excluded);
+            other_got |= has_payload(&rx_other);
+            if excluded_got {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(excluded_got, "the targeted guid must receive the unicast");
+        assert!(!other_got, "other remotes must not receive the unicast");
     }
 }

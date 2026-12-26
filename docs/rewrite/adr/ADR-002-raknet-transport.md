@@ -108,6 +108,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-5（PORT-NET-122，已完成）**：窗口联机并入 `PlayApp`/`WindowApp`（复用 HUD/粒子/音效/输入/渲染；`Game::tick_network` 每帧 `runEvents` + `tick_remote` 20Hz 世界 tick；`level_dirty` 脏标记；`PlayApp::camera()` 帧插值；删除 `RemoteWindowApp`）；
      - **4c-follow-6（PORT-NET-123，已完成）**：联机本地输入发包（`MultiplayerSession::send_packet`；`MovePlayer`/`PlayerEquipment` 阈值发包；`RemoveBlock` 破坏成功发包；`UseItem` 命中先发）；
      - **4c-follow-7（PORT-NET-124，已完成）**：连接重试参数对齐（`UdpRakPeer::connect` → `RequestedConnectionAttempt::new_connect(target, 12, 500, now)`，源 `RakNetInstance::connect` 的 `Connect(..., 12, 500, 0)`）；
+     - **4c-follow-8（PORT-NET-125，已完成）**：联机窗口帧级收口（`PlayApp::update` 帧级 `update_lights`；HUD `remote_gui_messages` 同步/aging 接入 `HudInput.messages`）；
 
 ## 后果
 
@@ -297,4 +298,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 
 - `cargo test -j 2 -p mc-net -p mc-client` 全绿（mc-net 既有 UDP/握手/golden + mc-client `multiplayer_loopback` 12/12）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-net -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-8 验证（PORT-NET-125）
+
+- `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **59/59**（+1 `play::remote_mesh_tests::remote_game_syncs_gui_messages_with_ticks`）、
+  `multiplayer_loopback` 12/12；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

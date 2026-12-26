@@ -408,7 +408,8 @@ impl MultiplayerSession {
 
     /// 客户端世界的一个 1/20 秒 tick（源 `Minecraft::tick` 的 `level->tickEntities()` + `level->tick()`，
     /// Minecraft.cpp:563-565；`MultiPlayerLevel::tick` 语义，PORT-NET-118）。
-    /// `Minecraft::update` 的 `level->updateLights()`（:469-470）在同一调用内执行（帧/刻合一的 headless 差异）。
+    /// `Minecraft::update` 的 `level->updateLights()`（:469-470）是每帧调用，由窗口 `PlayApp::update` 在 tick 循环后
+    /// 以 `while level.update_lights() {}` 执行（PORT-NET-125 帧/刻分离）。
     pub fn tick_level(&mut self) {
         let ClientState {
             level,
@@ -420,7 +421,6 @@ impl MultiplayerSession {
         };
         level.tick_entities(event_random, &mut ClientSideMobLevel);
         level.tick();
-        while level.update_lights() {}
     }
 
     /// 源 `minecraft->raknetInstance->send(packet)`（RakNetInstance.cpp:265-278）：客户端单播给 serverGuid。

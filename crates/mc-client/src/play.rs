@@ -257,6 +257,10 @@ pub struct Game {
     /// 源 `LocalPlayer::sentInventoryItemId/Data`（PlayerEquipment 发包阈值）。
     remote_sent_item_id: i32,
     remote_sent_item_data: i32,
+    /// 联机 HUD 消息（源 `Gui::guiMessages`：text, ticks，newest-first，PORT-NET-125）。
+    remote_gui_messages: Vec<(String, i32)>,
+    /// 上次同步时的 handler.messages 快照（用于检测新消息）。
+    remote_last_handler_messages: Vec<String>,
 }
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
@@ -333,6 +337,8 @@ impl Game {
             remote_sent_rot_y: 0.0,
             remote_sent_item_id: 0,
             remote_sent_item_data: 0,
+            remote_gui_messages: Vec::new(),
+            remote_last_handler_messages: Vec::new(),
         }
     }
 
@@ -382,6 +388,8 @@ impl Game {
             remote_sent_rot_y: 0.0,
             remote_sent_item_id: 0,
             remote_sent_item_data: 0,
+            remote_gui_messages: Vec::new(),
+            remote_last_handler_messages: Vec::new(),
         }
     }
 
@@ -484,6 +492,8 @@ impl Game {
         }
         // 源 `LocalPlayer::tick`（在 `level->tickEntities()` 内）的 MovePlayer/PlayerEquipment 发包（PORT-NET-123）。
         self.send_remote_updates();
+        // 源 `Gui::tick` 的消息 aging（Gui.cpp:226-228）与 addMessage 同步（PORT-NET-125）。
+        self.sync_remote_gui_messages();
         self.tick += 1;
         self.hit = self.pick();
     }
@@ -509,6 +519,44 @@ impl Game {
                 y: y as u8,
             }));
         }
+    }
+
+    /// 源 `Gui::addMessage`/`Gui::tick`（Gui.cpp:226-228、234-254，PORT-NET-125）：把会话 handler 的消息队列
+    /// （newest-first，最多 30 条）同步到 HUD 的 `(text, ticks)`：新消息 ticks=0，旧消息每 tick +1。
+    fn sync_remote_gui_messages(&mut self) {
+        let Some(session) = self.remote.as_ref() else {
+            return;
+        };
+        let handler = &session.client.handler.messages;
+        let old = &self.remote_last_handler_messages;
+        // handler 只在头部插入新消息、超过 30 条从尾部丢弃：找出新消息条数 k（handler[k..] == old 的前缀）。
+        let new_count = if old.is_empty() {
+            handler.len()
+        } else {
+            let mut found = handler.len();
+            for k in 0..handler.len() {
+                let common = handler.len() - k;
+                if common <= old.len() && handler[k..] == old[..common] {
+                    found = k;
+                    break;
+                }
+            }
+            found
+        };
+        let mut updated = Vec::with_capacity(handler.len());
+        for (i, msg) in handler.iter().enumerate() {
+            let ticks = if i < new_count {
+                0
+            } else {
+                self.remote_gui_messages
+                    .get(i - new_count)
+                    .map(|(_, t)| t.saturating_add(1))
+                    .unwrap_or(0)
+            };
+            updated.push((msg.clone(), ticks));
+        }
+        self.remote_gui_messages = updated;
+        self.remote_last_handler_messages = handler.clone();
     }
 
     /// 源 `LocalPlayer::tick`（LocalPlayer.cpp:117-142）：位置/旋转超过阈值发 `MovePlayerPacket`（y 减 heightOffset、
@@ -1309,7 +1357,11 @@ impl PlayApp {
             air_supply: p.mob.entity.air_supply,
             selected: game.selected_slot,
             tick_count: game.inventory_ui.tick_count,
-            messages: Vec::new(),
+            messages: if game.remote.is_some() {
+                game.remote_gui_messages.clone()
+            } else {
+                Vec::new()
+            },
             item_name_overlay_time: game.inventory_ui.item_name_overlay_time,
             selected_item_name: selected_name,
             slots,
@@ -1338,6 +1390,10 @@ impl PlayApp {
         let ticks = self.clock.poll_ticks();
         for _ in 0..ticks {
             self.game.tick();
+        }
+        // 源 `Minecraft::update`（:469-470）：`level->updateLights()` 每帧一次（PORT-NET-125 帧/刻分离；单机由 Level::tick 内部处理）。
+        if self.game.remote.is_some() {
+            while self.game.level.update_lights() {}
         }
         let p = self.game.player();
         let pcx = mc_core::mth::floor(p.mob.entity.x) >> 4;
@@ -1583,5 +1639,43 @@ mod remote_mesh_tests {
             game.level.time, 1,
             "联机 tick 走客户端 MultiPlayerLevel::tick"
         );
+    }
+
+    #[test]
+    fn remote_game_syncs_gui_messages_with_ticks() {
+        let session = MultiplayerSession::connect("127.0.0.1", 1, 2002, "Steve")
+            .expect("connection attempt should start");
+        let mut game = Game::new_remote(session);
+        game.remote.as_mut().unwrap().client.handler.messages = vec!["first".to_string()];
+        game.sync_remote_gui_messages();
+        assert_eq!(game.remote_gui_messages, vec![("first".to_string(), 0)]);
+        game.sync_remote_gui_messages();
+        assert_eq!(game.remote_gui_messages, vec![("first".to_string(), 1)]);
+        game.remote
+            .as_mut()
+            .unwrap()
+            .client
+            .handler
+            .messages
+            .insert(0, "new".to_string());
+        game.sync_remote_gui_messages();
+        assert_eq!(
+            game.remote_gui_messages,
+            vec![("new".to_string(), 0), ("first".to_string(), 2)]
+        );
+        // >30 条新消息尾部截断：新消息 0、旧消息年龄保留（Gui::addMessage 上限 30）。
+        let handler: Vec<String> = (0..30).map(|i| format!("m{i}")).collect();
+        game.remote.as_mut().unwrap().client.handler.messages = handler;
+        game.sync_remote_gui_messages();
+        assert_eq!(game.remote_gui_messages.len(), 30);
+        {
+            let msgs = &mut game.remote.as_mut().unwrap().client.handler.messages;
+            msgs.insert(0, "mnew".to_string());
+            msgs.truncate(30);
+        }
+        game.sync_remote_gui_messages();
+        assert_eq!(game.remote_gui_messages[0], ("mnew".to_string(), 0));
+        assert_eq!(game.remote_gui_messages[1], ("m0".to_string(), 1));
+        assert_eq!(game.remote_gui_messages.len(), 30);
     }
 }

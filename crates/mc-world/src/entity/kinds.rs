@@ -6,6 +6,7 @@
 
 use super::EntityIdCounter;
 use super::{Mob, MobLevel};
+use crate::entity::synched::DataValue;
 use mc_core::random::Random;
 
 /// 源 MobTypes（EntityTypes.h:38-54）。
@@ -30,6 +31,10 @@ pub mod mob_types {
 pub const FEATHER_ID: i32 = 288;
 /// 源 Item::porkChop_raw id（Pig::getDeathLoot）。
 pub const PORKCHOP_RAW_ID: i32 = 319;
+/// 源 `Tile::cloth` id（Sheep::getDeathLoot/dropDeathLoot，Sheep.cpp:122-180）。
+pub const SHEEP_CLOTH_ID: i32 = 35;
+/// 源 `Sheep::DATA_WOOL_ID`（Sheep.h:25）：char 低 4 位颜色、0x10 剪毛标志。
+pub const DATA_WOOL_ID: i32 = 16;
 
 /// 子类行为数据表（源各类 get* 覆写的静态快照）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -171,6 +176,35 @@ impl Mob {
         } else {
             armor
         }
+    }
+
+    /// 源 `Sheep::getColor()`（Sheep.cpp:122-125）：`entityData.getByte(DATA_WOOL_ID) & 0x0f`。
+    pub fn sheep_color(&self) -> i32 {
+        (self.entity_data.get_byte(DATA_WOOL_ID) & 0x0f) as i32
+    }
+
+    /// 源 `Sheep::setColor(int)`（Sheep.cpp:127-131）。
+    pub fn sheep_set_color(&mut self, color: i32) {
+        let current = self.entity_data.get_byte(DATA_WOOL_ID) as u8;
+        let value = (current & 0xf0) | ((color as u8) & 0x0f);
+        self.entity_data
+            .set(DATA_WOOL_ID, DataValue::Byte(value as i8));
+    }
+
+    /// 源 `Sheep::isSheared()`（Sheep.cpp:133-136）：`(byte & 0x10) != 0`。
+    pub fn sheep_is_sheared(&self) -> bool {
+        (self.entity_data.get_byte(DATA_WOOL_ID) & 0x10) != 0
+    }
+
+    /// 源 `Sheep::setSheared(bool)`（Sheep.cpp:138-146）。
+    pub fn sheep_set_sheared(&mut self, value: bool) {
+        let current = self.entity_data.get_byte(DATA_WOOL_ID) as u8;
+        let v = if value {
+            current | 0x10
+        } else {
+            current & !0x10
+        };
+        self.entity_data.set(DATA_WOOL_ID, DataValue::Byte(v as i8));
     }
 
     /// 源 Zombie::die 的羽毛掉落（:109-116）。
@@ -389,7 +423,7 @@ pub const SHEEP_BEHAVIOR: KindBehavior = KindBehavior {
     ambient_sound: None, // Sheep 无 getAmbientSound 覆写（基类 NULL）
     hurt_sound: "random.hurt",
     death_sound: "random.hurt",
-    death_loot: 0,
+    death_loot: SHEEP_CLOTH_ID,
     size: Some((0.9, 1.3)),
 };
 pub const SHEEP_EXTRAS: KindExtras = KindExtras {
@@ -454,7 +488,10 @@ pub fn spawn_chicken(counter: &EntityIdCounter, random: &mut Random) -> Mob {
     spawn_kind_behavior(&CHICKEN_BEHAVIOR, &CHICKEN_EXTRAS, counter, random)
 }
 pub fn spawn_sheep(counter: &EntityIdCounter, random: &mut Random) -> Mob {
-    spawn_kind_behavior(&SHEEP_BEHAVIOR, &SHEEP_EXTRAS, counter, random)
+    let mut m = spawn_kind_behavior(&SHEEP_BEHAVIOR, &SHEEP_EXTRAS, counter, random);
+    // 源 Sheep 构造（Sheep.cpp:36）：`entityData.define(DATA_WOOL_ID, (char) 0)`（颜色/剪毛共用）
+    m.entity_data.define(DATA_WOOL_ID, DataValue::Byte(0));
+    m
 }
 
 /// 源 dropDeathLoot 分发（各覆写的物品生成序列）。level.spawn_at_location 收集。

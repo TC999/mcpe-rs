@@ -286,3 +286,46 @@ fn resource_tables_match_source_overrides() {
     let c = resource_count(TILE_LAPIS_ORE, &mut rng);
     assert!((4..=8).contains(&c));
 }
+
+/// PORT-NET-094：`GravelTile::getResource`（GravelTile.h:24-27）：`nextInt(10)==0` → flint(318)，否则砾石(13)。
+#[test]
+fn gravel_resource_returns_flint_ten_percent() {
+    // 直接路径：找 nextInt(10)==0 与 !=0 的 seed
+    let flint_seed = (0..64i64)
+        .find(|s| Random::new(*s).next_int_bounded(10) == 0)
+        .expect("flint seed");
+    let gravel_seed = (0..64i64)
+        .find(|s| Random::new(*s).next_int_bounded(10) != 0)
+        .expect("gravel seed");
+    assert_eq!(
+        resource(TILE_GRAVEL, 0, &mut Random::new(flint_seed)),
+        ITEM_FLINT
+    );
+    assert_eq!(
+        resource(TILE_GRAVEL, 0, &mut Random::new(gravel_seed)),
+        TILE_GRAVEL as i32
+    );
+    // spawnResources 路径：先 next_float() 门控，再 resource → nextInt(10)
+    let s_flint = (0..256i64)
+        .find(|s| {
+            let mut r = Random::new(*s);
+            r.next_float();
+            r.next_int_bounded(10) == 0
+        })
+        .expect("spawn flint seed");
+    let mut level = Level::new();
+    let mut rng = Random::new(s_flint);
+    spawn_resources(&mut level, TILE_GRAVEL, 4, 64, 4, 0, 1.0, &mut rng);
+    assert_eq!(drops(&level), vec![(ITEM_FLINT, 1, 0)]);
+    let s_gravel = (0..256i64)
+        .find(|s| {
+            let mut r = Random::new(*s);
+            r.next_float();
+            r.next_int_bounded(10) != 0
+        })
+        .expect("spawn gravel seed");
+    let mut level2 = Level::new();
+    let mut rng2 = Random::new(s_gravel);
+    spawn_resources(&mut level2, TILE_GRAVEL, 4, 64, 4, 0, 1.0, &mut rng2);
+    assert_eq!(drops(&level2), vec![(TILE_GRAVEL as i32, 1, 0)]);
+}

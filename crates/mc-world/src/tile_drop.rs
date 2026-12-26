@@ -39,10 +39,14 @@ pub const ITEM_SHEARS: i32 = 103;
 pub const ITEM_MELON: i32 = 104;
 /// 源 `Item::seeds_melon`（Item.cpp:277）。
 pub const ITEM_SEEDS_MELON: i32 = 106;
+/// 源 `Item::flint`（Item.cpp:243）。
+pub const ITEM_FLINT: i32 = 318;
 
 // ---- 方块 id（源 Tile::initTiles） ----
 pub const TILE_GRASS: u8 = 2;
 pub const TILE_DIRT: u8 = 3;
+/// 源 `Tile::gravel`（Tile.cpp:173）。
+pub const TILE_GRAVEL: u8 = 13;
 pub const TILE_SAPLING: u8 = 6;
 pub const TILE_COAL_ORE: u8 = 16;
 pub const TILE_TREE_TRUNK: u8 = 17;
@@ -159,6 +163,14 @@ pub fn resource(tile_id: u8, data: i32, random: &mut Random) -> i32 {
         TILE_LIGHT_GEM => ITEM_YELLOW_DUST,
         // MelonTile::getResource（MelonTile.cpp:20-22）。
         TILE_MELON => ITEM_MELON,
+        // GravelTile::getResource（GravelTile.h:24-27）：10% flint，否则自身 id。
+        TILE_GRAVEL => {
+            if random.next_int_bounded(10) == 0 {
+                ITEM_FLINT
+            } else {
+                TILE_GRAVEL as i32
+            }
+        }
         // StoneSlabTile::getResource（StoneSlabTile.cpp:104-106）。
         TILE_STONE_SLAB | TILE_STONE_SLAB_HALF => TILE_STONE_SLAB_HALF as i32,
         // OreTile::getResource（OreTile.h:20-25）。

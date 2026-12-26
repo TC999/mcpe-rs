@@ -384,3 +384,32 @@ fn mob_handle_entity_event_other_id_is_noop() {
     assert!(level.sounds.is_empty());
     assert!(level.events.is_empty());
 }
+
+/// PORT-NET-094：`Mob::causeFallDamage` → `hurt(NULL,dmg)` 使用 `Mob::random` 成员（hurtDir 随机）。
+#[test]
+fn mob_fall_damage_uses_mob_random_for_hurt_dir() {
+    let (mut m, _rng) = mob_with_rng(12);
+    m.random = Random::new(77);
+    m.invulnerable_time = 0;
+    let mut level = RecMobLevel::new();
+    m.cause_fall_damage(5.0, &mut level);
+    let mut r = Random::new(77);
+    let want = (r.next_float() * 2.0) as i32 as f32 * 180.0;
+    assert_eq!(m.hurt_dir, want);
+    assert_eq!(m.health, 10 - 2);
+    assert_eq!(level.events, vec![entity_event::HURT]);
+}
+
+/// PORT-NET-094：`Mob::outOfWorld` 覆写 → `hurt(NULL,4)` 使用 `Mob::random` 成员。
+#[test]
+fn mob_out_of_world_uses_mob_random_for_hurt_dir() {
+    let (mut m, _rng) = mob_with_rng(13);
+    m.random = Random::new(88);
+    m.invulnerable_time = 0;
+    let mut level = RecMobLevel::new();
+    m.out_of_world_mob(&mut level);
+    let mut r = Random::new(88);
+    let want = (r.next_float() * 2.0) as i32 as f32 * 180.0;
+    assert_eq!(m.hurt_dir, want);
+    assert_eq!(m.health, 10 - 4);
+}

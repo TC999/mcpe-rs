@@ -618,8 +618,9 @@ impl Level {
     /// - 12/13：`HeavyTile::onPlace`（HeavyTile.cpp:18-20，PORT-NET-093）→ `addToTickNextTick(x,y,z,id,2)`；
     /// - 其它：`Tile::onPlace` 基类空（Tile.h:286）→ 无动作。
     ///
-    /// 差异登记：`StoneSlabTile::onPlace`（StoneSlabTile.cpp:86-99，双半砖合并）、
-    /// `LiquidTileDynamic::onPlace`（LiquidTileDynamic.h:105，流体扩散）未移植。
+    /// 说明：`StoneSlabTile::onPlace`（StoneSlabTile.cpp:86-99）在源中被 `/* ... */` 注释掉 → 不生效，无需移植
+    /// （旧差异登记已澄清，PORT-NET-094）。
+    /// 差异登记：`LiquidTileDynamic::onPlace`（LiquidTileDynamic.h:105，流体扩散）未移植。
     fn on_tile_place(&mut self, x: i32, y: i32, z: i32, tile: i32) {
         match tile {
             54 => {

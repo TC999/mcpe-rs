@@ -406,6 +406,22 @@ impl Mob {
     /// 源 dropDeathLoot()（:499-507）+ 子类覆写分发（`KindExtras.drop`，PORT-WORLD-039 数据）。
     /// `random` 为源 `Mob::random` 成员 → Rust `self.random`（取代早期 `Random::new(0)` 占位）。
     pub fn drop_death_loot(&mut self, level: &mut impl MobLevel) {
+        // 源 `Sheep::dropDeathLoot`（Sheep.cpp:171-180）：未剪毛 → `spawnAtLocation(ItemInstance(cloth,1,getColor()),0)`；
+        // 覆写不调用基类 `Mob::dropDeathLoot`。
+        if self.entity.entity_type == kinds::mob_types::SHEEP {
+            if !self.sheep_is_sheared() {
+                let color = self.sheep_color();
+                level.spawn_at_location(
+                    self.entity.x,
+                    self.entity.y,
+                    self.entity.z,
+                    kinds::SHEEP_CLOTH_ID,
+                    1,
+                    color,
+                );
+            }
+            return;
+        }
         let loot = self.death_loot();
         let pattern = kinds::extras_for(self.entity.entity_type)
             .map(|e| e.drop)
@@ -435,7 +451,10 @@ impl Mob {
             } else {
                 "damage.fallsmall"
             });
-            self.hurt_base(dmg, None, level, &mut Random::new(0));
+            // 源 `hurt(NULL, dmg)` 使用 `Mob::random` 成员（伤人方向随机）→ Rust self.random
+            let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+            self.hurt_base(dmg, None, level, &mut rng);
+            self.random = rng;
         }
     }
     /// 源 hurt(source, dmg) 完整链（:391-441）。source 坐标与存在性经参数；

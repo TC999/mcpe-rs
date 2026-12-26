@@ -249,7 +249,10 @@ impl Mob {
     /// 源 outOfWorld() 覆写（:915-921）。
     pub fn out_of_world_mob(&mut self, level: &mut impl super::MobLevel) {
         let old_health = self.health;
-        self.hurt_base(4, None, level, &mut Random::new(0));
+        // 源 `outOfWorld` → `hurt(NULL, 4)` 使用 `Mob::random` 成员
+        let mut rng = std::mem::replace(&mut self.random, Random::new(0));
+        self.hurt_base(4, None, level, &mut rng);
+        self.random = rng;
         if self.health >= old_health {
             self.actually_hurt(4);
         }

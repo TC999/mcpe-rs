@@ -430,3 +430,39 @@ fn client_side_die_does_not_drop_loot() {
     pig.die(false, &mut client);
     assert!(client.spawns.is_empty(), "客户端 die 无掉落");
 }
+
+/// PORT-NET-094：`Sheep::dropDeathLoot`（Sheep.cpp:171-180）未剪毛掉 `cloth×1`（aux=颜色）。
+#[test]
+fn sheep_drop_death_loot_cloth_unless_sheared() {
+    use mc_world::entity::mob::kinds::{SHEEP_BEHAVIOR, SHEEP_CLOTH_ID};
+    let mut s = spawn_with(spawn_sheep);
+    s.entity.set_pos(2.0, 64.0, 3.0);
+    assert!(!s.sheep_is_sheared());
+    assert_eq!(s.sheep_color(), 0);
+    let mut level = RecLevel::default();
+    s.die(false, &mut level);
+    assert_eq!(level.spawns, vec![(2.0, 64.0, 3.0, SHEEP_CLOTH_ID, 1, 0)]);
+    // 颜色 → aux
+    let mut s2 = spawn_with(spawn_sheep);
+    s2.sheep_set_color(5);
+    assert_eq!(s2.sheep_color(), 5);
+    let mut level2 = RecLevel::default();
+    s2.die(false, &mut level2);
+    assert_eq!(level2.spawns, vec![(0.0, 0.0, 0.0, 35, 1, 5)]);
+    // 剪毛后不掉落；颜色位保留
+    let mut s3 = spawn_with(spawn_sheep);
+    s3.sheep_set_color(9);
+    s3.sheep_set_sheared(true);
+    assert!(s3.sheep_is_sheared());
+    assert_eq!(s3.sheep_color(), 9, "剪毛位不影响颜色");
+    let mut level3 = RecLevel::default();
+    s3.die(false, &mut level3);
+    assert!(level3.spawns.is_empty());
+    // setSheared(false) 清除 0x10
+    s3.sheep_set_sheared(false);
+    assert!(!s3.sheep_is_sheared());
+    assert_eq!(s3.sheep_color(), 9);
+    // getDeathLoot 快照 = cloth
+    assert_eq!(SHEEP_BEHAVIOR.death_loot, SHEEP_CLOTH_ID);
+    assert_eq!(SHEEP_BEHAVIOR.death_loot, 35);
+}

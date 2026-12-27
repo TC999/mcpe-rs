@@ -434,3 +434,11 @@ STOP_SLEEPING / ContainerClose 的窗口触发链路：床交互 + `InBedScreen`
 - `cargo test -j 2 -p mc-world -p mc-net -p mc-client` 全绿：`mc-world --test entity_tick_order` **2/2**；`mc-client --lib` 81/81；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-25 验证（PORT-NET-142）
+
+实体攻击/交互路径（pick 实体 → InteractPacket → GameMode::attack/interact → Player::attack/interact）；`MultiPlayerLevel::reEntries` 按源 0.6.1 条件结构性不可达（addEntity 恒成功、entityRemoved 时 isAlive=false）→ 无可观测差异。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **84/84**（+3 实体拾取/攻击+noPvP/染羊交互）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

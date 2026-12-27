@@ -12,9 +12,9 @@ use crate::multiplayer::MultiplayerSession;
 use crate::tile_texture;
 use mc_core::random::Random;
 use mc_net::packet::{
-    player_action, AnimatePacket, ContainerClosePacket, DropItemPacket, MovePlayerPacket, Packet,
-    PlayerActionPacket, PlayerEquipmentPacket, RemoveBlockPacket, SendInventoryPacket,
-    SetHealthPacket, UseItemPacket,
+    interact, player_action, AnimatePacket, ContainerClosePacket, DropItemPacket, InteractPacket,
+    MovePlayerPacket, Packet, PlayerActionPacket, PlayerEquipmentPacket, RemoveBlockPacket,
+    SendInventoryPacket, SetHealthPacket, UseItemPacket,
 };
 use mc_platform::window::InputEvent;
 use mc_render::chunk_mesh::{rebuild_chunk, ChunkLevel, ChunkMesh, MeshLayer};
@@ -40,6 +40,9 @@ pub const EYE_HEIGHT: f32 = 1.62;
 
 /// 源 GameRenderer::getFov 的默认值（options.fov 基准 70）。
 pub const DEFAULT_FOV: f32 = 70.0;
+
+/// 瞄准目标（源 `hitResult` 的 Rust 等价：方块 `(x,y,z,face)` 或实体 id，二者互斥；PORT-NET-142）。
+pub type PickTarget = (Option<(i32, i32, i32, i32)>, Option<i32>);
 
 /// 相机（源 GameRenderer 的视图参数）。
 #[derive(Debug, Clone, Copy)]
@@ -230,8 +233,11 @@ pub struct Game {
     /// 左键是否按住（破坏）。
     pub mouse_left: bool,
     pub mouse_right: bool,
-    /// 当前瞄准的方块（源 hitResult）。
+    /// 当前瞄准的方块（源 hitResult.type == TILE）。
     pub hit: Option<(i32, i32, i32, i32)>,
+    /// 当前瞄准的实体（源 `hitResult.type == ENTITY` 的 `hitResult.entity->entityId`；PORT-NET-142）。
+    /// 与 `hit` 互斥（源 hitResult 为单一类型）：命中实体时 `hit = None`。
+    pub hit_entity: Option<i32>,
     /// 选中的快捷栏槽位。
     pub selected_slot: i32,
     /// 世界几何是否变化（供渲染层重建区块网格）。
@@ -385,6 +391,7 @@ impl Game {
             mouse_left: false,
             mouse_right: false,
             hit: None,
+            hit_entity: None,
             selected_slot: 0,
             geometry_dirty: true,
             particles: crate::particle_engine::ParticleEngine::new(),
@@ -505,6 +512,7 @@ impl Game {
             mouse_left: false,
             mouse_right: false,
             hit: None,
+            hit_entity: None,
             selected_slot: 0,
             geometry_dirty: true,
             particles: crate::particle_engine::ParticleEngine::new(),
@@ -588,8 +596,8 @@ impl Game {
         self.level.tick();
         self.tick += 1;
 
-        // 每 tick 重算瞄准（源 GameRenderer::pick）
-        self.hit = self.pick();
+        // 每 tick 重算瞄准（源 GameRenderer::pick：方块 + 实体；PORT-NET-142）
+        (self.hit, self.hit_entity) = self.pick_target();
         // 源 GameRenderer::pick（GameRenderer.cpp:679）：aimDirection = pickDirection
         let dir = self.camera().look_dir();
         self.player_mut().mob.aim_direction = dir;
@@ -702,7 +710,7 @@ impl Game {
         // 本地预测方块变更（tileChanged ±1 邻域）→ 脏区块（PORT-NET-131）。
         self.drain_local_tile_changes();
         self.tick += 1;
-        self.hit = self.pick();
+        (self.hit, self.hit_entity) = self.pick_target();
         let dir = self.camera().look_dir();
         self.player_mut().mob.aim_direction = dir;
     }
@@ -885,7 +893,14 @@ impl Game {
                 self.release_using_item();
             }
         } else if self.mouse_left {
-            if let Some((x, y, z, face)) = self.hit {
+            if let Some(target) = self.hit_entity {
+                // 源 `handleMouseDown`（Minecraft.cpp:931-940）：命中实体非 TILE → `stopDestroyBlock`；
+                // `handleBuildAction` 每 tick（左键按住）实体 ATTACK 分支（:955-973；PORT-NET-142）。
+                survival_stop_destroy(&mut self.level);
+                if self.miss_time == 0 {
+                    self.attack_entity(target);
+                }
+            } else if let Some((x, y, z, face)) = self.hit {
                 let speed = 1.0 / Self::block_destroy_time(&self.level, x, y, z);
                 let game_mode = GameMode {
                     creative: self.game_mode.creative,
@@ -978,8 +993,13 @@ impl Game {
         (fwd, strafe)
     }
 
-    /// 源 GameRenderer::pick：视线 5 格内的第一个方块。
+    /// 源 GameRenderer::pick：视线 5 格内的第一个方块（`pick_target` 的方块部分；PORT-NET-142）。
     pub fn pick(&self) -> Option<(i32, i32, i32, i32)> {
+        self.pick_tile().map(|(x, y, z, f, _)| (x, y, z, f))
+    }
+
+    /// 方块视线采样（返回命中距离 `t`，供实体拾取的 `dist` 判定）。
+    fn pick_tile(&self) -> Option<(i32, i32, i32, i32, f32)> {
         let cam = self.camera();
         let (dx, dy, dz) = cam.look_dir();
         let range = GameMode::pick_range();
@@ -1009,11 +1029,113 @@ impl Game {
                 } else {
                     3
                 };
-                return Some((x, y, z, face));
+                return Some((x, y, z, face, t));
             }
             last_empty = (x, y, z);
         }
         None
+    }
+
+    /// 源 `GameRenderer::pick`（GameRenderer.cpp:648-736）的方块 + 实体拾取（PORT-NET-142）。
+    ///
+    /// - 方块：`pick_tile`（既有采样，距离 `t` 近似源 `clip` 命中距离）；
+    /// - 实体：`from = cameraTargetPlayer->getPos(a)`、`pickDirection = getViewVector(a)`、
+    ///   `range = creative ? 12 : min(dist, 3)`、`pv = pickDirection * range`、
+    ///   `aabb = player.bb.expand(pv).grow(1,1,1)`；候选（除本地玩家）按 `isPickable()` 过滤；
+    ///   `rr = getPickRadius()`（全部 0.1，源未覆写）、`bb = e.bb.grow(rr)`、`clip(from,to)`；
+    ///   `bb.contains(from)` → 选中且 `nearest=0`（后续包含者覆盖）；否则 `dd = from.distanceTo(hit.pos)`，
+    ///   `dd < nearest || nearest == 0` → 选中；最终 `nearest < dist` 才覆盖方块命中（`hitResult = ENTITY`）。
+    ///
+    /// 候选顺序：players → mobs → primed_tnts → falling_tiles（源按区块实体表顺序；差异登记）。
+    pub fn pick_target(&self) -> PickTarget {
+        if !self.player().mob.is_alive() {
+            return (None, None);
+        }
+        let tile = self.pick_tile();
+        let range0 = GameMode::pick_range();
+        let mut dist = match &tile {
+            Some((_, _, _, _, t)) => *t,
+            None => range0,
+        };
+        let range = if self.game_mode.creative {
+            12.0
+        } else {
+            if dist > 3.0 {
+                dist = 3.0;
+            }
+            dist
+        };
+        let cam = self.camera();
+        let (dx, dy, dz) = cam.look_dir();
+        let from = mc_world::phys::vec3::Vec3::new(cam.x, cam.y, cam.z);
+        let to = from.add(dx * range, dy * range, dz * range);
+        let me = self.player().mob.entity.entity_id;
+        let pbb = self.player().mob.entity.bb;
+        let aabb = pbb
+            .expand(dx * range, dy * range, dz * range)
+            .grow(1.0, 1.0, 1.0);
+        type Candidate = (i32, mc_world::phys::aabb::AABB);
+        let mut cands: Vec<Candidate> = Vec::new();
+        for p in &self.level.entities {
+            let e = &p.mob.entity;
+            if e.entity_id == me || e.removed {
+                continue;
+            }
+            // 源 Player 继承 Mob::isPickable() = !removed
+            if e.bb.intersects(&aabb) {
+                cands.push((e.entity_id, e.bb));
+            }
+        }
+        for m in &self.level.mobs {
+            if !m.is_pickable() {
+                continue;
+            }
+            if m.entity.bb.intersects(&aabb) {
+                cands.push((m.entity.entity_id, m.entity.bb));
+            }
+        }
+        for t in &self.level.primed_tnts {
+            if !t.is_pickable() {
+                continue;
+            }
+            if t.entity.bb.intersects(&aabb) {
+                cands.push((t.entity.entity_id, t.entity.bb));
+            }
+        }
+        for f in &self.level.falling_tiles {
+            if !f.is_pickable() {
+                continue;
+            }
+            if f.entity.bb.intersects(&aabb) {
+                cands.push((f.entity.entity_id, f.entity.bb));
+            }
+        }
+        let mut hovered: Option<i32> = None;
+        let mut nearest = 0.0f32;
+        for (eid, bb) in cands {
+            // 源 `getPickRadius()` 基类 0.1（本项目无覆写）
+            let rr = 0.1f32;
+            let bb = bb.grow(rr, rr, rr);
+            let hit = bb.clip(&from, &to);
+            if bb.contains(&from) {
+                if nearest >= 0.0 {
+                    hovered = Some(eid);
+                    nearest = 0.0;
+                }
+            } else if hit.is_hit() {
+                let dd = from.distance_to(&hit.pos);
+                if dd < nearest || nearest == 0.0 {
+                    hovered = Some(eid);
+                    nearest = dd;
+                }
+            }
+        }
+        if let Some(id) = hovered {
+            if nearest < dist {
+                return (None, Some(id));
+            }
+        }
+        (tile.map(|(x, y, z, f, _)| (x, y, z, f)), None)
     }
 
     /// 源 `ParticleEngine::destroy`（ParticleEngine.cpp:100-119）：破坏方块碎屑。
@@ -1083,6 +1205,195 @@ impl Game {
                     entity_id,
                 }));
             }
+        }
+    }
+
+    /// 源 `Minecraft::handleBuildAction` 实体 ATTACK 分支（Minecraft.cpp:968-973；PORT-NET-142）：
+    /// `player->swing(); InteractPacket(Attack, player->entityId, targetId); raknetInstance->send; gameMode->attack(player, entity);`。
+    fn attack_entity(&mut self, target_id: i32) {
+        self.swing_local();
+        let player_id = self.player().mob.entity.entity_id;
+        self.send_remote(Packet::Interact(InteractPacket {
+            action: interact::ATTACK,
+            source_id: player_id,
+            target_id,
+        }));
+        // 源 `GameMode::attack`（GameMode.cpp:39-45）：noPvP && isPlayer / noPvM && isMob → return；否则 player->attack(entity)。
+        if self.level.adventure_settings.no_pvp
+            && self
+                .level
+                .entities
+                .iter()
+                .any(|p| p.mob.entity.entity_id == target_id)
+        {
+            return;
+        }
+        if self.level.adventure_settings.no_pvm
+            && self
+                .level
+                .mobs
+                .iter()
+                .any(|m| m.entity.entity_id == target_id)
+        {
+            return;
+        }
+        self.player_attack(target_id);
+    }
+
+    /// 源 `GameMode::interact`（GameMode.cpp:34-36）→ `Player::interact(entity)`（Player.cpp:696-712；PORT-NET-142）。
+    fn interact_entity(&mut self, target_id: i32) {
+        let player_id = self.player().mob.entity.entity_id;
+        self.send_remote(Packet::Interact(InteractPacket {
+            action: interact::INTERACT,
+            source_id: player_id,
+            target_id,
+        }));
+        self.player_interact(target_id);
+    }
+
+    /// 源 `Entity::interactPreventDefault()`（Entity.cpp:924-926）：默认 false；唯一覆写 TripodCamera 未移植（差异登记）。
+    fn interact_prevent_default(&self, _target_id: i32) -> bool {
+        false
+    }
+
+    /// 源 `Player::attack(Entity*)`（Player.cpp:719-731；PORT-NET-142）：
+    /// `dmg = inventory->getAttackDamage(entity)`；`dmg > 0` → `entity->hurt(this, dmg)`；
+    /// `item && entity->isMob() && !abilities.instabuild` → `item->hurtEnemy(mob)`；count<=0 清选中槽。
+    fn player_attack(&mut self, target_id: i32) {
+        let dmg = self.level.entities[self.player_index]
+            .inventory
+            .attack_damage();
+        if dmg <= 0 {
+            return;
+        }
+        let (ax, az) = {
+            let e = &self.level.entities[self.player_index].mob.entity;
+            (e.x, e.z)
+        };
+        let mut target_mob = false;
+        if let Some(mi) = self
+            .level
+            .mobs
+            .iter()
+            .position(|m| m.entity.entity_id == target_id)
+        {
+            // 源 `Mob::hurt(source, dmg)`（Mob.cpp:391-441）：source_pos=(attacker.x, attacker.z)；
+            // 客户端 `isClientSide` → 早退（伤害由服务端广播），单机真实结算；
+            // 经 `WorldMobLevel`（PORT-NET-135）透传 `level.is_client_side` 与掉落/音效。
+            target_mob = true;
+            let mut mob = self.level.mobs.remove(mi);
+            let (mx, my, mz) = (mob.entity.x, mob.entity.y, mob.entity.z);
+            let sounds = {
+                let mut ml = WorldMobLevel {
+                    level: &mut self.level,
+                    sounds: Vec::new(),
+                };
+                mob.hurt_base(dmg, Some((ax, az)), &mut ml, &mut self.random);
+                ml.sounds
+            };
+            self.level.mobs.insert(mi, mob);
+            self.flush_mob_sounds_at(sounds, mx, my, mz);
+        } else if let Some(pi) = self
+            .level
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == target_id)
+        {
+            // 源 `Player::hurt(source, dmg)`（Player.cpp:665-694）：source 为玩家（非 BaseEnemy/Arrow）→ is_hostile=false。
+            let placeholder = self.empty_player();
+            let mut target = std::mem::replace(&mut self.level.entities[pi], placeholder);
+            let difficulty = self.level.difficulty;
+            let sounds = {
+                let mut ml = WorldMobLevel {
+                    level: &mut self.level,
+                    sounds: Vec::new(),
+                };
+                target.hurt(dmg, false, difficulty, &mut ml, &mut self.random);
+                ml.sounds
+            };
+            let (tx, ty, tz) = {
+                let e = &target.mob.entity;
+                (e.x, e.y, e.z)
+            };
+            self.level.entities[pi] = target;
+            self.flush_mob_sounds_at(sounds, tx, ty, tz);
+        } else if let Some(ii) = self
+            .level
+            .item_entities
+            .iter()
+            .position(|it| it.entity.entity_id == target_id)
+        {
+            // 源 `Entity::hurt(int)` 虚分派：`ItemEntity::hurt(dmg)`（ItemEntity.cpp 健康值）；非 Mob → 无 item hurtEnemy。
+            self.level.item_entities[ii].hurt(dmg);
+        }
+        // PrimedTnt/FallingTile 源未覆写 hurt（Entity::hurt → markHurt + false），无可观测效果。
+        if target_mob && !self.level.entities[self.player_index].abilities.instabuild {
+            if let Some(mut item) = self.level.entities[self.player_index]
+                .inventory
+                .get_selected()
+            {
+                item.hurt_enemy();
+                let selected = self.level.entities[self.player_index].inventory.selected;
+                if item.count <= 0 {
+                    self.level.entities[self.player_index]
+                        .inventory
+                        .base
+                        .clear_slot(selected);
+                } else {
+                    self.level.entities[self.player_index].set_carried_item(Some(item));
+                }
+            }
+        }
+    }
+
+    /// 源 `Player::interact(Entity*)`（Player.cpp:696-712；PORT-NET-142）：
+    /// `if (entity->interact(this)) return;` → `item && entity->isMob()` → `item->interactEnemy(mob)`；count<=0 清选中槽。
+    fn player_interact(&mut self, target_id: i32) {
+        let Some(mi) = self
+            .level
+            .mobs
+            .iter()
+            .position(|m| m.entity.entity_id == target_id)
+        else {
+            return;
+        };
+        let mut mob = self.level.mobs.remove(mi);
+        // 源 `Sheep::interact`（Sheep.cpp:87-103）：剪毛（Shears）；其余已移植生物 `interact` 返回 super(false)。
+        let handled = if mob.entity.entity_type == mc_world::entity::mob::kinds::mob_types::SHEEP {
+            mc_world::entity::mob::kinds::sheep_interact(
+                &mut self.level,
+                &mut mob,
+                self.player_index,
+            )
+        } else {
+            false
+        };
+        if !handled {
+            // 源 `ItemInstance::interactEnemy(Mob*)` 虚分派：仅 `DyePowderItem` 有覆写（染羊；PORT-NET-098）。
+            if let Some(mut item) = self.level.entities[self.player_index]
+                .inventory
+                .get_selected()
+            {
+                mc_world::entity::mob::kinds::dye_interact_enemy(&mut item, &mut mob);
+                let selected = self.level.entities[self.player_index].inventory.selected;
+                if item.count <= 0 {
+                    self.level.entities[self.player_index]
+                        .inventory
+                        .base
+                        .clear_slot(selected);
+                } else {
+                    self.level.entities[self.player_index].set_carried_item(Some(item));
+                }
+            }
+        }
+        self.level.mobs.insert(mi, mob);
+    }
+
+    /// 源 `MobLevel::play_sound` 的实体位置版本（`Level::playSound(Entity*, name, volume, pitch)`：
+    /// `entity->x, entity->y - heightOffset, entity->z`；PORT-NET-142 用于被攻击生物 hurt 音）。
+    fn flush_mob_sounds_at(&mut self, sounds: Vec<String>, x: f32, y: f32, z: f32) {
+        for name in sounds {
+            self.play_sound(&name, x, y, z, 1.0, 1.0);
         }
     }
 
@@ -1734,13 +2045,18 @@ impl Game {
                         }
                         self.mouse_left = *pressed;
                         if *pressed {
-                            self.start_destroy();
-                            // 源 `handleMouseAction`（Minecraft.cpp:931-937）：左键命中方块 → `player->swing()`。
-                            if self.hit.is_some() {
-                                self.swing_local();
-                            } else if !self.game_mode.creative {
-                                // 源 :963-966：未命中且非创造 → `missTime = 10`（Minecraft.cpp:965）。
-                                self.miss_time = 10;
+                            if self.hit_entity.is_some() {
+                                // 源 `handleBuildAction` 实体 ATTACK 分支在 tick 内执行（tick_local_controls）；
+                                // 命中实体为 `hitResult.isHit()` → 不设置 missTime、不 startDestroyBlock。
+                            } else {
+                                self.start_destroy();
+                                // 源 `handleMouseAction`（Minecraft.cpp:931-937）：左键命中方块 → `player->swing()`。
+                                if self.hit.is_some() {
+                                    self.swing_local();
+                                } else if !self.game_mode.creative {
+                                    // 源 :963-966：未命中且非创造 → `missTime = 10`（Minecraft.cpp:965）。
+                                    self.miss_time = 10;
+                                }
                             }
                         } else {
                             survival_stop_destroy(&mut self.level);
@@ -1749,11 +2065,22 @@ impl Game {
                     1 => {
                         self.mouse_right = *pressed;
                         if *pressed && self.player().use_item.is_null() {
-                            // 源 `Minecraft::handleBuildAction`（:1002-1028）：命中方块先 `useItemOn`；
-                            // 未被吸收（`mayUse`）→ `gameMode->useItem`（UseItem face=255）。
-                            let used_on = self.use_item_on();
-                            if !used_on {
-                                self.use_item();
+                            if let Some(target) = self.hit_entity {
+                                // 源 `Minecraft::handleBuildAction`（Minecraft.cpp:974-1028）实体 INTERACT 分支：
+                                // `interactPreventDefault` → mayUse；InteractPacket + gameMode->interact；
+                                // `mayUse && item && !usingItem` → gameMode->useItem（PORT-NET-142）。
+                                let may_use = !self.interact_prevent_default(target);
+                                self.interact_entity(target);
+                                if may_use {
+                                    self.use_item();
+                                }
+                            } else {
+                                // 源 `Minecraft::handleBuildAction`（:1002-1028）：命中方块先 `useItemOn`；
+                                // 未被吸收（`mayUse`）→ `gameMode->useItem`（UseItem face=255）。
+                                let used_on = self.use_item_on();
+                                if !used_on {
+                                    self.use_item();
+                                }
                             }
                         }
                     }
@@ -2892,5 +3219,129 @@ mod remote_mesh_tests {
             sort_chunk_order(&[(3, 3), (0, 0), (2, 1)], 0.0, 70.0, 0.0),
             vec![1, 2, 0]
         );
+    }
+
+    #[test]
+    fn pick_target_finds_entity_and_suppresses_tile_hit() {
+        let mut game = Game::new(12345);
+        let (px, py, pz, me) = {
+            let e = &game.player().mob.entity;
+            (e.x, e.y, e.z, e.entity_id)
+        };
+        let mut random = Random::new(7);
+        let counter = EntityIdCounter::new();
+        let mut target = Player::new(&counter, &mut random, false, (0, 0, 0));
+        let tid = me + 1000;
+        target.mob.entity.entity_id = tid;
+        // 相机 yaw=0 → 视线 (0,0,-1)；目标玩家位于正前方 2 格、眼高射线穿过其 bb
+        target.mob.entity.set_pos(px, py + EYE_HEIGHT, pz - 2.0);
+        game.level.add_player(target);
+        game.player_mut().mob.entity.set_rot(0.0, 0.0);
+        let (tile, entity) = game.pick_target();
+        assert!(
+            tile.is_none(),
+            "实体命中时 hitResult.type=ENTITY（hit=None）"
+        );
+        assert_eq!(entity, Some(tid));
+        // 视线转向后方 → 不再命中
+        game.player_mut().mob.entity.set_rot(180.0, 0.0);
+        let (_, entity) = game.pick_target();
+        assert_eq!(entity, None);
+    }
+
+    #[test]
+    fn attack_entity_applies_damage_and_respects_no_pvp() {
+        let mut game = Game::new(12345);
+        let (px, py, pz, me) = {
+            let e = &game.player().mob.entity;
+            (e.x, e.y, e.z, e.entity_id)
+        };
+        let mut random = Random::new(7);
+        let counter = EntityIdCounter::new();
+        let mut target = Player::new(&counter, &mut random, false, (0, 0, 0));
+        let tid = me + 1000;
+        target.mob.entity.entity_id = tid;
+        target.mob.entity.set_pos(px, py + EYE_HEIGHT, pz - 2.0);
+        game.level.add_player(target);
+        game.player_mut().mob.entity.set_rot(0.0, 0.0);
+        let dmg = game.player().inventory.attack_damage();
+        assert!(dmg > 0);
+        // 源 handleBuildAction 每 tick（左键按住）实体 ATTACK：swing + InteractPacket + gameMode->attack
+        game.hit_entity = Some(tid);
+        game.mouse_left = true;
+        game.tick();
+        let health = game
+            .level
+            .entities
+            .iter()
+            .find(|p| p.mob.entity.entity_id == tid)
+            .unwrap()
+            .mob
+            .health;
+        assert_eq!(
+            health,
+            20 - dmg,
+            "单机 player->attack → target->hurt 结算伤害"
+        );
+        // noPvP：GameMode::attack 早退（目标重置后不再受伤）
+        for p in game.level.entities.iter_mut() {
+            if p.mob.entity.entity_id == tid {
+                p.mob.health = 20;
+                p.mob.invulnerable_time = 0;
+            }
+        }
+        game.level.adventure_settings.no_pvp = true;
+        game.hit_entity = Some(tid);
+        game.mouse_left = true;
+        game.tick();
+        let health = game
+            .level
+            .entities
+            .iter()
+            .find(|p| p.mob.entity.entity_id == tid)
+            .unwrap()
+            .mob
+            .health;
+        assert_eq!(health, 20, "adventureSettings.noPvp 阻止对玩家攻击");
+        game.mouse_left = false;
+    }
+
+    #[test]
+    fn interact_entity_applies_dye_enemy() {
+        let mut game = Game::new(12345);
+        let (px, py, pz, me) = {
+            let e = &game.player().mob.entity;
+            (e.x, e.y, e.z, e.entity_id)
+        };
+        let mut random = Random::new(7);
+        let counter = EntityIdCounter::new();
+        let mut sheep = mc_world::entity::mob::kinds::spawn_sheep(&counter, &mut random);
+        let sid = me + 2000;
+        sheep.entity.entity_id = sid;
+        sheep.entity.set_pos(px, py, pz - 2.0);
+        sheep.sheep_set_color(0);
+        game.level.add_mob(sheep);
+        // 快捷栏放置染料（aux=1 → ClothTile data = !1 & 0xf = 14 != 0）
+        game.player_mut()
+            .inventory
+            .base
+            .set_item(40, Some(&ItemInstance::new(351, 5, 1)));
+        assert!(game.player_mut().inventory.move_to_selected_slot(40, false));
+        game.player_interact(sid);
+        let sheep = game
+            .level
+            .mobs
+            .iter()
+            .find(|m| m.entity.entity_id == sid)
+            .unwrap();
+        let expected = mc_world::entity::mob::kinds::cloth_tile_data_for_item_aux_value(1);
+        assert_ne!(expected, 0);
+        assert_eq!(
+            sheep.sheep_color(),
+            expected,
+            "DyePowderItem::interactEnemy 染羊"
+        );
+        let sel = game.player().inventory.get_selected().unwrap();
+        assert_eq!(sel.count, 4, "染料使用一次后 count-1");
     }
 }

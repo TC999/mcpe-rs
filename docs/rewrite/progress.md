@@ -2707,3 +2707,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 分表+顺序表（键 (kind,id)）；`Level::tick` 旧位置/NaN/chunkCheck 未建模；Player tick 只 base_tick+拾取、Mob base_tick；玩家 reallyRemove 直接 drop（源延迟 16 tick）；独立 tick_* 公开方法保留不参与主循环 |
 | 后续 | 差异 4 的 reEntries / 实体攻击交互；差异 5 的 animateTick / 16³ y 子块与每帧重建预算 |
+
+---
+
+## M5 证据（PORT-NET-142 · ADR-002 阶段 4c 后续-25：实体攻击/交互路径 + reEntries 不可达关闭）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-25：实体攻击/交互（pick 实体、InteractPacket、GameMode::attack/interact、Player::attack/interact）；reEntries 结构性等价关闭 |
+| 实现 | `play.rs`：`PickTarget`、`Game.hit_entity`、`pick_tile/pick_target`（AABB clip/contains、pickable、dist/range）、左键 tick 实体攻击/右键实体交互分支、`attack_entity/interact_entity/player_attack/player_interact/flush_mob_sounds_at` |
+| 测试 | `mc-client --lib` **84/84**（+3：pick 实体、attack/noPvP、dye 交互）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | hit/hit_entity 双字段（非统一 HitResult）；方块命中距离采样近似；indirectHit 未移植；每 tick 拾取（无插值）；候选分表顺序；右键交互按下触发（源按住每 tick）；interactPreventDefault 恒 false（TripodCamera 未移植）；仅 Sheep/Dye 交互；InteractPacket 仅 remote 发送且无新 loopback 测试；reEntries 源条件下恒不可达（addEntity forced=true、entityRemoved 时 isAlive=!removed=false）→ 未实现重加路径（等价） |
+| 后续 | 差异 5：animateTick / 16³ y 子块与每帧重建预算（isChatting 等价、StartGame 前渲染已由 134 处理） |

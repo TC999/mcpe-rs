@@ -44,8 +44,8 @@ pub struct ClientState {
     pub disconnected: bool,
     /// 世界数据有变化（StartGame 等全量重建），窗口网格需重建（PORT-NET-122）。
     pub level_dirty: bool,
-    /// 需重建网格的具体区块（源 `LevelRenderer` 的 tileChanged → RenderChunk 脏标记，PORT-NET-130）。
-    pub dirty_chunks: Vec<(i32, i32)>,
+    /// 需重建网格的 16³ 子块 `(cx,cy,cz)`（源 `LevelRenderer` 的 tileChanged → RenderChunk 脏标记，PORT-NET-130/146）。
+    pub dirty_chunks: Vec<(i32, i32, i32)>,
     /// 源 `handle(ContainerOpenPacket*)`（ClientSideNetworkHandler.cpp:820-839）的窗口屏请求
     /// （`player->openContainer/openFurnace` + `containerMenu->containerId = packet->containerId`；PORT-NET-137）。
     pub pending_container_open: Option<ContainerOpenPacket>,
@@ -73,20 +73,25 @@ impl ClientState {
         }
     }
 
-    /// 标记区块脏（去重）供窗口增量重建网格。
-    fn mark_chunk_dirty(&mut self, cx: i32, cz: i32) {
-        if !self.dirty_chunks.contains(&(cx, cz)) {
-            self.dirty_chunks.push((cx, cz));
+    /// 标记 16³ 子块脏（去重）供窗口增量重建网格。
+    fn mark_section_dirty(&mut self, s: (i32, i32, i32)) {
+        if !self.dirty_chunks.contains(&s) {
+            self.dirty_chunks.push(s);
+        }
+    }
+
+    /// 标记整列区块脏（ChunkData：源 `setTilesDirty(x0..x1, y0..y1, z0..z1)` 覆盖整列高度 → 全 8 个 y 子块）。
+    fn mark_column_dirty(&mut self, cx: i32, cz: i32) {
+        for cy in 0..crate::play::CHUNK_SECTIONS {
+            self.mark_section_dirty((cx, cy, cz));
         }
     }
 
     /// 源 `LevelRenderer::tileChanged(x,y,z)`（LevelRenderer.cpp:871-874）：`setDirty(x-1, y-1, z-1, x+1, y+1, z+1)`，
-    /// 方块边界上的变更会覆盖相邻区块的网格重建。
-    fn mark_block_dirty(&mut self, x: i32, _y: i32, z: i32) {
-        for cx in ((x - 1) >> 4)..=((x + 1) >> 4) {
-            for cz in ((z - 1) >> 4)..=((z + 1) >> 4) {
-                self.mark_chunk_dirty(cx, cz);
-            }
+    /// 换算 16³ 子块范围（y 子块按源 yChunks 环绕；PORT-NET-145/146）。
+    fn mark_block_dirty(&mut self, x: i32, y: i32, z: i32) {
+        for s in crate::play::dirty_sections_for_tile_change(x, y, z) {
+            self.mark_section_dirty(s);
         }
     }
 }
@@ -155,7 +160,7 @@ impl NetEventCallback for ClientState {
         // → `LevelRenderer::setDirty(x0-1..x1+1)`（LevelRenderer.cpp:877-880）：用 3×3 邻域覆盖（边界列更新会脏到相邻区块）。
         for dx in -1..=1 {
             for dz in -1..=1 {
-                self.mark_chunk_dirty(packet.x + dx, packet.z + dz);
+                self.mark_column_dirty(packet.x + dx, packet.z + dz);
             }
         }
     }

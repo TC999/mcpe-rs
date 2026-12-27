@@ -2759,3 +2759,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 网络层 `ClientState.dirty_chunks` 仍列级（展开整列 8 子块）；`visible` 遮挡/视锥剔除未建模（源提前退出不可达）；listener 非 animateTick 粒子名未实现；`animateRandom` 固定种子 0；`mth` 不写回；时间预算 Instant 近似 |
 | 后续 | 网络层列级→子块级脏事件；粒子旧名称构造（bubble/crit/explode/iconcrack/snowballpoof）与 `animateRandom` 时间播种（不可确定性对拍）等登记项 |
+
+---
+
+## M5 证据（PORT-NET-146 · ADR-002 阶段 4c 后续-29：网络子块脏标记 + mth 随机写回 + Explode 粒子）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-29：网络层脏队列子块级（ChunkData 整列 8 子块；UpdateBlock/Explode 源 tileChanged ±1）、`Game.random_mth`（源 `Mth::_rand`）独立写回、`Explode` 粒子（构造/tick/监听分发） |
+| 实现 | `multiplayer.rs`：`ClientState.dirty_chunks` 三元组 + `mark_section_dirty/mark_column_dirty/mark_block_dirty`；`play.rs`：`random_mth` 字段/初始化/三处粒子路径写回 + `"explode"` 分发 + `tick_network` 直接并入脏子块；`particle.rs`：`ParticleKind::Explode`+`explode` 构造；`particle_engine.rs`：`tick_explode` |
+| 测试 | `mc-client --lib` **91/91**（+1 `listener_dispatches_explode_particle`）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | listener 仍缺 `bubble/crit/iconcrack/snowballpoof` 构造；`animateRandom` 固定种子 0（源时间播种）；`visible` 遮挡/视锥未建模（提前退出不可达）；`ParticleEngine::tick` 兼容入口种子 0；`mth`/shared 同种子起步；时间预算 Instant 近似 |
+| 后续 | 粒子旧名称构造（bubble/crit/iconcrack/snowballpoof）、`animateRandom` 时间播种与 `visible` 剔除等登记项 |

@@ -274,6 +274,7 @@ fn tick_one<L: ParticleLevel>(p: &mut Particle, level: &L) {
         ParticleKind::Bubble => tick_bubble(p, level),
         ParticleKind::Crit => tick_crit(p, level),
         ParticleKind::RedDust => tick_red_dust(p, level),
+        ParticleKind::Explode => tick_explode(p, level),
         _ => p.tick(level),
     }
 }
@@ -330,6 +331,31 @@ fn tick_red_dust<L: ParticleLevel>(p: &mut Particle, level: &L) {
     p.xd *= 0.96;
     p.yd *= 0.96;
     p.zd *= 0.96;
+
+    if p.on_ground {
+        p.xd *= 0.7;
+        p.zd *= 0.7;
+    }
+}
+/// 源 ExplodeParticle::tick（ExplodeParticle.h:31-48；PORT-NET-146）。
+fn tick_explode<L: ParticleLevel>(p: &mut Particle, level: &L) {
+    p.xo = p.x;
+    p.yo = p.y;
+    p.zo = p.z;
+
+    if p.age >= p.lifetime {
+        p.removed = true;
+    }
+    p.age += 1;
+
+    p.tex = 7 - p.age * 8 / p.lifetime;
+
+    p.yd += 0.004;
+    let (xa, ya, za) = (p.xd, p.yd, p.zd);
+    p.move_particle(level, xa, ya, za);
+    p.xd *= 0.90;
+    p.yd *= 0.90;
+    p.zd *= 0.90;
 
     if p.on_ground {
         p.xd *= 0.7;

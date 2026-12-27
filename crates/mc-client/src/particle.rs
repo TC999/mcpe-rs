@@ -54,6 +54,8 @@ pub enum ParticleKind {
     Crit,
     /// 源 RedDustParticle（PORT-NET-143：Obsidian/RedStoneOre animateTick 的 reddust 粒子）。
     RedDust,
+    /// 源 ExplodeParticle（PORT-NET-146：LevelRenderer "explode" 粒子）。
+    Explode,
 }
 
 /// 源 Particle 的公共状态（Particle.h:36-43）+ Entity 的几何子集。
@@ -252,6 +254,31 @@ impl Particle {
         p
     }
 
+    /// 源 `ExplodeParticle` 构造（ExplodeParticle.h:15-29；PORT-NET-146）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn explode(
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        let mut p = Particle::new(x, y, z, xa, ya, za, shared, mth);
+        p.kind = ParticleKind::Explode;
+        p.xd = xa + (mth.next_float() * 2.0 - 1.0) * 0.05;
+        p.yd = ya + (mth.next_float() * 2.0 - 1.0) * 0.05;
+        p.zd = za + (mth.next_float() * 2.0 - 1.0) * 0.05;
+        let c = shared.next_float() * 0.3 + 0.7;
+        p.r_col = c;
+        p.g_col = c;
+        p.b_col = c;
+        p.size = shared.next_float() * shared.next_float() * 6.0 + 1.0;
+        p.lifetime = (16.0 / (shared.next_float() * 0.8 + 0.2)) as i32 + 2;
+        p
+    }
     /// 源 `RedDustParticle` 构造（RedDustParticle.h:15-43；PORT-NET-143）。
     #[allow(clippy::too_many_arguments)]
     pub fn red_dust(

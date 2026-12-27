@@ -472,3 +472,13 @@ RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：网络层 `ClientState.dirty_chunks` 仍列级（展开整列 8 子块）；`visible` 遮挡/视锥剔除未建模（源提前退出不可达）；客户端 listener 非 animateTick 粒子名（bubble/crit/explode/iconcrack/snowballpoof）构造未实现；`animateRandom` 固定种子 0（源时间播种）；粒子 `mth` 随机不写回；时间预算为 Instant 近似（见 PORT-NET-145 卡）。
+
+### 阶段 4c 后续-29 验证（PORT-NET-146）
+
+网络层脏队列子块级（`ChunkData` 3×3 邻域整列 8 子块；`UpdateBlock`/`Explode` 源 `tileChanged` ±1 子块）；`Game.random_mth`（源 `Mth::_rand`）独立写回；`Explode` 粒子构造/tick/监听分发。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **91/91**（+1 `listener_dispatches_explode_particle`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：listener 仍缺 `bubble`/`crit`/`iconcrack`/`snowballpoof` 构造；`animateRandom` 固定种子 0（源时间播种）；`visible` 遮挡/视锥未建模；`ParticleEngine::tick` 兼容入口种子 0；时间预算为 Instant 近似（见 PORT-NET-146 卡）。

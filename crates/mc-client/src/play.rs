@@ -227,6 +227,8 @@ pub struct Game {
     pub player_index: usize,
     pub game_mode: GameMode,
     pub random: Random,
+    /// 源 `Mth::_rand`（`Mth::random()` 的第二独立随机源；与 `random` 分别写回；PORT-NET-146）。
+    pub random_mth: Random,
     /// 源 GameRenderer 的 tick 计数（1/20 秒为单位）。
     pub tick: u64,
     /// 每 tick 的鼠标增量累积（源 Mouse.getDX/DY）。
@@ -460,6 +462,7 @@ impl Game {
                 immutable_world: false,
             },
             random,
+            random_mth: Random::new(seed),
             tick: 0,
             mouse_dx: 0.0,
             mouse_dy: 0.0,
@@ -584,6 +587,7 @@ impl Game {
                 immutable_world: false,
             },
             random,
+            random_mth: Random::new(0),
             tick: 0,
             mouse_dx: 0.0,
             mouse_dy: 0.0,
@@ -730,13 +734,10 @@ impl Game {
             session.client.dirty_chunks.clear();
             self.remote_dirty_chunks.clear();
         } else {
-            // 网络层按列标脏（`ClientState.dirty_chunks`）→ 展开为该列全部 8 个 16³ 子块（PORT-NET-145；列级网络事件差异登记）。
-            for (cx, cz) in session.client.dirty_chunks.drain(..) {
-                for cy in 0..CHUNK_SECTIONS {
-                    let s = (cx, cy, cz);
-                    if !self.remote_dirty_chunks.contains(&s) {
-                        self.remote_dirty_chunks.push(s);
-                    }
+            // 网络层已按 16³ 子块标脏（ChunkData → 3×3 邻域整列 8 子块；UpdateBlock/Explode → 源 tileChanged ±1 子块；PORT-NET-146）。
+            for s in session.client.dirty_chunks.drain(..) {
+                if !self.remote_dirty_chunks.contains(&s) {
+                    self.remote_dirty_chunks.push(s);
                 }
             }
         }
@@ -1046,10 +1047,11 @@ impl Game {
             let mut engine = std::mem::take(&mut self.particles);
             // 源 `ParticleEngine::tick` 使用 `Entity::sharedRandom`/`Mth::_rand`（PORT-NET-145：Lava tick smoke 生成）。
             let mut shared = self.random.clone();
-            let mut mth = self.random.clone();
+            let mut mth = self.random_mth.clone();
             engine.tick_with_randoms(&world, &mut shared, &mut mth);
             self.particles = engine;
             self.random = shared;
+            self.random_mth = mth;
         }
         // 源 SoundEngine::update：听者跟随玩家插值位置
         {
@@ -1258,10 +1260,11 @@ impl Game {
         let world = ParticleWorld { level: &self.level };
         let mut engine = std::mem::take(&mut self.particles);
         let mut shared = self.random.clone();
-        let mut mth = self.random.clone();
+        let mut mth = self.random_mth.clone();
         engine.destroy(&world, x, y, z, &mut shared, &mut mth);
         self.particles = engine;
         self.random = shared;
+        self.random_mth = mth;
     }
 
     /// 源 `Level::playSound`（Level.cpp）→ `SoundEngine::play`。
@@ -2000,7 +2003,7 @@ impl Game {
             (e.x, e.y, e.z)
         };
         let mut shared = self.random.clone();
-        let mut mth = self.random.clone();
+        let mut mth = self.random_mth.clone();
         for eff in effects {
             match eff {
                 ClientEffect::Particle {
@@ -2052,6 +2055,16 @@ impl Game {
                             &mut shared,
                             &mut mth,
                         ),
+                        "explode" => crate::particle::Particle::explode(
+                            x,
+                            y,
+                            z,
+                            xa,
+                            ya,
+                            za,
+                            &mut shared,
+                            &mut mth,
+                        ),
                         "lava" => crate::particle::Particle::lava(x, y, z, &mut shared, &mut mth),
                         "reddust" => crate::particle::Particle::red_dust(
                             x,
@@ -2087,6 +2100,7 @@ impl Game {
             }
         }
         self.random = shared;
+        self.random_mth = mth;
     }
     fn flush_mob_sounds(&mut self, sounds: Vec<String>) {
         if sounds.is_empty() {
@@ -3885,5 +3899,18 @@ mod remote_mesh_tests {
             "M 2 T 0",
             "LavaParticle::tick 以 sharedRandom.nextFloat() > age/lifetime 生成 smoke"
         );
+    }
+
+    #[test]
+    fn listener_dispatches_explode_particle() {
+        let mut game = Game::new(12345);
+        let (px, py, pz) = {
+            let e = &game.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        game.level
+            .add_particle("explode", px, py + 1.0, pz, 0.1, 0.2, 0.3, 0);
+        game.drain_client_effects();
+        assert_eq!(game.particles.count_particles(), "M 1 T 0");
     }
 }

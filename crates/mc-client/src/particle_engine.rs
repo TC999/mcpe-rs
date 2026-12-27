@@ -38,14 +38,39 @@ impl ParticleEngine {
         self.particles[t].push(p);
     }
 
-    /// 源 ParticleEngine::tick（:24-38）：逐桶推进并删除 removed。
-    pub fn tick<L: ParticleLevel>(&mut self, level: &L) {
+    /// 源 ParticleEngine::tick（ParticleEngine.cpp:23-37）：逐桶推进并删除 removed；
+    /// 源 `LavaParticle::tick` 通过 `level->addParticle("smoke", ...)` 向 MISC 桶追加 smoke（本 tick 不再推进；PORT-NET-145）。
+    /// 随机源经参数注入（源 `Entity::sharedRandom` / `Mth::_rand`）。
+    pub fn tick_with_randoms<L: ParticleLevel>(
+        &mut self,
+        level: &L,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) {
+        let mut new_smokes: Vec<Particle> = Vec::new();
         for list in self.particles.iter_mut() {
-            for p in list.iter_mut() {
-                tick_one(p, level);
+            let size = list.len();
+            for p in list.iter_mut().take(size) {
+                if p.kind == ParticleKind::Lava {
+                    if let Some((x, y, z, xd, yd, zd)) = tick_lava_seeded(p, level, shared) {
+                        new_smokes.push(Particle::smoke(x, y, z, xd, yd, zd, 1.0, shared, mth));
+                    }
+                } else {
+                    tick_one(p, level);
+                }
             }
             list.retain(|p| !p.removed);
         }
+        if !new_smokes.is_empty() {
+            self.particles[MISC_TEXTURE].extend(new_smokes);
+        }
+    }
+
+    /// 兼容入口（无共享随机注入；Lava 的 smoke 生成用固定种子 0 的共享随机，确定性差异登记）。
+    pub fn tick<L: ParticleLevel>(&mut self, level: &L) {
+        let mut shared = Random::new(0);
+        let mut mth = Random::new(0);
+        self.tick_with_randoms(level, &mut shared, &mut mth);
     }
 
     /// 源 ParticleEngine::clear：清空全部桶（setLevel 时调用）。
@@ -334,6 +359,43 @@ fn tick_flame<L: ParticleLevel>(p: &mut Particle, level: &L) {
     }
 }
 
+/// 源 `LavaParticle::tick`（LavaParticle.h:41-60）带 `sharedRandom` 版本：返回要生成的 smoke 参数
+/// `(x,y,z,xd,yd,zd)`（源 `if (sharedRandom.nextFloat() > age/lifetime) level->addParticle(smoke, x,y,z,xd,yd,zd)`，
+/// 在 `yd -= 0.03; move(...)` 之前取值；PORT-NET-145）。
+fn tick_lava_seeded<L: ParticleLevel>(
+    p: &mut Particle,
+    level: &L,
+    shared: &mut Random,
+) -> Option<(f32, f32, f32, f32, f32, f32)> {
+    p.xo = p.x;
+    p.yo = p.y;
+    p.zo = p.z;
+
+    if p.age >= p.lifetime {
+        p.removed = true;
+    }
+    p.age += 1;
+
+    let odds = p.age as f32 / p.lifetime as f32;
+    let spawn = if shared.next_float() > odds {
+        Some((p.x, p.y, p.z, p.xd, p.yd, p.zd))
+    } else {
+        None
+    };
+
+    p.yd -= 0.03;
+    let (xa, ya, za) = (p.xd, p.yd, p.zd);
+    p.move_particle(level, xa, ya, za);
+    p.xd *= 0.999;
+    p.yd *= 0.999;
+    p.zd *= 0.999;
+
+    if p.on_ground {
+        p.xd *= 0.7;
+        p.zd *= 0.7;
+    }
+    spawn
+}
 /// 源 LavaParticle::tick（LavaParticle.h:41-60）。
 fn tick_lava<L: ParticleLevel>(p: &mut Particle, level: &L) {
     p.xo = p.x;

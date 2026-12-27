@@ -2746,3 +2746,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 脏标记/重建预算仍列级（源子块级 ±1）；无 1/100s 时间预算与 visible 提前退出；空子块也上传；粒子尺寸仅四类；animateRandom 种子 0；Lava tick smoke；非 animateTick 粒子名未实现 |
 | 后续 | 以上登记差异（列级→子块级脏标记/预算改造、时间预算、其余粒子名/尺寸/行为） |
+
+---
+
+## M5 证据（PORT-NET-145 · ADR-002 阶段 4c 后续-28：子块级脏标记/预算 + Lava tick smoke + 空子块跳过上传 + Crit 渲染尺寸）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-28：16³ 子块级脏标记（源 `setDirty` ±1、y 环绕）、子块级重建预算（near 全/远 3/挂起/视野外）+ 1/100s 时间预算、窗口按子块增量上传并跳过空子块、`LavaParticle::tick` smoke 生成、Crit 渲染尺寸演化 |
+| 实现 | `play.rs`：`dirty_sections_for_tile_change`、`section_distance_sqr`、`ChunkSectionKey`、三元组 `DirtyRebuildSelection`、子块 `select_dirty_chunk_rebuilds`、`build_chunk_section`/`rebuild_dirty_section`、子块 `remote_dirty_chunks`/`take_dirty_chunks`/`rebuilt_chunks`/`pending_dirty_chunks`、`PlayApp::update` near/far/pending + 10ms 时间预算、`Game::tick_local_controls` 改用 `tick_with_randoms`；`play_window.rs`：按 `(cx,cy,cz)` 增量上传、全量/增量/重排跳过 `all_empty`；`particle_engine.rs`：`tick_with_randoms`/`tick_lava_seeded`/`tick` 兼容入口；`particle.rs`：Crit 加入 `oSize*clamp(...)` |
+| 测试 | `mc-client --lib` **90/90**（+2：`dirty_sections_for_tile_change_matches_source_set_dirty`、`lava_particle_tick_emits_smoke_with_shared_random`；`dirty_section_rebuild_budget_selects_near_and_three_far` 替换旧列版；remote dirty 与 loopback 断言更新）；`s1_play` 25/25；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 网络层 `ClientState.dirty_chunks` 仍列级（展开整列 8 子块）；`visible` 遮挡/视锥剔除未建模（源提前退出不可达）；listener 非 animateTick 粒子名未实现；`animateRandom` 固定种子 0；`mth` 不写回；时间预算 Instant 近似 |
+| 后续 | 网络层列级→子块级脏事件；粒子旧名称构造（bubble/crit/explode/iconcrack/snowballpoof）与 `animateRandom` 时间播种（不可确定性对拍）等登记项 |

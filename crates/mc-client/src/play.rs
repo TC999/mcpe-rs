@@ -278,7 +278,8 @@ pub struct Game {
     /// 上次同步时的 handler.messages 快照（用于检测新消息）。
     remote_last_handler_messages: Vec<String>,
     /// 待重建网格的具体区块（PORT-NET-130：源 LevelRenderer 脏区块）。
-    remote_dirty_chunks: Vec<(i32, i32)>,
+    /// 待重建网格的 16³ 子块 `(cx, cy, cz)`（源 `LevelRenderer::setDirty` 子块级；PORT-NET-145）。
+    remote_dirty_chunks: Vec<(i32, i32, i32)>,
     /// 源 `Minecraft::missTime`（PORT-NET-132）：左键未命中且非创造 → 10 tick 冷却（逐 tick 递减）。
     pub miss_time: i32,
     /// 源 `Mouse::getX/Y`（物理像素；PORT-NET-135：Gui::tickItemDrop 的鼠标槽位判定）。
@@ -729,9 +730,13 @@ impl Game {
             session.client.dirty_chunks.clear();
             self.remote_dirty_chunks.clear();
         } else {
-            for c in session.client.dirty_chunks.drain(..) {
-                if !self.remote_dirty_chunks.contains(&c) {
-                    self.remote_dirty_chunks.push(c);
+            // 网络层按列标脏（`ClientState.dirty_chunks`）→ 展开为该列全部 8 个 16³ 子块（PORT-NET-145；列级网络事件差异登记）。
+            for (cx, cz) in session.client.dirty_chunks.drain(..) {
+                for cy in 0..CHUNK_SECTIONS {
+                    let s = (cx, cy, cz);
+                    if !self.remote_dirty_chunks.contains(&s) {
+                        self.remote_dirty_chunks.push(s);
+                    }
                 }
             }
         }
@@ -757,7 +762,7 @@ impl Game {
     }
 
     /// 取走待重建网格的脏区块（源 LevelRenderer 的脏 RenderChunk 消费，PORT-NET-130）。
-    pub fn take_dirty_chunks(&mut self) -> Vec<(i32, i32)> {
+    pub fn take_dirty_chunks(&mut self) -> Vec<ChunkSectionKey> {
         std::mem::take(&mut self.remote_dirty_chunks)
     }
 
@@ -773,16 +778,14 @@ impl Game {
         }
     }
 
-    /// 消费联机 Level 的本地预测方块变更（源 `LevelListener::tileChanged` 队列化等价，PORT-NET-131）：
-    /// 每条变更以 `tileChanged(x,y,z)` 的 ±1 邻域标记脏区块（源 LevelRenderer::tileChanged）。
+    /// 消费联机 Level 的本地预测方块变更（源 `LevelListener::tileChanged` → `LevelRenderer::tileChanged`，PORT-NET-131/145）：
+    /// 每条变更按 `setDirty(x-1,y-1,z-1, x+1,y+1,z+1)` 换算 16³ 子块 `(cx,cy,cz)`（y 子块按源 yChunks=8 取模环绕）。
     fn drain_local_tile_changes(&mut self) {
         let changes = std::mem::take(&mut self.level.client_tile_changes);
-        for (x, _y, z) in changes {
-            for cx in ((x - 1) >> 4)..=((x + 1) >> 4) {
-                for cz in ((z - 1) >> 4)..=((z + 1) >> 4) {
-                    if !self.remote_dirty_chunks.contains(&(cx, cz)) {
-                        self.remote_dirty_chunks.push((cx, cz));
-                    }
+        for (x, y, z) in changes {
+            for s in dirty_sections_for_tile_change(x, y, z) {
+                if !self.remote_dirty_chunks.contains(&s) {
+                    self.remote_dirty_chunks.push(s);
                 }
             }
         }
@@ -1041,8 +1044,12 @@ impl Game {
         {
             let world = ParticleWorld { level: &self.level };
             let mut engine = std::mem::take(&mut self.particles);
-            engine.tick(&world);
+            // 源 `ParticleEngine::tick` 使用 `Entity::sharedRandom`/`Mth::_rand`（PORT-NET-145：Lava tick smoke 生成）。
+            let mut shared = self.random.clone();
+            let mut mth = self.random.clone();
+            engine.tick_with_randoms(&world, &mut shared, &mut mth);
             self.particles = engine;
+            self.random = shared;
         }
         // 源 SoundEngine::update：听者跟随玩家插值位置
         {
@@ -2349,19 +2356,29 @@ pub fn build_chunk_mesh(level: &Level, cx: i32, cz: i32) -> Option<Vec<ChunkMesh
     if !level.has_chunk(cx, cz) {
         return None;
     }
-    let render = WorldRender { level };
     let mut out = Vec::with_capacity(CHUNK_SECTIONS as usize);
     for cy in 0..CHUNK_SECTIONS {
-        let mesh = rebuild_chunk(&render, (cx * 16, cy * 16, cz * 16), (16, 16, 16));
-        out.push(ChunkMeshEntry {
-            cx,
-            cy,
-            cz,
-            mesh,
-            buffers: None,
-        });
+        if let Some(entry) = build_chunk_section(level, cx, cy, cz) {
+            out.push(entry);
+        }
     }
     Some(out)
+}
+
+/// 单个 16³ 子块网格（源 `Chunk::rebuild`；PORT-NET-145）。未加载列或 cy 越界返回 None。
+pub fn build_chunk_section(level: &Level, cx: i32, cy: i32, cz: i32) -> Option<ChunkMeshEntry> {
+    if !level.has_chunk(cx, cz) || !(0..CHUNK_SECTIONS).contains(&cy) {
+        return None;
+    }
+    let render = WorldRender { level };
+    let mesh = rebuild_chunk(&render, (cx * 16, cy * 16, cz * 16), (16, 16, 16));
+    Some(ChunkMeshEntry {
+        cx,
+        cy,
+        cz,
+        mesh,
+        buffers: None,
+    })
 }
 
 pub fn build_remote_meshes(level: &Level, pcx: i32, pcz: i32) -> Vec<ChunkMeshEntry> {
@@ -2582,12 +2599,12 @@ pub struct PlayApp {
     pub i18n: crate::i18n::I18n,
     /// 粒子渲染的相机基向量（每帧按插值位置重算）。
     pub particle_cam: crate::particle_render::ParticleCamera,
-    /// 本帧增量重建的区块（PORT-NET-133：窗口只重新上传这些区块的 GPU 缓冲）。
-    pub rebuilt_chunks: Vec<(i32, i32)>,
+    /// 本帧增量重建的 16³ 子块 `(cx,cy,cz)`（PORT-NET-133/145：窗口只重新上传这些子块的 GPU 缓冲）。
+    pub rebuilt_chunks: Vec<ChunkSectionKey>,
     /// 本帧是否为全量重建（清空 GPU 上传缓存后全量上传）。
     pub full_rebuild: bool,
-    /// 远脏区块挂起队列（源 `dirtyChunks` 中超出每帧 3 个预算的剩余项；PORT-NET-143）。
-    pub pending_dirty_chunks: Vec<(i32, i32)>,
+    /// 远脏子块挂起队列（源 `dirtyChunks` 中超出每帧 3 个或时间预算的剩余项；PORT-NET-143/145）。
+    pub pending_dirty_chunks: Vec<ChunkSectionKey>,
 }
 
 impl PlayApp {
@@ -2781,28 +2798,57 @@ impl PlayApp {
         } else {
             self.pending_dirty_chunks.extend(dirty_chunks);
             if !self.pending_dirty_chunks.is_empty() {
-                // 源 `LevelRenderer::updateDirtyChunks` 快速路径（PORT-NET-143）：近区块全重建、远区块每帧最多 3 个，其余挂起。
+                // 源 `LevelRenderer::updateDirtyChunks` 快速路径（PORT-NET-143/145）：16³ 子块粒度；
+                // 近子块全重建；远子块最近 3 个且受 `chunkWatch` 1/100s 时间预算限制，其余挂起。
                 let e = &self.game.player().mob.entity;
                 let (px, py, pz) = (e.x, e.y, e.z);
-                let (selected, pending) =
+                let (near, far, mut pending) =
                     select_dirty_chunk_rebuilds(&self.pending_dirty_chunks, pcx, pcz, px, py, pz);
-                self.pending_dirty_chunks = pending;
-                for (cx, cz) in selected {
-                    // 源 `Chunk`（16³ 子块）重建：Rust 按列脏标记重建该列全部 8 个子块（PORT-NET-144；列级脏差异登记）。
-                    self.meshes.retain(|m| !(m.cx == cx && m.cz == cz));
-                    if let Some(entries) = build_chunk_mesh(&self.game.level, cx, cz) {
-                        self.meshes.extend(entries);
-                    }
-                    if !self.rebuilt_chunks.contains(&(cx, cz)) {
-                        self.rebuilt_chunks.push((cx, cz));
-                    }
+                // 源 `Stopwatch chunkWatch; chunkWatch.start();` 在 near 重建之前（LevelRenderer.cpp:675-677）。
+                let start = Instant::now();
+                for (cx, cy, cz) in near {
+                    self.rebuild_dirty_section(cx, cy, cz);
                 }
+                for (i, &(cx, cy, cz)) in far.iter().enumerate() {
+                    if start.elapsed() >= std::time::Duration::from_millis(10) {
+                        // 源 `ttt >= MaxFrameTime` → break（未重建的远子块留在 dirtyChunks）。
+                        pending.extend(far[i..].iter().copied());
+                        break;
+                    }
+                    self.rebuild_dirty_section(cx, cy, cz);
+                }
+                self.pending_dirty_chunks = pending;
                 self.rebuilt = true;
             }
         }
         // 源 `LevelRenderer::render`（LevelRenderer.cpp:331-333）：每次渲染 `resortChunks` + `DistanceChunkSorter` 排序后绘制
         // （PORT-NET-140）：重排 meshes 供窗口按序上传/绘制。
         self.sort_render_meshes();
+    }
+
+    /// 重建单个 16³ 子块网格（源 `Chunk::rebuild`；PORT-NET-145）并登记为窗口增量上传项。
+    fn rebuild_dirty_section(&mut self, cx: i32, cy: i32, cz: i32) {
+        let entry = build_chunk_section(&self.game.level, cx, cy, cz);
+        match entry {
+            Some(mesh_entry) => {
+                if let Some(slot) = self
+                    .meshes
+                    .iter_mut()
+                    .find(|m| m.cx == cx && m.cy == cy && m.cz == cz)
+                {
+                    *slot = mesh_entry;
+                } else {
+                    self.meshes.push(mesh_entry);
+                }
+            }
+            None => self
+                .meshes
+                .retain(|m| !(m.cx == cx && m.cy == cy && m.cz == cz)),
+        }
+        let key = (cx, cy, cz);
+        if !self.rebuilt_chunks.contains(&key) {
+            self.rebuilt_chunks.push(key);
+        }
     }
 
     fn sort_render_meshes(&mut self) {
@@ -2913,62 +2959,87 @@ pub fn sort_chunk_order(chunks: &[(i32, i32)], px: f32, py: f32, pz: f32) -> Vec
     order
 }
 
-/// 源 `Chunk::distanceToSqr`（区块中心 `(cx*16+8, 64, cz*16+8)`；16×128 列近似；PORT-NET-140/143）。
-pub fn chunk_distance_sqr(cx: i32, cz: i32, px: f32, py: f32, pz: f32) -> f32 {
+/// 16³ 子块键 `(cx, cy, cz)`（源 `LevelRenderer` 的 `Chunk` 坐标；PORT-NET-145）。
+pub type ChunkSectionKey = (i32, i32, i32);
+
+/// 源 `LevelRenderer::tileChanged`（LevelRenderer.cpp:841-874）→ `setDirty(x-1,y-1,z-1, x+1,y+1,z+1)`：
+/// 每轴 floorDiv(16) 得到覆盖的子块范围（最多 2 个/轴）；源 `yy = y % yChunks; if (yy<0) yy+=yChunks` →
+/// Rust `rem_euclid(CHUNK_SECTIONS)` 保留 y 环绕（如 y=127 时 y+1=128 → cy=8 → 0）。
+pub fn dirty_sections_for_tile_change(x: i32, y: i32, z: i32) -> Vec<ChunkSectionKey> {
+    let mut out = Vec::new();
+    for cx in (x - 1).div_euclid(16)..=(x + 1).div_euclid(16) {
+        for cy in (y - 1).div_euclid(16)..=(y + 1).div_euclid(16) {
+            let cy = cy.rem_euclid(CHUNK_SECTIONS);
+            for cz in (z - 1).div_euclid(16)..=(z + 1).div_euclid(16) {
+                out.push((cx, cy, cz));
+            }
+        }
+    }
+    out
+}
+
+/// 源 `Chunk::distanceToSqr`（子块中心 `(cx*16+8, cy*16+8, cz*16+8)`；PORT-NET-144/145）。
+pub fn section_distance_sqr(cx: i32, cy: i32, cz: i32, px: f32, py: f32, pz: f32) -> f32 {
     let xm = (cx * 16 + 8) as f32;
+    let ym = (cy * 16 + 8) as f32;
     let zm = (cz * 16 + 8) as f32;
     let dx = px - xm;
-    let dy = py - 64.0;
+    let dy = py - ym;
     let dz = pz - zm;
     dx * dx + dy * dy + dz * dz
 }
 
-/// 源 `LevelRenderer::updateDirtyChunks`（LevelRenderer.cpp:593-749，`slow=false` 快速路径；PORT-NET-143）：
-/// - 视野外（`|cx-pcx|>VIEW_CHUNKS || |cz-pcz|>VIEW_CHUNKS`）丢弃（既有 Rust 行为）；
-/// - `distanceToSqr <= 32²` 的近脏区块全部本轮重建（近区块集合按距离排序后逆序，源 :680-688）；
+/// 源 `LevelRenderer::updateDirtyChunks`（LevelRenderer.cpp:593-749，`slow=false` 快速路径；PORT-NET-143/145）：
+/// - 视野外（`|cx-pcx|>VIEW_CHUNKS || |cz-pcz|>VIEW_CHUNKS`）或非法 cy 丢弃；
+/// - `distanceToSqr <= 32²` 的近脏子块全部本轮重建（按距离排序后逆序，源 :680-688）；
 /// - 远的按距离取最近 3 个（`count=3`，源 :623-671），其余留在 `pending` 待后续帧；
 ///
-/// 差异登记：区块粒度 16×128 整列（中心 `(cx*16+8,64,cz*16+8)`，源 16³ 子块）；无源 1/100s 时间预算与
-/// `visible` 提前退出；DirtyChunkSorter 的 id 平局项以距离稳定排序代替。
+/// 返回 `(nearest_all, far_selected, pending)`。
 ///
-/// 返回 `(本轮重建列表, 剩余挂起列表)`。
-pub type DirtyRebuildSelection = (Vec<(i32, i32)>, Vec<(i32, i32)>);
+/// 差异登记：`visible` 字段（遮挡/视锥剔除）未建模（源 `!chunk->visible && i != count-1` 提前退出不可达）；
+/// DirtyChunkSorter 的 id 平局项以稳定距离排序近似；源 `chunkWatch` 1/100s 时间预算由 `PlayApp::update` 施加。
+pub type DirtyRebuildSelection = (
+    Vec<ChunkSectionKey>,
+    Vec<ChunkSectionKey>,
+    Vec<ChunkSectionKey>,
+);
 pub fn select_dirty_chunk_rebuilds(
-    dirty: &[(i32, i32)],
+    dirty: &[ChunkSectionKey],
     pcx: i32,
     pcz: i32,
     px: f32,
     py: f32,
     pz: f32,
 ) -> DirtyRebuildSelection {
-    let mut near: Vec<(f32, (i32, i32))> = Vec::new();
-    let mut far: Vec<(f32, (i32, i32))> = Vec::new();
-    for &(cx, cz) in dirty {
-        if (cx - pcx).abs() > VIEW_CHUNKS || (cz - pcz).abs() > VIEW_CHUNKS {
+    let mut near: Vec<(f32, ChunkSectionKey)> = Vec::new();
+    let mut far: Vec<(f32, ChunkSectionKey)> = Vec::new();
+    for &s @ (cx, cy, cz) in dirty {
+        if (cx - pcx).abs() > VIEW_CHUNKS
+            || (cz - pcz).abs() > VIEW_CHUNKS
+            || !(0..CHUNK_SECTIONS).contains(&cy)
+        {
             continue;
         }
-        let d = chunk_distance_sqr(cx, cz, px, py, pz);
+        let d = section_distance_sqr(cx, cy, cz, px, py, pz);
         if d > 1024.0 {
-            far.push((d, (cx, cz)));
+            far.push((d, s));
         } else {
-            near.push((d, (cx, cz)));
+            near.push((d, s));
         }
     }
     near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     far.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut selected: Vec<(i32, i32)> = Vec::new();
-    for (_, c) in near.into_iter().rev() {
-        selected.push(c);
-    }
-    let mut pending: Vec<(i32, i32)> = Vec::new();
-    for (i, (_, c)) in far.into_iter().enumerate() {
+    let near_sel: Vec<ChunkSectionKey> = near.into_iter().rev().map(|(_, s)| s).collect();
+    let mut far_sel: Vec<ChunkSectionKey> = Vec::new();
+    let mut pending: Vec<ChunkSectionKey> = Vec::new();
+    for (i, (_, s)) in far.into_iter().enumerate() {
         if i < 3 {
-            selected.push(c);
+            far_sel.push(s);
         } else {
-            pending.push(c);
+            pending.push(s);
         }
     }
-    (selected, pending)
+    (near_sel, far_sel, pending)
 }
 
 /// 源 `LevelRenderer::render` 的 `resortChunks` + `DistanceChunkSorter`（16³ 子块粒度；PORT-NET-144）：
@@ -3458,10 +3529,39 @@ mod remote_mesh_tests {
         assert!(game.level.set_tile(1, 20, 1, 1));
         game.tick_network();
         let dirty = game.take_dirty_chunks();
+        // set_tile(1,20,1) → tileChanged 子块 (0,1,0)（y 20 → cy=1；x/z 无边界跨块）
         assert!(
-            dirty.contains(&(0, 0)),
-            "local set_tile should mark chunk dirty: {dirty:?}"
+            dirty.contains(&(0, 1, 0)),
+            "local set_tile should mark section dirty: {dirty:?}"
         );
+    }
+
+    #[test]
+    fn dirty_sections_for_tile_change_matches_source_set_dirty() {
+        // 块内方块：单子块
+        assert_eq!(dirty_sections_for_tile_change(5, 5, 5), vec![(0, 0, 0)]);
+        // 边界 x/z=16、y=64（±1 均跨 16 边界）：2×2×2 = 8 子块
+        let mut got = dirty_sections_for_tile_change(16, 64, 16);
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                (0, 3, 0),
+                (0, 3, 1),
+                (0, 4, 0),
+                (0, 4, 1),
+                (1, 3, 0),
+                (1, 3, 1),
+                (1, 4, 0),
+                (1, 4, 1),
+            ]
+        );
+        // y=127 → y+1=128 → floorDiv=8 → 源 `yy = y % yChunks` 环绕为 0（PORT-NET-145）
+        let got = dirty_sections_for_tile_change(0, 127, 0);
+        assert!(got.contains(&(-1, 7, -1)));
+        assert!(got.contains(&(-1, 0, -1)));
+        assert!(got.contains(&(0, 7, 0)));
+        assert!(got.contains(&(0, 0, 0)));
     }
 
     #[test]
@@ -3738,18 +3838,52 @@ mod remote_mesh_tests {
     }
 
     #[test]
-    fn dirty_chunk_rebuild_budget_selects_near_and_three_far() {
-        let dirty = vec![(0, 0), (2, 0), (4, 0), (5, 0), (6, 0), (8, 0)];
-        let (selected, pending) = select_dirty_chunk_rebuilds(&dirty, 2, 0, 40.0, 70.0, 8.0);
-        let mut got = selected.clone();
-        got.sort();
+    fn dirty_section_rebuild_budget_selects_near_and_three_far() {
+        // 玩家 (40,70,8)，pcx=2,pcz=0；cy=4 中心 y=72 → dy=-2
+        let dirty = vec![
+            (0, 4, 0),
+            (2, 4, 0),
+            (4, 4, 0),
+            (5, 4, 0),
+            (6, 4, 0),
+            (8, 4, 0),
+            (0, 0, 0),
+        ];
+        let (near, far, pending) = select_dirty_chunk_rebuilds(&dirty, 2, 0, 40.0, 70.0, 8.0);
+        assert_eq!(near, vec![(2, 4, 0)], "近子块 d=4 <= 1024");
         assert_eq!(
-            got,
-            vec![(0, 0), (2, 0), (4, 0), (5, 0)],
-            "近区块 (2,0) + 最近 3 个远区块；视野外 (8,0) 丢弃"
+            far,
+            vec![(0, 4, 0), (4, 4, 0), (5, 4, 0)],
+            "最近 3 个远子块（d=1028,1028,2308）；视野外 (8,4,0) 丢弃"
         );
-        assert_eq!(pending, vec![(6, 0)], "超出每帧 3 个远区块预算 → 挂起");
-        assert!(chunk_distance_sqr(2, 0, 40.0, 70.0, 8.0) <= 1024.0);
-        assert!(chunk_distance_sqr(6, 0, 40.0, 70.0, 8.0) > 1024.0);
+        assert_eq!(
+            pending,
+            vec![(6, 4, 0), (0, 0, 0)],
+            "超出每帧 3 个预算 → 挂起（d=4100, 4868）"
+        );
+        assert!(section_distance_sqr(2, 4, 0, 40.0, 70.0, 8.0) <= 1024.0);
+        assert!(section_distance_sqr(6, 4, 0, 40.0, 70.0, 8.0) > 1024.0);
+    }
+
+    #[test]
+    fn lava_particle_tick_emits_smoke_with_shared_random() {
+        let mut game = Game::new(12345);
+        let mut shared = Random::new(0);
+        let mut mth = Random::new(0);
+        let mut lava = crate::particle::Particle::lava(8.5, 70.0, 8.5, &mut shared, &mut mth);
+        lava.lifetime = 1000;
+        lava.age = 0;
+        game.particles.add(lava);
+        assert_eq!(game.particles.count_particles(), "M 1 T 0");
+        let mut engine = std::mem::take(&mut game.particles);
+        let mut r1 = Random::new(7);
+        let mut r2 = Random::new(7);
+        engine.tick_with_randoms(&ParticleWorld { level: &game.level }, &mut r1, &mut r2);
+        game.particles = engine;
+        assert_eq!(
+            game.particles.count_particles(),
+            "M 2 T 0",
+            "LavaParticle::tick 以 sharedRandom.nextFloat() > age/lifetime 生成 smoke"
+        );
     }
 }

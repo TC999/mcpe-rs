@@ -369,24 +369,39 @@ impl WindowApp {
             self.app.rebuilt_chunks.clear();
             self.uploaded.clear();
             for e in &self.app.meshes {
+                // 源 `Chunk::isEmpty` 子块不绘制（PORT-NET-145）：空子块不上传 GPU 缓冲。
+                if e.mesh.all_empty() {
+                    continue;
+                }
                 let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
                 self.uploaded.push((e.cx, e.cy, e.cz, buffers));
             }
             return;
         }
         let changed = std::mem::take(&mut self.app.rebuilt_chunks);
-        for (cx, cz) in changed {
-            // 列级脏标记 → 重传该列全部 8 个 16³ 子块（PORT-NET-144）。
-            self.uploaded.retain(|(x, _, z, _)| !(*x == cx && *z == cz));
-            for e in self.app.meshes.iter().filter(|m| m.cx == cx && m.cz == cz) {
-                let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
-                self.uploaded.push((e.cx, e.cy, e.cz, buffers));
+        for (cx, cy, cz) in changed {
+            // 子块级脏标记 → 仅重传该 16³ 子块（PORT-NET-145）。
+            self.uploaded
+                .retain(|(x, y, z, _)| !(*x == cx && *y == cy && *z == cz));
+            if let Some(e) = self
+                .app
+                .meshes
+                .iter()
+                .find(|m| m.cx == cx && m.cy == cy && m.cz == cz)
+            {
+                if !e.mesh.all_empty() {
+                    let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+                    self.uploaded.push((e.cx, e.cy, e.cz, buffers));
+                }
             }
         }
-        // 源 `LevelRenderer::renderChunks` 按 `sortedChunks` 顺序绘制（PORT-NET-140/144）：
-        // `uploaded` 重排为 `app.meshes` 的距离排序顺序（缓冲按 `(cx,cy,cz)` 复用，缺失才上传）。
+        // 源 `LevelRenderer::renderChunks` 按 `sortedChunks` 顺序绘制（PORT-NET-140/144/145）：
+        // `uploaded` 重排为 `app.meshes` 的距离排序顺序（缓冲按 `(cx,cy,cz)` 复用，缺失才上传；空子块跳过）。
         let mut ordered = Vec::with_capacity(self.app.meshes.len());
         for e in &self.app.meshes {
+            if e.mesh.all_empty() {
+                continue;
+            }
             if let Some(pos) = self
                 .uploaded
                 .iter()

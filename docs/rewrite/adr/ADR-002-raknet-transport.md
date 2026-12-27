@@ -462,3 +462,13 @@ RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：脏标记/重建预算仍列级（源子块级 ±1）；源 1/100s 重建时间预算与 visible 提前退出未建模；粒子尺寸/名称/行为其余登记项（见 PORT-NET-143/144 卡）。
+
+### 阶段 4c 后续-28 验证（PORT-NET-145）
+
+16³ 子块级脏标记（源 `setDirty` ±1、y 环绕）与子块级重建预算（near 全/远 3/挂起/视野外 + 1/100s 时间预算）；窗口按 `(cx,cy,cz)` 增量上传并跳过空子块；`LavaParticle::tick` smoke 生成；Crit 渲染尺寸演化。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **90/90**（+2；预算测试改子块版）；`s1_play` 25/25；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：网络层 `ClientState.dirty_chunks` 仍列级（展开整列 8 子块）；`visible` 遮挡/视锥剔除未建模（源提前退出不可达）；客户端 listener 非 animateTick 粒子名（bubble/crit/explode/iconcrack/snowballpoof）构造未实现；`animateRandom` 固定种子 0（源时间播种）；粒子 `mth` 随机不写回；时间预算为 Instant 近似（见 PORT-NET-145 卡）。

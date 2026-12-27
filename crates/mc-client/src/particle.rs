@@ -395,7 +395,8 @@ impl Particle {
         // Smoke/RedDust：`size = oSize * clamp((age+a)/lifetime*32, 0, 1)`；
         // Flame：`oSize * (1 - s*s*0.5)`；Lava：`oSize * (1 - s*s)`（s=(age+a)/lifetime）。
         let size = match self.kind {
-            ParticleKind::Smoke | ParticleKind::RedDust => {
+            ParticleKind::Smoke | ParticleKind::RedDust | ParticleKind::Crit => {
+                // 源 SmokeParticle.h:36-42 / RedDustParticle.h:45-51 / CritParticle2.h:38-45 同一公式
                 let l = (((self.age as f32 + a) / self.lifetime as f32) * 32.0).clamp(0.0, 1.0);
                 self.o_size * l
             }

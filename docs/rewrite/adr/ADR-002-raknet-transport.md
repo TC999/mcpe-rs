@@ -386,3 +386,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **74/74**、`multiplayer_loopback` **13/13**（+1 `remote_game_sends_local_player_action_packets`）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-19 验证（PORT-NET-136）
+
+`Level.difficulty: Difficulty` 四态替代 `difficulty_peaceful` 布尔；客户端 tick 按 `is_client_side` 写 Normal/Easy。
+
+- `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **75/75**（+1 `level_difficulty_follows_source_rules`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

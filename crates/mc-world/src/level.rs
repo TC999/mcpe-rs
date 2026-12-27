@@ -13,7 +13,7 @@
 use crate::chunk::ChunkData;
 use crate::data_layer::{CHUNK_WIDTH, LEVEL_HEIGHT};
 use crate::entity::falling_tile::FallingTile;
-use crate::entity::mob::player::Player;
+use crate::entity::mob::player::{Difficulty, Player};
 use crate::entity::mob::MobLevel;
 use crate::entity::{EntityIdCounter, EntityLevel};
 use crate::explosion::{Explosion, ExplosionSource};
@@ -140,7 +140,8 @@ pub struct Level {
     /// `multiplayer_client` 下 `set_tile`/`set_tile_and_data`/`set_data` 实际变化时 push，窗口消费为脏区块。
     pub client_tile_changes: Vec<(i32, i32, i32)>,
     pub counter: EntityIdCounter,
-    pub difficulty_peaceful: bool,
+    /// 源 `Level::difficulty`（Difficulty.h 四态；PORT-NET-136）。
+    pub difficulty: Difficulty,
     pub spawn_mobs: bool,
     /// 源 `Level::_spawnEnemies`（Level.h:321；构造 true）。
     pub spawn_enemies: bool,
@@ -236,7 +237,7 @@ impl Level {
             client_update_resets: Vec::new(),
             client_tile_changes: Vec::new(),
             counter: EntityIdCounter::new(),
-            difficulty_peaceful: false,
+            difficulty: Difficulty::Normal,
             spawn_mobs: true,
             spawn_enemies: true,
             spawn_friendlies: true,
@@ -982,7 +983,7 @@ impl Level {
         self.mob_spawn_tick += 1;
         if self.mob_spawn_tick >= 2 {
             self.mob_spawn_tick = 0;
-            let spawn_enemies = self.spawn_enemies && !self.difficulty_peaceful;
+            let spawn_enemies = self.spawn_enemies && self.difficulty != Difficulty::Peaceful;
             let spawn_friendlies = self.spawn_friendlies && (self.time % 400) < 2;
             let mut random = std::mem::replace(&mut self.random, Random::new(0));
             crate::mob_spawner::tick_spawner(self, spawn_enemies, spawn_friendlies, &mut random);

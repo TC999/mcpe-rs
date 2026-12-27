@@ -4,7 +4,6 @@
 //!   `std::set<TilePos>` 语义（按 `TilePos::hashCode` 去重 / 排序）；
 //! - PORT-NET-088：`Explosion::explode`（Explosion.cpp:19-114）。
 
-use crate::entity::mob::player::Difficulty;
 use crate::entity::mob::MobLevel;
 use crate::level::Level;
 use crate::phys::AABB;
@@ -233,11 +232,7 @@ impl Explosion {
 
         let source_pos = self.source.map(|s| (s.x, s.z));
         let is_hostile = self.source.is_some_and(|s| s.hostile);
-        let difficulty = if level.difficulty_peaceful {
-            Difficulty::Peaceful
-        } else {
-            Difficulty::Normal
-        };
+        let difficulty = level.difficulty;
 
         for (i, (xa, ya, za, push, dmg)) in player_hits {
             level.entities[i].hurt(dmg, is_hostile, difficulty, &mut *mob_level, random);

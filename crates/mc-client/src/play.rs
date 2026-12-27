@@ -22,7 +22,7 @@ use mc_render::gpu::{GpuContext, RenderPipeline};
 use mc_render::tesselator::Tesselator;
 use mc_render::tile_renderer::{tesselate_block_in_world, BlockFace, FaceParams, RenderLevel};
 use mc_render::transform::{identity, mul, rotation, Mat4};
-use mc_world::entity::mob::player::Player;
+use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::EntityIdCounter;
 use mc_world::game_mode::GameMode;
 use mc_world::item_instance::ItemInstance;
@@ -478,7 +478,7 @@ impl Game {
 
         // 源 Level::tick 每 2 tick 调 MobSpawner::tick（Level.cpp:185-195）
         if self.tick % 2 == 0 && self.level.spawn_mobs && !self.game_mode.creative {
-            let spawn_enemies = !self.level.difficulty_peaceful;
+            let spawn_enemies = self.level.difficulty != Difficulty::Peaceful;
             mc_world::mob_spawner::tick_spawner(
                 &mut self.level,
                 spawn_enemies,
@@ -723,6 +723,14 @@ impl Game {
 
     /// 本地输入/预测/UI 侧（单机与联机共用）：鼠标转头、输入移动、破坏进度、粒子/声音/快捷栏 tick。
     fn tick_local_controls(&mut self) {
+        // 源 `Minecraft::tick`（Minecraft.cpp:560-561）：`level->difficulty = options.difficulty;`
+        // `if (level->isClientSide) level->difficulty = Difficulty::EASY;`（PORT-NET-136）。
+        // Rust Game 未持有 Options：单机取默认 NORMAL（Options 默认值），联机客户端 EASY。
+        self.level.difficulty = if self.level.is_client_side {
+            Difficulty::Easy
+        } else {
+            Difficulty::Normal
+        };
         // 源 `Minecraft::tick`（Minecraft.cpp:509）：`if (missTime > 0) missTime--;`。
         if self.miss_time > 0 {
             self.miss_time -= 1;
@@ -2246,6 +2254,45 @@ mod remote_mesh_tests {
         assert_eq!(
             game.level.time, 1,
             "联机 tick 走客户端 MultiPlayerLevel::tick"
+        );
+    }
+
+    #[test]
+    fn level_difficulty_follows_source_rules() {
+        use mc_net::net_event_callback::NetEventCallback;
+        use mc_net::packet::StartGamePacket;
+
+        let mut game = Game::new(12345);
+        game.tick();
+        assert_eq!(
+            game.level.difficulty,
+            Difficulty::Normal,
+            "单机 options 默认 NORMAL"
+        );
+        let session = MultiplayerSession::connect("127.0.0.1", 1, 2002, "Steve")
+            .expect("connection attempt should start");
+        let mut remote = Game::new_remote(session);
+        let pkt = StartGamePacket {
+            level_seed: 1234,
+            level_generator_version: 0,
+            game_type: 1,
+            entity_id: 50,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+        };
+        remote
+            .remote
+            .as_mut()
+            .unwrap()
+            .client
+            .handle_start_game(0, &pkt);
+        remote.tick_network();
+        remote.tick();
+        assert_eq!(
+            remote.level.difficulty,
+            Difficulty::Easy,
+            "联机客户端恒 EASY"
         );
     }
 

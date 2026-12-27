@@ -2630,3 +2630,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；`python tools/golden/verify.py`（files=203, inputs=1）通过 |
 | 差异 | 物品使用只移植 Food/Bow 的 startUsingItem；右键仅按下触发；U 键释放条件近似；长按丢弃用 CursorMoved；O 键只丢弃不翻环境光；世界层 mobs 摔伤仍未接（仅本地玩家）；fall 音效 volume/pitch 近似、tile step 音未接；死亡检测在 tick 末；STOP_SLEEPING/ContainerClose 的窗口触发点（InBedScreen/容器界面）未移植 |
 | 后续 | 用户剩余差异 3~5：客户端世界/存档、事件与实体、渲染细节；STOP_SLEEPING/ContainerClose 触发点 |
+
+---
+
+## M5 证据（PORT-NET-136 · ADR-002 阶段 4c 后续-19：Level 难度四态）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-19：`Level.difficulty: Difficulty` 替代 `difficulty_peaceful` 布尔（源 Difficulty.h 四态） |
+| 实现 | `mc-world::Level` 字段/默认 Normal/刷怪条件 `!= Peaceful`；`Explosion` 直接用 `level.difficulty`；`Game::tick_local_controls` 按 `is_client_side` 写 Easy/Normal（源 Minecraft.cpp:560-561） |
+| 测试 | `mc-client --lib` **75/75**（+1 `level_difficulty_follows_source_rules`）；`cargo test -j 2 -p mc-client -p mc-world` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 单机难度恒 Normal（Game 未持有 Options）；Monster::tick PEACEFUL 移除调用点未接；peaceful 回血未接；`difficulty_peaceful` 字段移除（mc-world 公共 API 变更） |
+| 后续 | 用户剩余差异 3 的 prepareLevel 本地预览/线程化 setLevel/存档与 loadedPlayerTag；差异 4/5 |

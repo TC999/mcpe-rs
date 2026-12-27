@@ -39,7 +39,7 @@
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
 | GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-118 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；剩平台窗口/触摸事件泵（需依赖决策） |
-| 联机接入 | mc-client | 🔵 | PORT-NET-117 | - | 9/9 | `multiplayer` 模块：`MultiplayerSession`（`UdpRakPeer` + `RakNetInstance` + `ClientSideNetworkHandler`；connect/runEvents/LoginStatus）+ StartGame（客户端 Level = MultiPlayerLevel 语义 + LocalPlayer + levelGenerated）+ ChunkData/UpdateBlock 应用到 Level（256 块 → Ready(REQUESTEDCHUNKS) + 缓冲回放）+ `mcpe-rs --connect` headless（真实 `mcpe-rs-server` 联调 256 块）；差异见任务卡 §4；PORT-NET-118 客户端世界 tick（`Level::multiplayer_client` + `MultiplayerSession::tick_level`）；PORT-NET-119 本地预测 updatesToReset（`ClientTileReset` + `client_*` + 80 tick 回滚）；PORT-NET-120 服务器发现/JoinGameScreen（`ServerDiscovery` + `JoinGameScreen` 模型）；PORT-NET-121 窗口联机主循环入口（`RemoteWindowApp` + `--connect` 窗口模式）；PORT-NET-122 窗口联机并入 `PlayApp`/`WindowApp`（HUD/粒子/音效/输入/脏标记/插值相机）；PORT-NET-123 联机输入发包（MovePlayer/PlayerEquipment/RemoveBlock/UseItem）；PORT-NET-124 连接重试参数对齐（12×500ms）；PORT-NET-125 联机窗口帧级收口（updateLights 每帧 + HUD 消息 aging）；PORT-NET-126 CLI 默认 GUID 运行时生成；PORT-NET-127 客户端 Swing/AnimatePacket；PORT-NET-128 putEntity 旧实体替换；PORT-NET-129 HUD 消息字体折行；PORT-NET-130 网格按脏区块增量重建；PORT-NET-131 本地预测按区块脏粒度；PORT-NET-132 missTime 冷却 + 占位 HUD 隐藏；PORT-NET-133 窗口 GPU 区块缓冲增量上传；PORT-NET-134 窗口屏幕栈 + JoinGameScreen 窗口 UI；PORT-NET-135 客户端 LocalPlayer 动作包触发（UseItem face=255 / DropItem / SetHealth fall / SendInventory die / PlayerAction / ContainerClose） |
+| 联机接入 | mc-client | 🔵 | PORT-NET-117 | - | 9/9 | `multiplayer` 模块：`MultiplayerSession`（`UdpRakPeer` + `RakNetInstance` + `ClientSideNetworkHandler`；connect/runEvents/LoginStatus）+ StartGame（客户端 Level = MultiPlayerLevel 语义 + LocalPlayer + levelGenerated）+ ChunkData/UpdateBlock 应用到 Level（256 块 → Ready(REQUESTEDCHUNKS) + 缓冲回放）+ `mcpe-rs --connect` headless（真实 `mcpe-rs-server` 联调 256 块）；差异见任务卡 §4；PORT-NET-118 客户端世界 tick（`Level::multiplayer_client` + `MultiplayerSession::tick_level`）；PORT-NET-119 本地预测 updatesToReset（`ClientTileReset` + `client_*` + 80 tick 回滚）；PORT-NET-120 服务器发现/JoinGameScreen（`ServerDiscovery` + `JoinGameScreen` 模型）；PORT-NET-121 窗口联机主循环入口（`RemoteWindowApp` + `--connect` 窗口模式）；PORT-NET-122 窗口联机并入 `PlayApp`/`WindowApp`（HUD/粒子/音效/输入/脏标记/插值相机）；PORT-NET-123 联机输入发包（MovePlayer/PlayerEquipment/RemoveBlock/UseItem）；PORT-NET-124 连接重试参数对齐（12×500ms）；PORT-NET-125 联机窗口帧级收口（updateLights 每帧 + HUD 消息 aging）；PORT-NET-126 CLI 默认 GUID 运行时生成；PORT-NET-127 客户端 Swing/AnimatePacket；PORT-NET-128 putEntity 旧实体替换；PORT-NET-129 HUD 消息字体折行；PORT-NET-130 网格按脏区块增量重建；PORT-NET-131 本地预测按区块脏粒度；PORT-NET-132 missTime 冷却 + 占位 HUD 隐藏；PORT-NET-133 窗口 GPU 区块缓冲增量上传；PORT-NET-134 窗口屏幕栈 + JoinGameScreen 窗口 UI；PORT-NET-135 客户端 LocalPlayer 动作包触发；PORT-NET-136 Level 难度四态；PORT-NET-137 床/InBedScreen 与容器界面触发（STOP_SLEEPING/ContainerClose 链路） |
 | 声音 | mc-client | 🟡 | PORT-PLAT-001 | - | 6/6 | `SoundEngine` 播放判定（PORT-CLIENT-123）+ 平台播放后端 `mc-platform::audio`（kira + cpal + AAC/M4A 解码，PORT-PLAT-001）；无设备/无资产静默降级 |
 | 平台-Windows | mc-platform | 🟡 | PORT-PLAT-001 | - | 5/5 | 开发主平台：winit 窗口（PORT-CLIENT-119）+ 音频后端（ADR-006） |
 | 平台-Android | mc-platform | ⬜ | - | - | - | M6 |
@@ -2643,3 +2643,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 单机难度恒 Normal（Game 未持有 Options）；Monster::tick PEACEFUL 移除调用点未接；peaceful 回血未接；`difficulty_peaceful` 字段移除（mc-world 公共 API 变更） |
 | 后续 | 用户剩余差异 3 的 prepareLevel 本地预览/线程化 setLevel/存档与 loadedPlayerTag；差异 4/5 |
+
+---
+
+## M5 证据（PORT-NET-137 · ADR-002 阶段 4c 后续-20：STOP_SLEEPING / ContainerClose 触发链路）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-20：床交互 + InBedScreen（STOP_SLEEPING 触发）；ContainerOpenPacket/容器界面/ESC（ContainerClose 触发）；单机 Tile::use 子集（床/容器） |
+| 实现 | `mc-world::Player::start_sleep_in_bed`；`play.rs`：`ContainerOpenRequest`/`use_tile_on_client`/`use_bed`/`take_in_bed_screen`/`take_container_screen`/`take_server_container_close`/`tick_network` 容器请求；`multiplayer.rs`：`ClientState.pending_container_open/close`；`window_ui.rs`：`InBedUi`/`ContainerUi`/`WindowScreen::{InBed,Container}`/`ScreenAction::{LeaveBed,CloseContainer,CloseInGameScreen}`；`play_window.rs`：请求消费/动作/`level_generated` |
+| 测试 | `mc-client --lib` **78/78**（+2 window_ui、+1 单机床）；`multiplayer_loopback` **14/14**（+1 容器包）；`cargo test -j 2 -p mc-client -p mc-world` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 单机床消息（occupied/not-night/not-safe）未接 HUD；`setBedOffset`/`updateSleepingPlayerList` 未建模；敌人检查坐标近似；容器界面仅背景+标题（槽位/拖拽/标签/物品未移植）；单机容器 id 占位 0；窗口 GPU 冒烟未跑 |
+| 后续 | 差异 3 的 prepareLevel/线程化 setLevel/存档与 loadedPlayerTag；差异 4/5 |

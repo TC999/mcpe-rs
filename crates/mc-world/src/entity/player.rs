@@ -35,6 +35,16 @@ pub const SLEEP_DURATION: i32 = 100;
 /// 源 `Player::WAKE_UP_DURATION`（Player.h:47）。
 pub const WAKE_UP_DURATION: i32 = 10;
 
+/// 源 `BedSleepingResult`（Player.h:20-28）。
+pub mod bed_sleeping_result {
+    pub const OK: i32 = 0;
+    pub const NOT_POSSIBLE_HERE: i32 = 1;
+    pub const NOT_POSSIBLE_NOW: i32 = 2;
+    pub const TOO_FAR_AWAY: i32 = 3;
+    pub const OTHER_PROBLEM: i32 = 4;
+    pub const NOT_SAFE: i32 = 5;
+}
+
 /// 源 Difficulty（Difficulty.h——PEACEFUL/EASY/NORMAL/HARD）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difficulty {
@@ -401,6 +411,82 @@ impl Player {
             self.bed_position.1,
             self.bed_position.2,
         ) == crate::bed::BED_TILE_ID as i32
+    }
+
+    /// 源 `Player::startSleepInBed(int x, int y, int z)`（Player.cpp:75-133；PORT-NET-137）。
+    ///
+    /// 差异登记：
+    /// - `level->dimension->isNaturalDimension()` 在 0.6.1 仅基类返回 false（无维度子类覆写）→ 条件恒假，省略；
+    /// - 附近敌对检查用 `level.mobs` 的 `base_type == BASE_ENEMY` + AABB(x±8,y±5,z±8) 近似
+    ///   `level->getEntitiesOfClass(MobTypes::BaseEnemy, ...)`；
+    /// - `setBedOffset(direction)`（`bedOffsetX/Z` 渲染偏移）Rust Player 未建模；
+    /// - `level->updateSleepingPlayerList()`（服务端名单/LevelEvent）未建模（no-op）。
+    pub fn start_sleep_in_bed(&mut self, level: &mut Level, x: i32, y: i32, z: i32) -> i32 {
+        if !level.is_client_side {
+            if self.is_sleeping() || self.mob.health <= 0 {
+                return bed_sleeping_result::OTHER_PROBLEM;
+            }
+            let e = &self.mob.entity;
+            if (e.x - x as f32).abs() > 3.0
+                || (e.y - y as f32).abs() > 4.0
+                || (e.z - z as f32).abs() > 3.0
+            {
+                return bed_sleeping_result::TOO_FAR_AWAY;
+            }
+            if level.is_day() {
+                return bed_sleeping_result::NOT_POSSIBLE_NOW;
+            }
+            let enemy_near = level.mobs.iter().any(|m| {
+                let e = &m.entity;
+                let base_type = super::kinds::behavior_for(e.entity_type)
+                    .map(|b| b.base_type)
+                    .unwrap_or(0);
+                base_type == super::kinds::mob_types::BASE_ENEMY
+                    && e.x >= x as f32 - 8.0
+                    && e.x <= x as f32 + 8.0
+                    && e.y >= y as f32 - 5.0
+                    && e.y <= y as f32 + 5.0
+                    && e.z >= z as f32 - 8.0
+                    && e.z <= z as f32 + 8.0
+            });
+            if enemy_near {
+                return bed_sleeping_result::NOT_SAFE;
+            }
+        }
+        self.mob.entity.set_size(0.2, 0.2);
+        self.mob.entity.height_offset = 0.2;
+        if level.has_chunk_at(x, y, z) {
+            let data = level.get_data(x, y, z);
+            let direction = crate::bed::direction(data);
+            let (mut xo, mut zo) = (0.5f32, 0.5f32);
+            match direction {
+                0 => zo = 0.9, // SOUTH
+                1 => xo = 0.1, // WEST
+                2 => zo = 0.1, // NORTH
+                3 => xo = 0.9, // EAST
+                _ => {}
+            }
+            self.mob
+                .entity
+                .set_pos(x as f32 + xo, y as f32 + 15.0 / 16.0, z as f32 + zo);
+        } else {
+            self.mob
+                .entity
+                .set_pos(x as f32 + 0.5, y as f32 + 1.0 / 16.0, z as f32 + 0.5);
+        }
+        self.player_is_sleeping = true;
+        self.sleep_counter = 0;
+        self.bed_position = (x, y, z);
+        self.mob.entity.xd = 0.0;
+        self.mob.entity.zd = 0.0;
+        self.mob.entity.yd = 0.0;
+        self.mob
+            .entity_data
+            .set(DATA_BED_POSITION_ID, DataValue::Pos(Pos::new(x, y, z)));
+        self.mob
+            .entity_data
+            .set_flag(DATA_PLAYER_FLAGS_ID, PLAYER_SLEEP_FLAG);
+        bed_sleeping_result::OK
     }
 
     /// 源 `Player::tick()`（Player.cpp:219-247）的睡眠部分（`super::tick()`、食物与容器分支未移植，4b-3b）：

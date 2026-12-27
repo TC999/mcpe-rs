@@ -46,6 +46,11 @@ pub struct ClientState {
     pub level_dirty: bool,
     /// 需重建网格的具体区块（源 `LevelRenderer` 的 tileChanged → RenderChunk 脏标记，PORT-NET-130）。
     pub dirty_chunks: Vec<(i32, i32)>,
+    /// 源 `handle(ContainerOpenPacket*)`（ClientSideNetworkHandler.cpp:820-839）的窗口屏请求
+    /// （`player->openContainer/openFurnace` + `containerMenu->containerId = packet->containerId`；PORT-NET-137）。
+    pub pending_container_open: Option<ContainerOpenPacket>,
+    /// 源 `handle(ContainerClosePacket*)`（:841-846）→ `player->closeContainer()` 的窗口关闭请求。
+    pub pending_container_close: bool,
 }
 
 impl ClientState {
@@ -63,6 +68,8 @@ impl ClientState {
             disconnected: false,
             level_dirty: false,
             dirty_chunks: Vec::new(),
+            pending_container_open: None,
+            pending_container_close: false,
         }
     }
 
@@ -320,6 +327,9 @@ impl NetEventCallback for ClientState {
 
     /// 源 `handle(ContainerOpenPacket*)`（:820-839）。
     fn handle_container_open(&mut self, _source: u64, packet: &ContainerOpenPacket) {
+        // 源：FURNACE → player->openFurnace(te)；CONTAINER → player->openContainer(te)；
+        // 随后 `containerMenu->containerId = packet->containerId`。窗口层消费本请求打开容器屏。
+        self.pending_container_open = Some(packet.clone());
         self.handler.handle_container_open(
             self.level.as_mut(),
             self.local_player_entity_id,
@@ -329,6 +339,7 @@ impl NetEventCallback for ClientState {
 
     /// 源 `handle(ContainerClosePacket*)`（:841-846）。
     fn handle_container_close(&mut self, _source: u64, packet: &ContainerClosePacket) {
+        self.pending_container_close = true;
         self.handler.handle_container_close(packet);
     }
 

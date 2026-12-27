@@ -932,3 +932,56 @@ fn remote_game_sends_local_player_action_packets() {
         .expect("ContainerClose");
     assert_eq!(cc.container_id, 7);
 }
+
+/// PORT-NET-137：联机 ContainerOpenPacket → 容器屏请求；ContainerClosePacket → 关闭容器屏请求。
+#[test]
+fn remote_game_surfaces_container_open_and_close() {
+    let mut server = configured_server();
+    let port = server.port();
+    let session =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut game = Game::new_remote(session);
+    let mut now = 9000u64;
+    for _ in 0..2000 {
+        pump_game(&mut server, &mut game, &mut now);
+        let all_chunks = game
+            .remote
+            .as_ref()
+            .map(|s| s.client.handler.are_all_chunks_loaded())
+            .unwrap_or(false);
+        if game.level.seed == 1234 && all_chunks {
+            break;
+        }
+    }
+    assert!(game.is_remote_synced());
+    server.send(
+        2002,
+        Packet::ContainerOpen(ContainerOpenPacket {
+            container_id: 7,
+            type_: 0,
+            size: 27,
+            title: "Chest".to_string(),
+        }),
+    );
+    for _ in 0..20 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let req = game
+        .take_container_screen()
+        .expect("ContainerOpen surfaces container screen request");
+    assert_eq!(req.container_id, 7);
+    assert_eq!(req.type_, 0);
+    assert_eq!(req.size, 27);
+    assert_eq!(req.title, "Chest");
+    server.send(
+        2002,
+        Packet::ContainerClose(ContainerClosePacket { container_id: 7 }),
+    );
+    for _ in 0..20 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    assert!(
+        game.take_server_container_close(),
+        "ContainerClose surfaces close request"
+    );
+}

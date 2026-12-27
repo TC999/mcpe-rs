@@ -14,6 +14,7 @@ use crate::button::Button;
 use crate::font::Font;
 use crate::hud_render::HudBatch;
 use crate::join_game::{JoinGameAction, JoinGameScreen};
+use crate::play::ContainerOpenRequest;
 use crate::selection_list::SelectionList;
 use crate::server_list::{address_host, ServerDiscovery, LOCATE_BASE_PORT};
 use crate::start_menu::{MenuClick, StartMenu};
@@ -91,6 +92,13 @@ pub enum ScreenAction {
     StartSinglePlayer,
     /// ESC 的 `setScreen(NULL)`（`level == NULL` → StartMenu）。
     CloseScreen,
+    /// InBedScreen 的 "Leave Bed" 按钮：`player->stopSleepInBed(true, true, true)` + `setScreen(NULL)`
+    /// （PORT-NET-137）。
+    LeaveBed,
+    /// 容器界面 ESC：`player->closeContainer()`（`LocalPlayer::closeContainer` 客户端发 ContainerClosePacket）+ `setScreen(NULL)`。
+    CloseContainer(u8),
+    /// 游戏内屏幕（InBedScreen）ESC 的 `setScreen(NULL)`（直接关闭屏幕，世界继续）。
+    CloseInGameScreen,
 }
 
 /// 一批同纹理的顶点（源「绑定纹理 → 批量 draw」）。
@@ -739,12 +747,104 @@ impl ProgressUi {
     }
 }
 
+/// 源 `InBedScreen`（InBedScreen.cpp:15-49；PORT-NET-137）：仅一个 "Leave Bed" 按钮（in-game 屏，世界在背后）。
+pub struct InBedUi {
+    pub base: ScreenBase,
+}
+
+impl InBedUi {
+    pub fn new(mc_width: i32, mc_height: i32) -> Self {
+        let mut ui = InBedUi {
+            base: ScreenBase::new(mc_width, mc_height),
+        };
+        ui.setup_positions();
+        ui
+    }
+
+    /// 源 `InBedScreen::init/setupPositions`（InBedScreen.cpp:18-38）：
+    /// `bWakeUp = Button(1, "Leave Bed")`；width=width/2；height=(int)(height*0.2)；
+    /// y = height - (int)(height*1.5)；x = width/2 - width/2。
+    fn setup_positions(&mut self) {
+        let w = self.base.width;
+        let h = self.base.height;
+        let mut b = Button::new(1, 0, 0, 200, 24, "Leave Bed");
+        b.elem.width = w / 2;
+        b.elem.height = (h as f32 * 0.2f32) as i32;
+        b.elem.y = h - (b.elem.height as f32 * 1.5f32) as i32;
+        b.elem.x = w / 2 - b.elem.width / 2;
+        self.base.buttons = vec![b];
+    }
+
+    pub fn mouse_moved(&mut self, physical_x: f32, physical_y: f32) {
+        self.base.set_mouse(physical_x, physical_y);
+    }
+
+    /// 源 `InBedScreen::buttonClicked`（InBedScreen.cpp:40-45）：bWakeUp → `stopSleepInBed(true,true,true)` + setScreen(NULL)。
+    pub fn mouse_button(&mut self, pressed: bool) -> (Option<i32>, ScreenAction) {
+        let id = self.base.mouse_button(pressed);
+        let action = if id == Some(1) {
+            ScreenAction::LeaveBed
+        } else {
+            ScreenAction::None
+        };
+        (id, action)
+    }
+
+    /// 源 `InBedScreen::render`（InBedScreen.cpp:47-53）：仅 `Screen::render`（按钮），无背景。
+    pub fn render(&self, font: &Font) -> Vec<HudBatch> {
+        let mut p = UiPainter::new();
+        p.render_buttons(&self.base, font);
+        p.finish()
+    }
+
+    pub fn resize(&mut self, mc_width: i32, mc_height: i32) {
+        self.base.resize(mc_width, mc_height);
+        self.setup_positions();
+    }
+}
+
+/// 容器界面窗口呈现（源 `ChestScreen` / `FurnaceScreen`；PORT-NET-137 最小实现）。
+///
+/// 差异登记：源界面有物品槽位、拖拽、分类标签、关闭按钮（`gui/spritesheet.png`）与容器物品渲染；
+/// 本卡只呈现背景 + 标题，并在 ESC 时走 `player->closeContainer()`（ContainerClosePacket 触发）。
+pub struct ContainerUi {
+    pub base: ScreenBase,
+    pub request: ContainerOpenRequest,
+}
+
+impl ContainerUi {
+    pub fn new(mc_width: i32, mc_height: i32, request: ContainerOpenRequest) -> Self {
+        ContainerUi {
+            base: ScreenBase::new(mc_width, mc_height),
+            request,
+        }
+    }
+
+    pub fn mouse_moved(&mut self, physical_x: f32, physical_y: f32) {
+        self.base.set_mouse(physical_x, physical_y);
+    }
+
+    /// 源 `ChestScreen::renderGameBehind() == false`（ChestScreen.cpp:393-396）：自带背景。
+    pub fn render(&self, font: &Font) -> Vec<HudBatch> {
+        let mut p = UiPainter::new();
+        let w = self.base.width;
+        let h = self.base.height;
+        p.dirt_tile(0.0, 0.0, w as f32, h as f32, 0x404040, 255, 0.0);
+        p.draw_centered(font, &self.request.title, w / 2, 8, 0xffff_ffffu32 as i32);
+        p.finish()
+    }
+}
+
 /// 窗口当前屏幕（源 `Minecraft::screen`，`None` = 游戏内无屏幕）。
 #[allow(clippy::large_enum_variant)]
 pub enum WindowScreen {
     StartMenu(StartMenuUi),
     JoinGame(Box<JoinGameUi>),
     Progress(ProgressUi),
+    /// 源 `InBedScreen`（in-game 屏；世界在背后渲染）。
+    InBed(InBedUi),
+    /// 容器界面（源 ChestScreen/FurnaceScreen 的最小呈现；ESC → closeContainer）。
+    Container(ContainerUi),
 }
 
 impl WindowScreen {
@@ -754,7 +854,14 @@ impl WindowScreen {
             WindowScreen::StartMenu(ui) => ui.tick(),
             WindowScreen::JoinGame(ui) => ui.tick(now_ms),
             WindowScreen::Progress(ui) => ui.tick(),
+            WindowScreen::InBed(_) | WindowScreen::Container(_) => {}
         }
+    }
+
+    /// 源 `Screen::renderGameBehind()`：InBedScreen 继承默认 true（世界/HUD 在背后）；
+    /// `ChestScreen::renderGameBehind() == false`（ChestScreen.cpp:393-396）→ 容器屏不渲染世界/HUD。
+    pub fn renders_world_behind(&self) -> bool {
+        matches!(self, WindowScreen::InBed(_))
     }
 
     /// 每帧（源 `screen->render` 内的滚动/选中状态机）。
@@ -770,6 +877,8 @@ impl WindowScreen {
             WindowScreen::StartMenu(ui) => ui.mouse_moved(physical_x, physical_y),
             WindowScreen::JoinGame(ui) => ui.mouse_moved(physical_x, physical_y),
             WindowScreen::Progress(ui) => ui.mouse_moved(physical_x, physical_y),
+            WindowScreen::InBed(ui) => ui.mouse_moved(physical_x, physical_y),
+            WindowScreen::Container(ui) => ui.mouse_moved(physical_x, physical_y),
         }
     }
 
@@ -779,15 +888,25 @@ impl WindowScreen {
             WindowScreen::StartMenu(ui) => ui.mouse_button(pressed),
             WindowScreen::JoinGame(ui) => ui.mouse_button(pressed),
             WindowScreen::Progress(ui) => (ui.base.mouse_button(pressed), ScreenAction::None),
+            WindowScreen::InBed(ui) => ui.mouse_button(pressed),
+            WindowScreen::Container(ui) => (ui.base.mouse_button(pressed), ScreenAction::None),
         }
     }
 
-    /// 源 `Screen::keyPressed`（Screen.cpp:154-159）：ESC → `setScreen(NULL)`。
+    /// 源 `Screen::keyPressed`（Screen.cpp:154-159）/ `InBedScreen` / `BaseContainerScreen::keyPressed`：
+    /// ESC：普通屏 → `setScreen(NULL)`（level 未生成 → StartMenu）；InBed → 直接关屏；容器 → `player->closeContainer()`。
     pub fn key_pressed(&mut self, key: i32) -> Option<ScreenAction> {
-        if key == mc_platform::window::key::ESCAPE {
-            Some(ScreenAction::CloseScreen)
-        } else {
-            None
+        if key != mc_platform::window::key::ESCAPE {
+            return None;
+        }
+        match self {
+            WindowScreen::StartMenu(_) | WindowScreen::JoinGame(_) | WindowScreen::Progress(_) => {
+                Some(ScreenAction::CloseScreen)
+            }
+            WindowScreen::InBed(_) => Some(ScreenAction::CloseInGameScreen),
+            WindowScreen::Container(ui) => {
+                Some(ScreenAction::CloseContainer(ui.request.container_id))
+            }
         }
     }
 
@@ -796,6 +915,8 @@ impl WindowScreen {
             WindowScreen::StartMenu(ui) => ui.render(font, textures),
             WindowScreen::JoinGame(ui) => ui.render(font, now_ms),
             WindowScreen::Progress(ui) => ui.render(font, now_ms),
+            WindowScreen::InBed(ui) => ui.render(font),
+            WindowScreen::Container(ui) => ui.render(font),
         }
     }
 
@@ -804,6 +925,8 @@ impl WindowScreen {
             WindowScreen::StartMenu(ui) => ui.resize(mc_width, mc_height, font),
             WindowScreen::JoinGame(ui) => ui.resize(mc_width, mc_height),
             WindowScreen::Progress(ui) => ui.base.resize(mc_width, mc_height),
+            WindowScreen::InBed(ui) => ui.resize(mc_width, mc_height),
+            WindowScreen::Container(ui) => ui.base.resize(mc_width, mc_height),
         }
     }
 }
@@ -1061,5 +1184,58 @@ mod tests {
             Some(ScreenAction::CloseScreen)
         );
         assert_eq!(screen.key_pressed(b'A' as i32), None);
+    }
+
+    #[test]
+    fn in_bed_screen_layout_and_actions() {
+        let mut ui = InBedUi::new(1024, 640);
+        assert_eq!(ui.base.width, 341);
+        assert_eq!(ui.base.height, 213);
+        let b = &ui.base.buttons[0];
+        // 源 InBedScreen::setupPositions：width=width/2；height=(int)(height*0.2)；
+        // y = height - (int)(height*1.5)；x = width/2 - width/2
+        assert_eq!(b.elem.width, 170);
+        assert_eq!(b.elem.height, 42);
+        assert_eq!(b.elem.y, 150);
+        assert_eq!(b.elem.x, 85);
+        let cx = b.elem.x + b.elem.width / 2;
+        let cy = b.elem.y + b.elem.height / 2;
+        let px = cx as f32 * 1024.0 / 341.0;
+        let py = (cy + 1) as f32 * 640.0 / 213.0;
+        ui.mouse_moved(px, py);
+        ui.mouse_button(true);
+        let (id, action) = ui.mouse_button(false);
+        assert_eq!(id, Some(1));
+        assert_eq!(action, ScreenAction::LeaveBed);
+        let mut screen = WindowScreen::InBed(ui);
+        assert!(screen.renders_world_behind());
+        assert_eq!(
+            screen.key_pressed(mc_platform::window::key::ESCAPE),
+            Some(ScreenAction::CloseInGameScreen)
+        );
+    }
+
+    #[test]
+    fn container_screen_esc_closes_with_id() {
+        let request = ContainerOpenRequest {
+            container_id: 7,
+            type_: 0,
+            size: 27,
+            title: "Chest".to_string(),
+        };
+        let mut screen = WindowScreen::Container(ContainerUi::new(1024, 640, request));
+        let font = test_font();
+        let batches = match &screen {
+            WindowScreen::Container(ui) => ui.render(&font),
+            _ => unreachable!(),
+        };
+        assert_eq!(batches.first().map(|b| b.texture), Some(tex_name::DIRT));
+        assert!(batches.iter().any(|b| b.texture == tex_name::FONT));
+        // 源 ChestScreen::renderGameBehind() == false → 容器屏不渲染世界
+        assert!(!screen.renders_world_behind());
+        assert_eq!(
+            screen.key_pressed(mc_platform::window::key::ESCAPE),
+            Some(ScreenAction::CloseContainer(7))
+        );
     }
 }

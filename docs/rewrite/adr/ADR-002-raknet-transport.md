@@ -394,3 +394,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **75/75**（+1 `level_difficulty_follows_source_rules`）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-20 验证（PORT-NET-137）
+
+STOP_SLEEPING / ContainerClose 的窗口触发链路：床交互 + `InBedScreen`、`ContainerOpenPacket`/容器界面/ESC。
+
+- `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **78/78**、`multiplayer_loopback` **14/14**（+1 `remote_game_surfaces_container_open_and_close`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

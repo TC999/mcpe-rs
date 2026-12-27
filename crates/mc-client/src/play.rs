@@ -274,6 +274,24 @@ pub struct Game {
     pub cursor_y: i32,
     /// 源 `LocalPlayer::die` 已触发（PORT-NET-135：单次死亡动作，防重发）。
     local_player_dead: bool,
+    /// 源 `LocalPlayer::startSleepInBed` → `setScreen(new InBedScreen())` 的窗口屏请求（PORT-NET-137）。
+    pending_in_bed_screen: bool,
+    /// 窗口容器界面请求（单机 Tile::use / 联机 ContainerOpenPacket）。
+    pending_container_screen: Option<ContainerOpenRequest>,
+    /// 源 `handle(ContainerClosePacket*)` → `player->closeContainer()` 的窗口关闭请求。
+    pending_server_container_close: bool,
+}
+
+/// 窗口容器界面请求（源 `LocalPlayer::openContainer/openFurnace/startCrafting/startStonecutting` 或
+/// `ContainerOpenPacket` → `ContainerMenu`；PORT-NET-137）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerOpenRequest {
+    /// 源 `containerMenu->containerId`（联机来自 ContainerOpenPacket；单机占位 0，关闭不发包）。
+    pub container_id: u8,
+    /// 源 `ContainerType`（0=CONTAINER 箱、1=WORKBENCH、2=FURNACE）。
+    pub type_: u8,
+    pub size: u8,
+    pub title: String,
 }
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
@@ -387,6 +405,9 @@ impl Game {
             cursor_x: 0,
             cursor_y: 0,
             local_player_dead: false,
+            pending_in_bed_screen: false,
+            pending_container_screen: None,
+            pending_server_container_close: false,
         }
     }
 
@@ -443,6 +464,9 @@ impl Game {
             cursor_x: 0,
             cursor_y: 0,
             local_player_dead: false,
+            pending_in_bed_screen: false,
+            pending_container_screen: None,
+            pending_server_container_close: false,
         }
     }
 
@@ -539,6 +563,20 @@ impl Game {
                     self.remote_dirty_chunks.push(c);
                 }
             }
+        }
+        // 源 `ClientSideNetworkHandler::handle(ContainerOpenPacket*/ContainerClosePacket*)`（PORT-NET-137）：
+        // 容器打开 → 窗口容器屏（`containerMenu->containerId`）；关闭 → 关闭容器屏。
+        if let Some(packet) = session.client.pending_container_open.take() {
+            self.pending_container_screen = Some(ContainerOpenRequest {
+                container_id: packet.container_id,
+                type_: packet.type_,
+                size: packet.size,
+                title: packet.title.clone(),
+            });
+        }
+        if session.client.pending_container_close {
+            session.client.pending_container_close = false;
+            self.pending_server_container_close = true;
         }
         // 本地预测变更（tileChanged 队列）也在每帧消费。
         self.drain_local_tile_changes();
@@ -1028,6 +1066,11 @@ impl Game {
                 item,
             }));
         }
+        // 源 `GameMode::useItemOn`（GameMode.cpp:96-99）：方块 `use` 优先于物品使用（PORT-NET-137）。
+        let tile_id = self.level.get_tile(x, y, z);
+        if tile_id > 0 && self.use_tile_on_client(tile_id, x, y, z) {
+            return true;
+        }
         let selected = self.player().inventory.get_selected();
         let Some(item) = selected else {
             return false;
@@ -1061,6 +1104,118 @@ impl Game {
             self.player_mut().inventory.base.remove_item(linked, 1);
         }
         placed
+    }
+
+    // ---- PORT-NET-137：方块 use 触发（床/容器界面；STOP_SLEEPING / ContainerClose 链路） ----
+
+    /// 取走 InBedScreen 弹出请求（`LocalPlayer::startSleepInBed` → `setScreen(new InBedScreen())`）。
+    pub fn take_in_bed_screen(&mut self) -> bool {
+        std::mem::take(&mut self.pending_in_bed_screen)
+    }
+
+    /// 取走容器界面打开请求（单机 Tile::use 或联机 ContainerOpenPacket）。
+    pub fn take_container_screen(&mut self) -> Option<ContainerOpenRequest> {
+        self.pending_container_screen.take()
+    }
+
+    /// 取走服务器 `ContainerClosePacket` 触发的关闭容器屏请求（窗口层消费）。
+    pub fn take_server_container_close(&mut self) -> bool {
+        std::mem::take(&mut self.pending_server_container_close)
+    }
+
+    /// 源 `Tile::use` 子集（PORT-NET-137）：床（BedTile::use）/ 容器（Chest/Furnace/Workbench/Stonecutter）。
+    /// 返回是否吞掉物品使用（源 `GameMode::useItemOn` 的 `t > 0 && Tile::use(...) → true`）。
+    fn use_tile_on_client(&mut self, tile_id: i32, x: i32, y: i32, z: i32) -> bool {
+        if tile_id == mc_world::bed::BED_TILE_ID as i32 {
+            self.use_bed(x, y, z);
+            return true;
+        }
+        let is_container = tile_id == mc_world::tile_use::CHEST_ID as i32
+            || tile_id == mc_world::tile_use::WORKBENCH_ID as i32
+            || tile_id == mc_world::tile_use::FURNACE_ID as i32
+            || tile_id == mc_world::tile_use::FURNACE_LIT_ID as i32
+            || tile_id == mc_world::tile_use::STONECUTTER_ID as i32;
+        if !is_container {
+            return false;
+        }
+        if self.level.is_client_side {
+            // 源 `ChestTile/FurnaceTile/Workbench*/StonecutterTile::use`：`if (level->isClientSide) return true;`
+            // （界面由 `ContainerOpenPacket` 打开）
+            return true;
+        }
+        // 单机：`LocalPlayer::openContainer/openFurnace/startCrafting/startStonecutting`（仅非创造模式打开界面）
+        if !self.game_mode.creative {
+            let (type_, title, size) = match tile_id {
+                id if id == mc_world::tile_use::CHEST_ID as i32 => (0u8, "Chest".to_string(), 27u8),
+                id if id == mc_world::tile_use::FURNACE_ID as i32
+                    || id == mc_world::tile_use::FURNACE_LIT_ID as i32 =>
+                {
+                    (2u8, "Furnace".to_string(), 3u8)
+                }
+                id if id == mc_world::tile_use::WORKBENCH_ID as i32 => {
+                    (1u8, "Crafting".to_string(), 0u8)
+                }
+                _ => (1u8, "Stonecutter".to_string(), 0u8),
+            };
+            self.pending_container_screen = Some(ContainerOpenRequest {
+                container_id: 0,
+                type_,
+                size,
+                title,
+            });
+        }
+        true
+    }
+
+    /// 源 `BedTile::use`（BedTile.cpp:19-91）的客户端可观察子集（PORT-NET-137）。
+    ///
+    /// 差异登记：`level->dimension->mayRespawn()` 炸弹分支（0.6.1 仅 Overworld，恒可重生）省略；
+    /// `displayClientMessage` 的单机 HUD 消息未接。
+    fn use_bed(&mut self, x: i32, y: i32, z: i32) {
+        if self.player().is_sleeping() {
+            let (bx, by, bz) = self.player().bed_position;
+            let dims_match = (bx == x) as i32 + (by == y) as i32 + (bz == z) as i32;
+            let max_dist = (bx - x).abs().max((by - y).abs()).max((bz - z).abs());
+            if dims_match >= 2 && max_dist < 3 {
+                self.stop_sleeping(false, true, true);
+                return;
+            }
+        }
+        if self.level.is_client_side {
+            return;
+        }
+        let (mut x, mut z) = (x, z);
+        let mut data = self.level.get_data(x, y, z);
+        if !mc_world::bed::is_head_piece(data) {
+            let dir = mc_world::bed::direction(data) as usize;
+            x += mc_world::bed::HEAD_DIRECTION_OFFSETS[dir].0;
+            z += mc_world::bed::HEAD_DIRECTION_OFFSETS[dir].1;
+            if self.level.get_tile(x, y, z) != mc_world::bed::BED_TILE_ID as i32 {
+                return;
+            }
+            data = self.level.get_data(x, y, z);
+        }
+        if mc_world::bed::is_occupied(data) {
+            let sleeping_here = self
+                .level
+                .entities
+                .iter()
+                .any(|p| p.is_sleeping() && p.bed_position == (x, y, z));
+            if !sleeping_here {
+                mc_world::bed::set_occupied(&mut self.level, x, y, z, false);
+            } else {
+                return;
+            }
+        }
+        let placeholder = self.empty_player();
+        let mut player =
+            std::mem::replace(&mut self.level.entities[self.player_index], placeholder);
+        let result = player.start_sleep_in_bed(&mut self.level, x, y, z);
+        self.level.entities[self.player_index] = player;
+        if result == mc_world::entity::mob::player::bed_sleeping_result::OK {
+            mc_world::bed::set_occupied(&mut self.level, x, y, z, true);
+            self.pending_in_bed_screen = true;
+        }
     }
 
     // ---- PORT-NET-135：LocalPlayer / GameMode 的动作包触发 ----
@@ -2435,5 +2590,30 @@ mod remote_mesh_tests {
         app.update();
         assert!(app.full_rebuild, "首帧全量重建 → 窗口全量上传");
         assert!(app.rebuilt_chunks.is_empty());
+    }
+
+    #[test]
+    fn singleplayer_bed_use_starts_sleep_and_stop_wakes() {
+        let mut game = Game::new(12345);
+        // 夜晚（源 `level->isDay()` = `skyDarken < 4`）
+        game.level.sky_darken = 15;
+        let e = game.player().mob.entity.clone();
+        let x = e.x.floor() as i32 + 2;
+        let y = (e.y - e.height_offset).floor() as i32;
+        let z = e.z.floor() as i32;
+        // 床：尾块 data=0（朝 SOUTH），头块 data=8（朝向 0 + HEAD_PIECE_DATA）
+        assert!(game.level.set_tile_and_data(x, y, z, 26, 0));
+        assert!(game.level.set_tile_and_data(x, y, z + 1, 26, 8));
+        game.hit = Some((x, y, z, 1));
+        // 源 `GameMode::useItemOn` 先 `Tile::use`（BedTile::use）→ 吞掉物品使用
+        assert!(game.use_item_on(), "床交互吸收本次使用");
+        assert!(game.player().is_sleeping());
+        assert_eq!(game.player().bed_position, (x, y, z + 1));
+        assert!(game.take_in_bed_screen(), "InBedScreen 请求");
+        assert_ne!(game.level.get_data(x, y, z + 1) & 4, 0, "头块占用位");
+        // 已睡后再点同一张床：`stopSleepInBed(false, true, true)`
+        assert!(game.use_item_on());
+        assert!(!game.player().is_sleeping());
+        assert_eq!(game.level.get_data(x, y, z + 1) & 4, 0);
     }
 }

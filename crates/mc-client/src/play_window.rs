@@ -7,7 +7,8 @@ use crate::hud_render::HudBatch;
 use crate::multiplayer::MultiplayerSession;
 use crate::play::{ortho_matrix, Camera, PlayApp, Renderer};
 use crate::window_ui::{
-    runtime_guid, JoinGameUi, ProgressUi, ScreenAction, StartMenuUi, WindowScreen,
+    runtime_guid, ContainerUi, InBedUi, JoinGameUi, ProgressUi, ScreenAction, StartMenuUi,
+    WindowScreen,
 };
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
@@ -150,8 +151,13 @@ impl WindowApp {
 
     /// 源 `Minecraft::isLevelGenerated()`：窗口内仅当无屏幕且关卡已生成（单机或联机会话已同步）为真。
     fn level_generated(&self) -> bool {
-        self.screen.is_none()
-            && !(self.app.game.remote.is_some() && !self.app.game.is_remote_synced())
+        let remote_ok = !(self.app.game.remote.is_some() && !self.app.game.is_remote_synced());
+        match &self.screen {
+            // 源 `GameRenderer`：screen 存在时 level 是否渲染由 `screen->renderGameBehind()` 决定；
+            // InBedScreen=true（世界/HUD 在背后）；ChestScreen=false（只渲染容器屏）。
+            Some(screen) => screen.renders_world_behind() && remote_ok,
+            None => remote_ok,
+        }
     }
 
     /// 源 `Minecraft::update`（每帧）：游戏 tick + 活跃屏幕 tick（每游戏 tick）+ 每帧屏幕滚动状态机。
@@ -169,6 +175,20 @@ impl WindowApp {
         }
         if action != ScreenAction::None {
             self.apply_screen_action(action);
+        }
+        // 源 `LocalPlayer::startSleepInBed`（LocalPlayer.cpp:479-486）→ `setScreen(new InBedScreen())`（PORT-NET-137）。
+        if self.app.game.take_in_bed_screen() && self.screen.is_none() {
+            let (w, h) = self.mc_size();
+            self.screen = Some(WindowScreen::InBed(InBedUi::new(w, h)));
+        }
+        // 容器界面请求：单机 `Tile::use`（openContainer/openFurnace/...）/ 联机 `ContainerOpenPacket`。
+        if let Some(request) = self.app.game.take_container_screen() {
+            let (w, h) = self.mc_size();
+            self.screen = Some(WindowScreen::Container(ContainerUi::new(w, h, request)));
+        }
+        // 源 `handle(ContainerClosePacket*)` → `player->closeContainer()`（发回包 + setScreen(NULL)）。
+        if self.app.game.take_server_container_close() {
+            self.close_container_screen();
         }
         // 源 `ProgressScreen::render`（ProgressScreen.cpp:17-20）：`isLevelGenerated()` → setScreen(NULL)
         if matches!(self.screen, Some(WindowScreen::Progress(_)))
@@ -191,6 +211,19 @@ impl WindowApp {
         let (w, h) = self.mc_size();
         let ui = StartMenuUi::new(w, h, &self.app.font);
         self.screen = Some(WindowScreen::StartMenu(ui));
+        self.app.dirty = true;
+    }
+
+    /// 源 `LocalPlayer::closeContainer`（LocalPlayer.cpp:220-227）：发 ContainerClosePacket + setScreen(NULL)。
+    fn close_container_screen(&mut self) {
+        let id = match &self.screen {
+            Some(WindowScreen::Container(ui)) => Some(ui.request.container_id),
+            _ => None,
+        };
+        if let Some(id) = id {
+            self.app.game_mut().close_container(id as i32);
+        }
+        self.screen = None;
         self.app.dirty = true;
     }
 
@@ -239,6 +272,24 @@ impl WindowApp {
                     Some(WindowScreen::Progress(_)) => {}
                     _ => self.open_start_menu(),
                 }
+            }
+            ScreenAction::LeaveBed => {
+                // 源 InBedScreen::buttonClicked（InBedScreen.cpp:40-45）：`player->stopSleepInBed(true,true,true)`
+                // → LocalPlayer::stopSleepInBed 发 PlayerAction(STOP_SLEEPING) + `setScreen(NULL)`（PORT-NET-137）。
+                self.app.game_mut().stop_sleeping(true, true, true);
+                self.screen = None;
+                self.app.dirty = true;
+            }
+            ScreenAction::CloseContainer(id) => {
+                // 源 BaseContainerScreen::keyPressed(ESC)（BaseContainerScreen.h:33-38）→ `player->closeContainer()`
+                self.app.game_mut().close_container(id as i32);
+                self.screen = None;
+                self.app.dirty = true;
+            }
+            ScreenAction::CloseInGameScreen => {
+                // 源 `Screen::keyPressed(ESC)` → `setScreen(NULL)`：InBedScreen 直接关屏（玩家仍睡，世界继续）
+                self.screen = None;
+                self.app.dirty = true;
             }
         }
     }

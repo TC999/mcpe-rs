@@ -2785,3 +2785,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 源 `setSize(0.02,0.02)` bb 尺寸不建模（Rust Particle 不存 bb）；TileItem icon=-1 回退 0；crit/bubble 随机注入；`ParticleEngine::tick` 兼容入口种子 0；animateRandom 时间播种；visible 剔除未建模；时间预算近似 |
 | 后续 | `animateRandom` 时间播种（不可确定性对拍登记）、`visible` 遮挡/视锥剔除模型、粒子 bb/setSize 语义等 |
+
+---
+
+## M5 证据（PORT-NET-148 · ADR-002 阶段 4c 后续-31：粒子 bb/setSize + animateTick 时间种子）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-31：`Particle` bb 宽高与 `setSize`/`scale` 语义（bubble 0.02、Terrain scale 0.6）、`animate_tick` 时间播种 + `animate_tick_seeded` 可确定版本 |
+| 实现 | `particle.rs`：`bb_width/bb_height` 字段、`Particle::new` 默认 0.2、`scale`/`move_particle`/`bubble`；`level.rs`：`animate_tick`（Unix 毫秒种子）与 `animate_tick_seeded`；测试 |
+| 测试 | `mc-client --lib` **94/94**（+2）；`mc-world` animate_tick 单测使用 seeded；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 源 `getTimeMs()` 基准与 UNIX_EPOCH 不同（均不可复现；对拍用 seeded）；粒子 heightOffset 未单独建模；TileItem icon=-1 回退 0；`ParticleEngine::tick` 兼容入口种子 0；visible 剔除未建模；时间预算 Instant 近似 |
+| 后续 | `visible` 遮挡/视锥剔除模型、TileItem icon 映射、`ParticleEngine::tick` 兼容入口随机源等 |

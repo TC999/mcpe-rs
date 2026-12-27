@@ -84,6 +84,9 @@ pub struct Particle {
     pub lifetime: i32,
     /// 源 Particle::size。
     pub size: f32,
+    /// 源 `Entity::bbWidth`/`bbHeight`（源 Particle::setSize 默认 0.2×0.2；PORT-NET-148）。
+    pub bb_width: f32,
+    pub bb_height: f32,
     /// 源 Particle::gravity。
     pub gravity: f32,
     /// 源 Particle::rCol/gCol/bCol。
@@ -140,6 +143,8 @@ impl Particle {
             age: 0,
             lifetime: 0,
             size: 0.0,
+            bb_width: 0.2,
+            bb_height: 0.2,
             gravity: 0.0,
             r_col: 1.0,
             g_col: 1.0,
@@ -328,7 +333,9 @@ impl Particle {
         p.g_col = 1.0;
         p.b_col = 1.0;
         p.tex = 32;
-        // 源 `setSize(0.02f, 0.02f)` 只改 bb（Rust Particle 不存 bb 尺寸），size 仍为 Particle ctor 值
+        // 源 `setSize(0.02f, 0.02f)`（只改 bb 宽高；size 仍为 Particle ctor 值）
+        p.bb_width = 0.02;
+        p.bb_height = 0.02;
         p.size *= shared.next_float() * 0.6 + 0.2;
         p.xd = xa * 0.2 + (mth.next_float() * 2.0 - 1.0) * 0.02;
         p.yd = ya * 0.2 + (mth.next_float() * 2.0 - 1.0) * 0.02;
@@ -402,8 +409,10 @@ impl Particle {
         self
     }
 
-    /// 源 Particle::scale（Particle.cpp:47-52）。
+    /// 源 Particle::scale（Particle.cpp:47-52）：`setSize(0.2*scale, 0.2*scale); size *= scale;`。
     pub fn scale(&mut self, scale: f32) -> &mut Self {
+        self.bb_width = 0.2 * scale;
+        self.bb_height = 0.2 * scale;
         self.size *= scale;
         self
     }
@@ -434,14 +443,16 @@ impl Particle {
 
     /// 源 Entity::move（Entity.cpp:137-147）在粒子上的语义：走 entity_move 的几何求解。
     pub fn move_particle<L: ParticleLevel>(&mut self, level: &L, xa: f32, ya: f32, za: f32) {
+        let w = self.bb_width / 2.0;
+        let h = self.bb_height / 2.0;
         let mut state = mc_world::entity_move::EntityState {
             bb: mc_world::phys::AABB::new(
-                self.x - 0.1,
-                self.y - 0.1,
-                self.z - 0.1,
-                self.x + 0.1,
-                self.y + 0.1,
-                self.z + 0.1,
+                self.x - w,
+                self.y - h,
+                self.z - w,
+                self.x + w,
+                self.y + h,
+                self.z + w,
             ),
             x: self.x,
             y: self.y,
@@ -606,5 +617,31 @@ mod tests {
         assert_eq!(ITEM_TEXTURE, 2);
         assert_eq!(ENTITY_PARTICLE_TEXTURE, 3);
         assert_eq!(TEXTURE_COUNT, 4);
+    }
+
+    #[test]
+    fn particle_scale_updates_bb_and_size() {
+        let mut shared = Random::new(1);
+        let mut mth = Random::new(2);
+        let mut p = Particle::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &mut shared, &mut mth);
+        let size = p.size;
+        p.scale(0.6);
+        assert!((p.bb_width - 0.12).abs() < 1e-6);
+        assert!((p.bb_height - 0.12).abs() < 1e-6);
+        assert!((p.size - size * 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bubble_sets_small_bb_and_breaking_item_gravity() {
+        let mut shared = Random::new(1);
+        let mut mth = Random::new(2);
+        let b = Particle::bubble(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &mut shared, &mut mth);
+        assert_eq!((b.bb_width, b.bb_height), (0.02, 0.02));
+        assert_eq!(b.kind, ParticleKind::Bubble);
+        let it = Particle::breaking_item(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 14, &mut shared, &mut mth);
+        assert_eq!(it.kind, ParticleKind::BreakingItem);
+        assert_eq!(it.tex, 14);
+        assert_eq!(it.gravity, 1.0);
+        assert_eq!((it.bb_width, it.bb_height), (0.2, 0.2));
     }
 }

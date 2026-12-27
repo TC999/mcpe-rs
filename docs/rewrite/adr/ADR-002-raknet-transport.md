@@ -492,3 +492,13 @@ RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：`bubble` 的 `setSize(0.02,0.02)` bb 尺寸简化；TileItem icon=-1 回退 0；`ParticleEngine::tick` 兼容入口种子 0；`animateRandom` 固定种子 0（源时间播种）；`visible` 遮挡/视锥未建模；时间预算为 Instant 近似（见 PORT-NET-147 卡）。
+
+### 阶段 4c 后续-31 验证（PORT-NET-148）
+
+粒子 bb 宽高与 `setSize`/`scale` 语义（Bubble 0.02、Terrain `scale(0.6)` 同步 bb）；`Level::animate_tick` 改为 Unix 毫秒时间种子，新增 `animate_tick_seeded` 供确定性对拍。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **94/94**（+2 `particle_scale_updates_bb_and_size`、`bubble_sets_small_bb_and_breaking_item_gravity`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：源 `getTimeMs()` 基准与 UNIX_EPOCH 不同（均不可复现；对拍用 seeded）；粒子 heightOffset 未单独建模；TileItem icon=-1 回退 0；`ParticleEngine::tick` 兼容入口种子 0；`visible` 遮挡/视锥未建模；时间预算为 Instant 近似（见 PORT-NET-148 卡）。

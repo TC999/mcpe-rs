@@ -1159,10 +1159,20 @@ impl Level {
     /// 100 次循环：`x = xt + random.nextInt(16) - random.nextInt(16)`（y、z 同；每个坐标两次 nextInt，顺序 x→y→z），
     /// `t = getTile`；`t > 0` → 对应方块 `animateTick`（随机源为独立的 `animateRandom`）。
     ///
-    /// 差异：源 `Random animateRandom;` 默认构造以 `getTimeMs()` 播种（不可复现）→ Rust 固定种子 0（同 Level.random 差异）。
+    /// 源 `Random animateRandom;` 默认构造以 `getTimeMs()` 播种（不可复现）→ Rust 以当前 Unix 毫秒播种（PORT-NET-148）；
+    /// 可确定性版本见 `animate_tick_seeded`（测试/对拍用）。
     pub fn animate_tick(&mut self, xt: i32, yt: i32, zt: i32) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        self.animate_tick_seeded(xt, yt, zt, seed);
+    }
+
+    /// `animate_tick` 的固定种子版本（源 `Random(seed)` 等价；PORT-NET-148）。
+    pub fn animate_tick_seeded(&mut self, xt: i32, yt: i32, zt: i32, seed: i64) {
         let r = 16;
-        let mut animate_random = Random::new(0);
+        let mut animate_random = Random::new(seed);
         for _ in 0..100 {
             let x = xt + self.random.next_int_bounded(r) - self.random.next_int_bounded(r);
             let y = yt + self.random.next_int_bounded(r) - self.random.next_int_bounded(r);
@@ -3123,7 +3133,7 @@ mod animate_tick_tests {
         }
         let _ = take(&log);
         level.random = Random::new(123);
-        level.animate_tick(8, 64, 8);
+        level.animate_tick_seeded(8, 64, 8, 123);
         let got = take(&log);
         assert!(!got.is_empty());
         assert_eq!(got.len() % 2, 0, "每命中一个火把输出 smoke+flame");

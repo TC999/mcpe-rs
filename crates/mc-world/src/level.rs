@@ -1400,6 +1400,57 @@ impl Level {
         self.mobs.push(mob);
     }
 
+    /// 源 `MultiPlayerLevel::putEntity`（MultiPlayerLevel.h:125-137，PORT-NET-128）的「旧实体替换」：
+    /// 以 id 查找旧实体并从其所在表（及玩家区块实体段）移除（源 `removeEntity(old)` + `entitiesById.erase(id)`）。
+    /// Rust 分表 Vec 添加恒成功 → 源 `reEntries` 路径不会触发（既有差异）；`forced`/`entitiesById` 由分表查找等价。
+    pub fn put_entity_remove_existing(&mut self, entity_id: i32) -> bool {
+        if let Some(i) = self
+            .entities
+            .iter()
+            .position(|p| p.mob.entity.entity_id == entity_id)
+        {
+            let p = self.entities.remove(i);
+            let e = &p.mob.entity;
+            if let Some(chunk) = self.chunks.get_mut(&((e.x as i32) >> 4, (e.z as i32) >> 4)) {
+                let yc = chunk.entities.y_block(e.y);
+                chunk.entities.remove_entity(entity_id, yc);
+            }
+            return true;
+        }
+        if let Some(i) = self
+            .mobs
+            .iter()
+            .position(|m| m.entity.entity_id == entity_id)
+        {
+            self.mobs.remove(i);
+            return true;
+        }
+        if let Some(i) = self
+            .item_entities
+            .iter()
+            .position(|it| it.entity.entity_id == entity_id)
+        {
+            self.item_entities.remove(i);
+            return true;
+        }
+        if let Some(i) = self
+            .primed_tnts
+            .iter()
+            .position(|t| t.entity.entity_id == entity_id)
+        {
+            self.primed_tnts.remove(i);
+            return true;
+        }
+        if let Some(i) = self
+            .falling_tiles
+            .iter()
+            .position(|f| f.entity.entity_id == entity_id)
+        {
+            self.falling_tiles.remove(i);
+            return true;
+        }
+        false
+    }
     /// 源 `Level::getEntity(int entityId)`（Level.cpp:1032-1045，`entityIdLookup`）的 headless 等价。
     /// Rust Level 按 players → mobs → item_entities → primed_tnts 分表存储，按此顺序查找 `entity_id`。
     pub fn get_entity_mut(&mut self, entity_id: i32) -> Option<&mut crate::entity::Entity> {

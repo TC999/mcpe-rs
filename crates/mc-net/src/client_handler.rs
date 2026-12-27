@@ -1073,6 +1073,7 @@ impl ClientSideNetworkHandler {
             if packet.has_movement_data() {
                 tnt.entity.lerp_motion(packet.xd, packet.yd, packet.zd);
             }
+            level.put_entity_remove_existing(packet.entity_id);
             level.primed_tnts.push(tnt);
             return;
         }
@@ -1090,6 +1091,7 @@ impl ClientSideNetworkHandler {
             if packet.has_movement_data() {
                 ft.entity.lerp_motion(packet.xd, packet.yd, packet.zd);
             }
+            level.put_entity_remove_existing(packet.entity_id);
             level.falling_tiles.push(ft);
             return;
         }
@@ -1116,6 +1118,7 @@ impl ClientSideNetworkHandler {
             item_entity.entity.yd = 0.0;
             item_entity.entity.zd = 0.0;
         }
+        level.put_entity_remove_existing(packet.entity_id);
         level.item_entities.push(item_entity);
     }
 
@@ -1498,6 +1501,7 @@ impl ClientSideNetworkHandler {
         item_entity.entity.xd = packet.xa();
         item_entity.entity.yd = packet.ya();
         item_entity.entity.zd = packet.za();
+        level.put_entity_remove_existing(packet.id);
         level.item_entities.push(item_entity);
     }
 
@@ -4549,5 +4553,104 @@ mod tests {
             expected.next_float();
         }
         assert_eq!(level.random.next_float(), expected.next_float());
+    }
+
+    #[test]
+    fn client_put_entity_replaces_existing_same_id_entity() {
+        let mut h = ClientSideNetworkHandler::new();
+        let mut level = Level::new();
+        let mut rng = Random::new(7);
+        // AddEntity(IdItemEntity=64) 同 id 再次到达 → putEntity 替换旧实体（PORT-NET-128）。
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 301,
+                type_: 64,
+                x: 1.0,
+                y: 65.0,
+                z: 2.0,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        h.handle_add_entity(
+            Some(&mut level),
+            &AddEntityPacket {
+                entity_id: 301,
+                type_: 64,
+                x: 5.0,
+                y: 65.0,
+                z: 6.0,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert_eq!(level.item_entities.len(), 1);
+        assert_eq!(level.item_entities[0].entity.entity_id, 301);
+        assert_eq!(level.item_entities[0].entity.x, 5.0);
+        // TNT(65) / FallingTile(66) 同 id 替换。
+        for (type_, entity_id) in [(65, 311), (66, 312)] {
+            for x in [1.0, 2.0] {
+                h.handle_add_entity(
+                    Some(&mut level),
+                    &AddEntityPacket {
+                        entity_id,
+                        type_,
+                        x,
+                        y: 65.0,
+                        z: 1.0,
+                        ..Default::default()
+                    },
+                    &mut rng,
+                );
+            }
+        }
+        assert_eq!(level.primed_tnts.len(), 1);
+        assert_eq!(level.primed_tnts[0].entity.entity_id, 311);
+        assert_eq!(level.falling_tiles.len(), 1);
+        assert_eq!(level.falling_tiles[0].entity.entity_id, 312);
+        // AddItemEntityPacket 同 id 替换（source putEntity）。
+        let p1 = AddItemEntityPacket {
+            id: 302,
+            item_id: 1,
+            item_count: 1,
+            aux_value: 0,
+            x: 1.0,
+            y: 65.0,
+            z: 2.0,
+            xa: 0,
+            ya: 0,
+            za: 0,
+        };
+        h.handle_add_item_entity(Some(&mut level), &p1, &mut rng);
+        let p2 = AddItemEntityPacket {
+            x: 9.0,
+            ..p1.clone()
+        };
+        h.handle_add_item_entity(Some(&mut level), &p2, &mut rng);
+        let matches: Vec<_> = level
+            .item_entities
+            .iter()
+            .filter(|e| e.entity.entity_id == 302)
+            .collect();
+        assert_eq!(matches.len(), 1, "同 id 旧掉落物被替换");
+        assert_eq!(matches[0].entity.x, 9.0);
+        // 不同 id 不互相替换。
+        h.handle_add_item_entity(
+            Some(&mut level),
+            &AddItemEntityPacket {
+                id: 303,
+                ..p1.clone()
+            },
+            &mut rng,
+        );
+        assert_eq!(
+            level
+                .item_entities
+                .iter()
+                .filter(|e| e.entity.entity_id == 303)
+                .count(),
+            1
+        );
     }
 }

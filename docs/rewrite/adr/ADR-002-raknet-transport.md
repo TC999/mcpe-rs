@@ -111,6 +111,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-8（PORT-NET-125，已完成）**：联机窗口帧级收口（`PlayApp::update` 帧级 `update_lights`；HUD `remote_gui_messages` 同步/aging 接入 `HudInput.messages`）；
      - **4c-follow-9（PORT-NET-126，已完成）**：CLI 默认 GUID 运行时生成（`default_guid()` 时间/进程/计数器；`--guid N` 显式覆盖；源 `RakPeer::GetMyGUID`）；
      - **4c-follow-10（PORT-NET-127，已完成）**：客户端 Swing/AnimatePacket（`Game::swing_local`：`Mob::swing` + `AnimatePacket(Swing)`；左键命中方块 / `use_item_on` 放置成功触发）；
+     - **4c-follow-11（PORT-NET-128，已完成）**：`MultiPlayerLevel::putEntity` 旧实体替换（`Level::put_entity_remove_existing`；客户端 AddEntity(TNT/FallingTile/ItemEntity) 与 AddItemEntity 同 id 替换）；
 
 ## 后果
 
@@ -321,4 +322,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-client` 全绿：`multiplayer_loopback` **12/12**（`remote_game_sends_move_equipment_remove_and_use_item_packets`
   追加左键 Animate(Swing) 断言）；`mc-client --lib` 59/59；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-11 验证（PORT-NET-128）
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-client` 全绿：`mc-net --lib` **305/305**（+1 `client_put_entity_replaces_existing_same_id_entity`）；
+  `mc-client` `multiplayer_loopback` 12/12、`mc-client --lib` 59/59；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

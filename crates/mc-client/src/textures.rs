@@ -34,6 +34,10 @@ pub mod name {
     pub const GUI_BLOCKS: &str = "gui/gui_blocks.png";
     pub const DIRT: &str = "gui/background.png";
     pub const FONT: &str = "font/default.png";
+    /// 开始菜单标题（源 `StartMenuScreen::render` 的 `gui/title.png`）。
+    pub const TITLE: &str = "gui/title.png";
+    /// 纯色填充用的 1x1 白纹理（源关闭 GL_TEXTURE_2D 的 `fill`/纯色 quad 的等价物，PORT-NET-134）。
+    pub const WHITE: &str = "white";
 }
 
 /// 源 `blit` 的像素→UV 换算（`GuiComponent.cpp:31-32`）：固定 1/256。
@@ -78,10 +82,20 @@ impl Textures {
             ("images/gui/gui_blocks.png", name::GUI_BLOCKS, 512),
             ("images/gui/background.png", name::DIRT, 16),
             ("font/default.png", name::FONT, 128),
+            ("images/gui/title.png", name::TITLE, 64),
         ] {
             let atlas = load_png(rel).unwrap_or_else(|| transparent(size, size));
             t.insert(key, atlas);
         }
+        // 1x1 白纹理：屏幕 UI 的无纹理纯色填充（源 `glDisable(GL_TEXTURE_2D)`）
+        t.insert(
+            name::WHITE,
+            TextureAtlas {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 255, 255, 255],
+            },
+        );
         t
     }
 
@@ -171,10 +185,12 @@ mod tests {
             name::GUI_BLOCKS,
             name::DIRT,
             name::FONT,
+            name::TITLE,
         ] {
             assert!(t.get(key).is_some(), "缺少纹理 {key}");
         }
-        assert_eq!(t.len(), 8);
+        assert!(t.get(name::WHITE).is_some());
+        assert_eq!(t.len(), 10);
     }
 
     #[test]

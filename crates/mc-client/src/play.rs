@@ -1581,6 +1581,8 @@ fn texture_name_static(name: &str) -> &'static str {
         crate::textures::name::GUI_BLOCKS,
         crate::textures::name::DIRT,
         crate::textures::name::FONT,
+        crate::textures::name::TITLE,
+        crate::textures::name::WHITE,
     ] {
         if cand == name {
             return cand;

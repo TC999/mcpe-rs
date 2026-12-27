@@ -129,6 +129,7 @@ pub mod tile_entity_dispatch;
 pub mod tile_solid;
 pub mod tile_texture;
 pub mod tool_speed;
+pub mod window_ui;
 pub mod word_wrap;
 pub mod world_item;
 pub mod world_list;

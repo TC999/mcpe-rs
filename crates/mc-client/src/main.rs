@@ -145,6 +145,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // --join：窗口从 JoinGameScreen 启动（PORT-NET-134；源 StartMenu → Join Game 的屏幕状态）
+    if args.iter().any(|a| a == "--join") {
+        let name = next_arg(&args, "--name").unwrap_or("Steve").to_string();
+        let guid = guid_arg(&args);
+        return match mc_client::play_window::run_join(None, guid, &name) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("窗口启动失败：{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     match mc_client::play_window::run(None) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

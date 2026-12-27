@@ -370,3 +370,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
   `multiplayer_loopback` 12/12；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-17 验证（PORT-NET-134）
+
+窗口屏幕栈（StartMenu/JoinGame/Progress）与桌面版 JoinGameScreen 窗口 UI（渲染/按钮/列表滚动/服务器发现接线）；`--join` 入口。
+
+- `cargo test -j 2 -p mc-client -p mc-platform -p mc-render` 全绿：`mc-client --lib` **74/74**（+9 `window_ui` 测试）、`multiplayer_loopback` 12/12；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-platform -p mc-render --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

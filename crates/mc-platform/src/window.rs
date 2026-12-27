@@ -31,6 +31,8 @@ pub enum InputEvent {
     MouseButton { button: i32, pressed: bool },
     /// 鼠标移动（像素增量，源 Mouse.getDX/DY）。
     MouseMotion { dx: f32, dy: f32 },
+    /// 鼠标绝对位置（物理像素；源 Mouse.getX/Y，PORT-NET-134 窗口屏幕 UI 需要）。
+    CursorMoved { x: f32, y: f32 },
     /// 滚轮（正值 = 向上，源 Mouse.getEventDWheel 语义）。
     Wheel { delta: f32 },
     /// 字符输入（源 Keyboard 的 char 事件）。
@@ -127,6 +129,14 @@ pub trait PlatformApp {
     fn on_input(&mut self, event: InputEvent);
     /// 渲染一帧。
     fn on_redraw(&mut self, window: &Arc<Window>);
+    /// 是否显示系统光标（源 `Minecraft::releaseMouse` 的屏幕模式；默认隐藏）。
+    fn wants_cursor_visible(&self) -> bool {
+        false
+    }
+    /// 是否抓取鼠标（源 `Minecraft::grabMouse`：游戏内抓取，屏幕模式释放；默认抓取）。
+    fn wants_cursor_grab(&self) -> bool {
+        true
+    }
 }
 
 /// winit 事件循环的适配器。
@@ -135,6 +145,8 @@ pub struct WindowRunner<A: PlatformApp> {
     window: Option<Arc<Window>>,
     /// 上一次鼠标位置（源 Mouse 的 lastX/lastY），用于算增量。
     last_cursor: Option<(f64, f64)>,
+    /// 最近一次应用的光标状态（visible, grabbed），避免每帧重复调用 winit。
+    cursor_state: Option<(bool, bool)>,
 }
 
 impl<A: PlatformApp> WindowRunner<A> {
@@ -143,6 +155,7 @@ impl<A: PlatformApp> WindowRunner<A> {
             app,
             window: None,
             last_cursor: None,
+            cursor_state: None,
         }
     }
 
@@ -151,6 +164,23 @@ impl<A: PlatformApp> WindowRunner<A> {
         let event_loop = EventLoop::new()?;
         event_loop.set_control_flow(ControlFlow::Poll);
         event_loop.run_app(&mut self)
+    }
+
+    /// 应用应用层要求的光标可见性/抓取状态（源 `Minecraft::grabMouse`/`releaseMouse`）。
+    fn apply_cursor_state(&mut self, window: &Arc<Window>) {
+        let visible = self.app.wants_cursor_visible();
+        let grab = self.app.wants_cursor_grab();
+        if self.cursor_state == Some((visible, grab)) {
+            return;
+        }
+        self.cursor_state = Some((visible, grab));
+        window.set_cursor_visible(visible);
+        // 源 GrabMouse：进入游戏后锁定指针（Windows 仅支持 Confined）
+        let _ = window.set_cursor_grab(if grab {
+            winit::window::CursorGrabMode::Confined
+        } else {
+            winit::window::CursorGrabMode::None
+        });
     }
 }
 
@@ -170,10 +200,9 @@ impl<A: PlatformApp> ApplicationHandler for WindowRunner<A> {
                 .create_window(attrs)
                 .expect("创建窗口失败（无图形环境？）"),
         );
-        // 源 GrabMouse：进入游戏后锁定指针（Windows 仅支持 Confined）
-        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Confined);
-        window.set_cursor_visible(false);
         self.app.on_window_created(&window);
+        // 源 GrabMouse / releaseMouse：按应用当前是否需要屏幕光标应用状态。
+        self.apply_cursor_state(&window);
         self.window = Some(window);
     }
 
@@ -212,9 +241,13 @@ impl<A: PlatformApp> ApplicationHandler for WindowRunner<A> {
                 });
             }
             WindowEvent::CursorMoved { position, .. } => {
-                // 指针锁定时改用 DeviceEvent::MouseMotion 的原始增量（见 device_event），
-                // 这里只记录位置供点击/命中换算。
+                // 屏幕 UI 的鼠标坐标（PORT-NET-134）：物理像素绝对位置；
+                // 游戏内仍用 DeviceEvent::MouseMotion 的原始增量（见 device_event）。
                 self.last_cursor = Some((position.x, position.y));
+                self.app.on_input(InputEvent::CursorMoved {
+                    x: position.x as f32,
+                    y: position.y as f32,
+                });
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
@@ -253,7 +286,8 @@ impl<A: PlatformApp> ApplicationHandler for WindowRunner<A> {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(window) = &self.window {
+        if let Some(window) = self.window.clone() {
+            self.apply_cursor_state(&window);
             window.request_redraw();
         }
     }

@@ -247,6 +247,10 @@ impl GpuContext {
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             mipmap_filter: wgpu::FilterMode::Nearest,
+            // 源 Textures::assignTexture 默认 clamp=false → GL_REPEAT（Textures.cpp:99-105）；
+            // 屏幕/列表的 gui/background.png 平铺 UV（width/32、height/32）依赖重复采样（PORT-NET-134）。
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
 

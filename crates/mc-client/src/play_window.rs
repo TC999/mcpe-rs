@@ -1,14 +1,19 @@
 //! 可玩窗口应用：winit + wgpu 交换链（PORT-WORLD-044 / 章程 S1）。
 //!
 //! 源 main.cpp 的 win32 消息循环 + EGL 交换链 + Minecraft::tick/render 编排。
-//! 本模块负责 GPU 与窗口的生命周期；游戏逻辑全在 play::PlayApp。
+//! 本模块负责 GPU 与窗口的生命周期与屏幕栈；游戏逻辑全在 play::PlayApp。
 
+use crate::hud_render::HudBatch;
 use crate::multiplayer::MultiplayerSession;
 use crate::play::{ortho_matrix, Camera, PlayApp, Renderer};
+use crate::window_ui::{
+    runtime_guid, JoinGameUi, ProgressUi, ScreenAction, StartMenuUi, WindowScreen,
+};
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
 use mc_render::transform::mul;
 use std::sync::Arc;
+use std::time::Instant;
 use winit::window::Window;
 
 /// wgpu 上下文（surface 版）。
@@ -86,6 +91,15 @@ pub struct WindowApp {
     pending_close: bool,
     /// 音频后端（源 `SoundEngine` 的平台播放层；ADR-006 / PORT-PLAT-001）。
     audio: Option<mc_platform::audio::AudioBackend>,
+    /// 源 `Minecraft::screen`：None = 游戏内无屏幕；屏幕栈（PORT-NET-134）。
+    screen: Option<WindowScreen>,
+    /// 服务器发现/加入使用的本地 GUID 与用户名（源 `rakPeer->GetMyGUID()` / `Minecraft::user`）。
+    guid: u64,
+    user_name: String,
+    /// `now_ms` 计时起点（源 `getTimeMs()` / `getTimeS()` 基准）。
+    start: Instant,
+    /// 最近鼠标位置（物理像素，源 `Mouse::getX/Y`）。
+    cursor: (f32, f32),
 }
 
 impl WindowApp {
@@ -102,6 +116,143 @@ impl WindowApp {
             uploaded: Vec::new(),
             pending_close: false,
             audio: mc_platform::audio::AudioBackend::new(),
+            screen: None,
+            guid: runtime_guid(),
+            user_name: "Steve".to_string(),
+            start: Instant::now(),
+            cursor: (0.0, 0.0),
+        }
+    }
+
+    /// `--join`（PORT-NET-134）：从 `JoinGameScreen` 窗口 UI 启动（源 StartMenu → Join Game）。
+    pub fn new_join(seed: i64, guid: u64, name: &str) -> Self {
+        let mut app = Self::from_play_app(PlayApp::new(seed));
+        app.guid = guid;
+        app.user_name = name.to_string();
+        app.open_join_game();
+        app
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    /// 当前物理尺寸（源 `minecraft->width/height`）。
+    fn mc_size(&self) -> (i32, i32) {
+        match &self.renderer {
+            Some(r) => (r.width as i32, r.height as i32),
+            None => (
+                mc_platform::window::DEFAULT_WIDTH as i32,
+                mc_platform::window::DEFAULT_HEIGHT as i32,
+            ),
+        }
+    }
+
+    /// 源 `Minecraft::isLevelGenerated()`：窗口内仅当无屏幕且关卡已生成（单机或联机会话已同步）为真。
+    fn level_generated(&self) -> bool {
+        self.screen.is_none()
+            && !(self.app.game.remote.is_some() && !self.app.game.is_remote_synced())
+    }
+
+    /// 源 `Minecraft::update`（每帧）：游戏 tick + 活跃屏幕 tick（每游戏 tick）+ 每帧屏幕滚动状态机。
+    fn frame_update(&mut self) {
+        let before = self.app.game.tick;
+        self.app.update();
+        let ticks = self.app.game.tick.wrapping_sub(before) as u32;
+        let now_ms = self.now_ms();
+        let mut action = ScreenAction::None;
+        if let Some(screen) = &mut self.screen {
+            for _ in 0..ticks {
+                screen.tick(now_ms);
+            }
+            action = screen.frame(now_ms);
+        }
+        if action != ScreenAction::None {
+            self.apply_screen_action(action);
+        }
+        // 源 `ProgressScreen::render`（ProgressScreen.cpp:17-20）：`isLevelGenerated()` → setScreen(NULL)
+        if matches!(self.screen, Some(WindowScreen::Progress(_)))
+            && self.app.game.is_remote_synced()
+        {
+            self.screen = None;
+        }
+    }
+
+    /// 源 `StartMenuScreen::buttonClicked` bJoin / `Minecraft::locateMultiplayer` + SCREEN_JOINGAME。
+    fn open_join_game(&mut self) {
+        let (w, h) = self.mc_size();
+        let now_ms = self.now_ms();
+        let ui = JoinGameUi::new(w, h, self.guid, &self.user_name, now_ms);
+        self.screen = Some(WindowScreen::JoinGame(Box::new(ui)));
+        self.app.dirty = true;
+    }
+
+    fn open_start_menu(&mut self) {
+        let (w, h) = self.mc_size();
+        let ui = StartMenuUi::new(w, h, &self.app.font);
+        self.screen = Some(WindowScreen::StartMenu(ui));
+        self.app.dirty = true;
+    }
+
+    /// 执行屏幕动作（源 `buttonClicked` / `setScreen` 的副作用）。
+    fn apply_screen_action(&mut self, action: ScreenAction) {
+        match action {
+            ScreenAction::None => {}
+            ScreenAction::OpenJoinGame => self.open_join_game(),
+            ScreenAction::JoinServer(server) => {
+                // 源 JoinGameScreen::buttonClicked bJoin：`joinMultiplayer(selectedServer)` →
+                // `bJoin.active=false; bBack.active=false; setScreen(new ProgressScreen())`。
+                let joined = match self.screen.as_mut() {
+                    Some(WindowScreen::JoinGame(ui)) => {
+                        ui.discovery.join(&server, self.guid, &self.user_name)
+                    }
+                    _ => None,
+                };
+                if let Some(session) = joined {
+                    // 复用既有运行期纹理（Renderer 的绑定组按名字建自旧 PlayApp.textures；内容相同）
+                    let mut remote_app = PlayApp::new_remote(session);
+                    remote_app.textures = std::mem::take(&mut self.app.textures);
+                    self.app = remote_app;
+                    self.uploaded.clear();
+                    let (w, h) = self.mc_size();
+                    self.screen = Some(WindowScreen::Progress(ProgressUi::new(w, h)));
+                    self.app.dirty = true;
+                }
+            }
+            ScreenAction::BackToStartMenu => {
+                // 源 `Minecraft::cancelLocateMultiplayer()` + `setScreen(SCREEN_STARTMENU)`
+                if let Some(WindowScreen::JoinGame(ui)) = &mut self.screen {
+                    ui.discovery.cancel();
+                }
+                self.open_start_menu();
+            }
+            ScreenAction::StartSinglePlayer => {
+                // 源 StartMenuScreen::buttonClicked bHost → `screenChooser.setScreen(SCREEN_SELECTWORLD)`；
+                // 窗口 SelectWorld 屏未移植 → 近似关闭屏幕进入单机世界（差异登记）。
+                self.screen = None;
+                self.app.dirty = true;
+            }
+            ScreenAction::CloseScreen => {
+                // 源 `Screen::keyPressed(ESC)` → `setScreen(NULL)`；level == NULL → StartMenu。
+                // Progress 屏（联机会话进行中）暂不处理 ESC（差异登记）。
+                match self.screen {
+                    Some(WindowScreen::Progress(_)) => {}
+                    _ => self.open_start_menu(),
+                }
+            }
+        }
+    }
+
+    /// 源 `Screen::mouseReleased` 的 `soundEngine->playUI("random.click", 1, 1)`。
+    fn play_click_sound(&mut self) {
+        self.app.game.play_ui_sound("random.click", 1.0, 1.0);
+    }
+
+    /// 屏幕渲染批次（源 `screen->render(xMouse, yMouse, a)`）。
+    fn screen_render_batches(&self, now_ms: u64) -> Vec<HudBatch> {
+        match &self.screen {
+            Some(s) => s.render(&self.app.font, &self.app.textures, now_ms),
+            None => Vec::new(),
         }
     }
 
@@ -131,6 +282,37 @@ impl WindowApp {
     }
 
     fn render_frame(&mut self, window: &Arc<Window>) {
+        let now_ms = self.now_ms();
+        let level_generated = self.level_generated();
+        let screen_batches = self.screen_render_batches(now_ms);
+        if level_generated {
+            self.app.update_particle_camera();
+        }
+        let particle_batches = if level_generated {
+            self.app.particle_batches()
+        } else {
+            Vec::new()
+        };
+        let hud_batches = if level_generated {
+            let (rw, rh) = match &self.renderer {
+                Some(r) => (r.width as i32, r.height as i32),
+                None => return,
+            };
+            self.app.hud_batches(rw, rh)
+        } else {
+            Vec::new()
+        };
+        let mvp = if level_generated {
+            let cam: Camera = self.app.camera();
+            let aspect =
+                window.inner_size().width.max(1) as f32 / window.inner_size().height.max(1) as f32;
+            let proj = cam.projection(aspect);
+            let view_m = cam.view();
+            Some(mul(&proj, &view_m))
+        } else {
+            None
+        };
+
         let Some(ctx) = &mut self.ctx else {
             return;
         };
@@ -145,13 +327,9 @@ impl WindowApp {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let cam: Camera = self.app.camera();
-        let aspect =
-            window.inner_size().width.max(1) as f32 / window.inner_size().height.max(1) as f32;
-        let proj = cam.projection(aspect);
-        let view_m = cam.view();
-        let mvp = mul(&proj, &view_m);
-        ctx.gpu.set_mvp(&mvp, &renderer.pipeline);
+        if let Some(m) = &mvp {
+            ctx.gpu.set_mvp(m, &renderer.pipeline);
+        }
 
         let mut encoder = ctx
             .gpu
@@ -160,18 +338,29 @@ impl WindowApp {
                 label: Some("mc-frame"),
             });
         {
+            let clear = if level_generated {
+                wgpu::Color {
+                    r: 0.53,
+                    g: 0.70,
+                    b: 1.0,
+                    a: 1.0,
+                }
+            } else {
+                // 源 `GameRenderer::render` else 分支：`setupGuiScreen(true)` 清颜色缓冲（无世界）
+                wgpu::Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mc-main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.53,
-                            g: 0.70,
-                            b: 1.0,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -186,22 +375,24 @@ impl WindowApp {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_bind_group(0, &renderer.bind_group, &[]);
-            // 三层顺序：OPAQUE → ALPHATEST → BLEND（源 GameRenderer.cpp:303-321）
-            for layer in 0..3usize {
-                let pipeline = match layer {
-                    1 => &renderer.pipeline.alpha_test,
-                    2 => &renderer.pipeline.blend,
-                    _ => &renderer.pipeline.opaque,
-                };
-                pass.set_pipeline(pipeline);
-                for (_, _, buffers) in &self.uploaded {
-                    if let Some((buf, _len)) = &buffers.layers[layer] {
-                        if buffers.layer_vertices[layer] == 0 {
-                            continue;
+            if level_generated {
+                pass.set_bind_group(0, &renderer.bind_group, &[]);
+                // 三层顺序：OPAQUE → ALPHATEST → BLEND（源 GameRenderer.cpp:303-321）
+                for layer in 0..3usize {
+                    let pipeline = match layer {
+                        1 => &renderer.pipeline.alpha_test,
+                        2 => &renderer.pipeline.blend,
+                        _ => &renderer.pipeline.opaque,
+                    };
+                    pass.set_pipeline(pipeline);
+                    for (_, _, buffers) in &self.uploaded {
+                        if let Some((buf, _len)) = &buffers.layers[layer] {
+                            if buffers.layer_vertices[layer] == 0 {
+                                continue;
+                            }
+                            pass.set_vertex_buffer(0, buf.slice(..));
+                            pass.draw(0..buffers.layer_vertices[layer] as u32, 0..1);
                         }
-                        pass.set_vertex_buffer(0, buf.slice(..));
-                        pass.draw(0..buffers.layer_vertices[layer] as u32, 0..1);
                     }
                 }
             }
@@ -210,21 +401,16 @@ impl WindowApp {
         // 否则正交矩阵会覆盖主通道的透视 MVP（S1 实机验收发现）。
         ctx.gpu.queue.submit(Some(encoder.finish()));
 
-        // ---- HUD + 粒子（源 GameRenderer.cpp:317-318 → Gui::render）----
+        // ---- HUD + 粒子 + 屏幕（源 GameRenderer.cpp:124-222 → Gui::render → screen->render）----
         //
-        // 源按 `loadAndBindTexture` 分批：粒子 3 桶 → HUD（icons/gui/gui_blocks/font）。
+        // 源按 `loadAndBindTexture` 分批：粒子 3 桶 → HUD（icons/gui/gui_blocks/font）→ 屏幕。
         // 这里同样按纹理分组，每组一次 draw call，正交 MVP 只写一次。
-        self.app.update_particle_camera();
-        let particle_batches = self.app.particle_batches();
-        let hud_batches = self
-            .app
-            .hud_batches(renderer.width as i32, renderer.height as i32);
         let inv_gui = 1.0 / 3.0;
         let ortho = ortho_matrix(
             renderer.width as f32 * inv_gui,
             renderer.height as f32 * inv_gui,
         );
-        if !particle_batches.is_empty() || !hud_batches.is_empty() {
+        if !particle_batches.is_empty() || !hud_batches.is_empty() || !screen_batches.is_empty() {
             ctx.gpu.set_mvp(&ortho, &renderer.hud_pipeline);
             let mut hud_encoder =
                 ctx.gpu
@@ -254,7 +440,11 @@ impl WindowApp {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&renderer.hud_pipeline.opaque);
-            for batch in particle_batches.iter().chain(hud_batches.iter()) {
+            for batch in particle_batches
+                .iter()
+                .chain(hud_batches.iter())
+                .chain(screen_batches.iter())
+            {
                 if batch.verts.is_empty() {
                     continue;
                 }
@@ -299,6 +489,10 @@ impl PlatformApp for WindowApp {
         );
         self.renderer = Some(renderer);
         self.ctx = Some(ctx);
+        // 屏幕在窗口创建前可能已打开（--join）：按真实物理尺寸重排（源 Minecraft::setSize）
+        if let Some(screen) = &mut self.screen {
+            screen.resize(size.width as i32, size.height as i32, &self.app.font);
+        }
         self.app.dirty = true;
     }
 
@@ -311,20 +505,55 @@ impl PlatformApp for WindowApp {
                         r.resize(&ctx.gpu, *width, *height);
                     }
                 }
+                if let Some(screen) = &mut self.screen {
+                    screen.resize(*width as i32, *height as i32, &self.app.font);
+                }
             }
             InputEvent::CloseRequested => {
                 self.pending_close = true;
             }
             InputEvent::Redraw => {
-                self.app.update();
-                // 源 LevelRenderer：只有脏区块才重建/重传；几何未变时复用 GPU 缓冲
-                if self.app.rebuilt {
-                    self.app.rebuilt = false;
-                    self.upload_meshes();
+                self.frame_update();
+            }
+            InputEvent::CursorMoved { x, y } => {
+                self.cursor = (*x, *y);
+                if let Some(screen) = &mut self.screen {
+                    screen.mouse_moved(*x, *y);
+                }
+            }
+            InputEvent::MouseButton { button, pressed } => {
+                if self.screen.is_some() {
+                    // 源 `Screen::updateEvents`：屏幕覆盖时游戏不接收鼠标事件（`screenCovering`）
+                    if *button == 0 {
+                        let (id, action) =
+                            { self.screen.as_mut().expect("screen").mouse_button(*pressed) };
+                        if id.is_some() {
+                            self.play_click_sound();
+                        }
+                        if action != ScreenAction::None {
+                            self.apply_screen_action(action);
+                        }
+                    }
+                    self.app.dirty = true;
+                } else if self.app.game.handle_input(&event) {
+                    self.app.dirty = true;
+                }
+            }
+            InputEvent::Key { key, pressed } => {
+                if self.screen.is_some() {
+                    if *pressed {
+                        let action = self.screen.as_mut().and_then(|s| s.key_pressed(*key));
+                        if let Some(action) = action {
+                            self.apply_screen_action(action);
+                        }
+                    }
+                    self.app.dirty = true;
+                } else if self.app.game.handle_input(&event) {
+                    self.app.dirty = true;
                 }
             }
             _ => {
-                if self.app.game.handle_input(&event) {
+                if self.screen.is_none() && self.app.game.handle_input(&event) {
                     self.app.dirty = true;
                 }
             }
@@ -338,18 +567,41 @@ impl PlatformApp for WindowApp {
         if self.ctx.is_none() {
             return;
         }
-        if self.app.meshes.is_empty() {
-            self.app.update();
+        if self.app.meshes.is_empty() && self.screen.is_none() {
+            self.frame_update();
             self.upload_meshes();
         }
         self.render_frame(window);
+    }
+
+    /// 源 `Minecraft::grabMouse` / `releaseMouse`：屏幕覆盖时显示光标并释放抓取。
+    fn wants_cursor_visible(&self) -> bool {
+        self.screen.is_some()
+    }
+
+    fn wants_cursor_grab(&self) -> bool {
+        self.screen.is_none()
     }
 }
 
 /// 程序入口（联机窗口模式，PORT-NET-121/122）：`mcpe-rs --connect <host:port> [--name NAME] [--guid N]`。
 /// 复用 `PlayApp`/`WindowApp` 的 HUD/粒子/音效/输入/渲染（源 `Minecraft` 主循环）。
+/// 源点击 Join 后显示 `ProgressScreen`，StartGame → `isLevelGenerated()` → setScreen(NULL)（PORT-NET-134）。
 pub fn run_session(session: MultiplayerSession) -> Result<(), winit::error::EventLoopError> {
-    let app = WindowApp::from_play_app(PlayApp::new_remote(session));
+    let mut app = WindowApp::from_play_app(PlayApp::new_remote(session));
+    let (w, h) = app.mc_size();
+    app.screen = Some(WindowScreen::Progress(ProgressUi::new(w, h)));
+    mc_platform::window::WindowRunner::new(app).run()
+}
+
+/// 程序入口（源 NinecraftApp 的屏幕入口；PORT-NET-134）：`mcpe-rs --join [--name NAME] [--guid N]`。
+/// 窗口从 `JoinGameScreen` 启动（源 StartMenuScreen 的 Join Game 按钮后状态）。
+pub fn run_join(
+    seed: Option<i64>,
+    guid: u64,
+    name: &str,
+) -> Result<(), winit::error::EventLoopError> {
+    let app = WindowApp::new_join(seed.unwrap_or(12345), guid, name);
     mc_platform::window::WindowRunner::new(app).run()
 }
 

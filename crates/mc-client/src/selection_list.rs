@@ -211,4 +211,46 @@ impl SelectionList {
         out.extend(t.end());
         out
     }
+
+    /// 源 `ScrolledSelectionList::renderDirtBackground`（`:283-296`）：列表区滚动泥土底。
+    pub fn dirt_background_quad(&self, t: &mut Tesselator) -> Vec<Vertex> {
+        let s = 32.0f32;
+        // 源 UV 的 v 用 `(y + (int)yo) / s`（yo 先截断成 int）
+        let yo = self.yo as i32 as f32;
+        t.begin_quads();
+        t.color_rgb_packed(0x202020);
+        t.vertex_uv(self.x0, self.y1, 0.0, self.x0 / s, (self.y1 + yo) / s);
+        t.vertex_uv(self.x1, self.y1, 0.0, self.x1 / s, (self.y1 + yo) / s);
+        t.vertex_uv(self.x1, self.y0, 0.0, self.x1 / s, (self.y0 + yo) / s);
+        t.vertex_uv(self.x0, self.y0, 0.0, self.x0 / s, (self.y0 + yo) / s);
+        t.end()
+    }
+
+    /// 源 `ScrolledSelectionList::renderHoleBackground`（`:267-281`）的上下两块洞背景：
+    /// `render(0, y0, 255, 255)` 与 `render(y1, height, 255, 255)`（列表渲染末尾调用）。
+    pub fn hole_background_quads(&self, t: &mut Tesselator) -> Vec<Vertex> {
+        let s = 32.0f32;
+        let w = self.width as f32;
+        let h = self.height as f32;
+        let mut out = Vec::new();
+        // 上段 (0, y0)
+        t.begin_quads();
+        t.color_rgb_packed_alpha(0x505050, 255);
+        t.vertex_uv(0.0, self.y0, 0.0, 0.0, self.y0 / s);
+        t.vertex_uv(w, self.y0, 0.0, w / s, self.y0 / s);
+        t.color_rgb_packed_alpha(0x505050, 255);
+        t.vertex_uv(w, 0.0, 0.0, w / s, 0.0);
+        t.vertex_uv(0.0, 0.0, 0.0, 0.0, 0.0);
+        out.extend(t.end());
+        // 下段 (y1, height)
+        t.begin_quads();
+        t.color_rgb_packed_alpha(0x505050, 255);
+        t.vertex_uv(0.0, h, 0.0, 0.0, h / s);
+        t.vertex_uv(w, h, 0.0, w / s, h / s);
+        t.color_rgb_packed_alpha(0x505050, 255);
+        t.vertex_uv(w, self.y1, 0.0, w / s, self.y1 / s);
+        t.vertex_uv(0.0, self.y1, 0.0, 0.0, self.y1 / s);
+        out.extend(t.end());
+        out
+    }
 }

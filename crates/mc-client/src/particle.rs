@@ -56,6 +56,8 @@ pub enum ParticleKind {
     RedDust,
     /// 源 ExplodeParticle（PORT-NET-146：LevelRenderer "explode" 粒子）。
     Explode,
+    /// 源 BreakingItemParticle（PORT-NET-147："iconcrack"/"snowballpoof"，ITEM_TEXTURE 桶）。
+    BreakingItem,
 }
 
 /// 源 Particle 的公共状态（Particle.h:36-43）+ Entity 的几何子集。
@@ -254,6 +256,86 @@ impl Particle {
         p
     }
 
+    /// 源 `BreakingItemParticle` 7 参构造（BreakingItemParticle.h:19-30："iconcrack"；PORT-NET-147）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn breaking_item(
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        icon: i32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        let mut p = Particle::breaking_item_init(x, y, z, icon, shared, mth);
+        p.xd *= 0.1;
+        p.yd *= 0.1;
+        p.zd *= 0.1;
+        p.xd += xa;
+        p.yd += ya;
+        p.zd += za;
+        p
+    }
+
+    /// 源 `BreakingItemParticle` 5 参构造（BreakingItemParticle.h:14-17："snowballpoof"；PORT-NET-147）。
+    pub fn breaking_item_static(
+        x: f32,
+        y: f32,
+        z: f32,
+        icon: i32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        Particle::breaking_item_init(x, y, z, icon, shared, mth)
+    }
+
+    fn breaking_item_init(
+        x: f32,
+        y: f32,
+        z: f32,
+        icon: i32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        let mut p = Particle::new(x, y, z, 0.0, 0.0, 0.0, shared, mth);
+        p.kind = ParticleKind::BreakingItem;
+        p.tex = icon;
+        p.r_col = 1.0;
+        p.g_col = 1.0;
+        p.b_col = 1.0;
+        // 源 `gravity = Tile::snow->gravity`（Tile 构造默认 gravity=1.0f；SnowTile 未覆写）
+        p.gravity = 1.0;
+        p.size /= 2.0;
+        p
+    }
+    /// 源 `BubbleParticle` 构造（BubbleParticle.h:15-33；PORT-NET-147）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bubble(
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        let mut p = Particle::new(x, y, z, xa, ya, za, shared, mth);
+        p.kind = ParticleKind::Bubble;
+        p.r_col = 1.0;
+        p.g_col = 1.0;
+        p.b_col = 1.0;
+        p.tex = 32;
+        // 源 `setSize(0.02f, 0.02f)` 只改 bb（Rust Particle 不存 bb 尺寸），size 仍为 Particle ctor 值
+        p.size *= shared.next_float() * 0.6 + 0.2;
+        p.xd = xa * 0.2 + (mth.next_float() * 2.0 - 1.0) * 0.02;
+        p.yd = ya * 0.2 + (mth.next_float() * 2.0 - 1.0) * 0.02;
+        p.zd = za * 0.2 + (mth.next_float() * 2.0 - 1.0) * 0.02;
+        p.lifetime = (8.0 / (mth.next_float() * 0.8 + 0.2)) as i32;
+        p
+    }
     /// 源 `ExplodeParticle` 构造（ExplodeParticle.h:15-29；PORT-NET-146）。
     #[allow(clippy::too_many_arguments)]
     pub fn explode(
@@ -415,7 +497,9 @@ impl Particle {
         }
         let br = self.brightness(level);
         let (u0, v0, u1, v1) = match self.kind {
-            ParticleKind::Terrain => terrain_uv(self.tex, self.uo, self.vo),
+            ParticleKind::Terrain | ParticleKind::BreakingItem => {
+                terrain_uv(self.tex, self.uo, self.vo)
+            }
             _ => base_uv(self.tex),
         };
         // 源各粒子子类 render 内的尺寸演化（PORT-NET-144）：

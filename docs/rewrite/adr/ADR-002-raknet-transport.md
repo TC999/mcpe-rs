@@ -482,3 +482,13 @@ RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：listener 仍缺 `bubble`/`crit`/`iconcrack`/`snowballpoof` 构造；`animateRandom` 固定种子 0（源时间播种）；`visible` 遮挡/视锥未建模；`ParticleEngine::tick` 兼容入口种子 0；时间预算为 Instant 近似（见 PORT-NET-146 卡）。
+
+### 阶段 4c 后续-30 验证（PORT-NET-147）
+
+客户端 listener 补齐 `bubble`/`crit`/`iconcrack`/`snowballpoof` 粒子；新增 `ParticleKind::BreakingItem`（ITEM_TEXTURE 桶、Terrain 同式 UV）与 `Particle::bubble`、`breaking_item` 构造、`make_crit`。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **92/92**（+1 `listener_dispatches_bubble_crit_and_breaking_items`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：`bubble` 的 `setSize(0.02,0.02)` bb 尺寸简化；TileItem icon=-1 回退 0；`ParticleEngine::tick` 兼容入口种子 0；`animateRandom` 固定种子 0（源时间播种）；`visible` 遮挡/视锥未建模；时间预算为 Instant 近似（见 PORT-NET-147 卡）。

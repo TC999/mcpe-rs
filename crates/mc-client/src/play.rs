@@ -2014,7 +2014,7 @@ impl Game {
                     xa,
                     ya,
                     za,
-                    data: _,
+                    data,
                 } => {
                     let dx = px - x;
                     let dy = py - y;
@@ -2055,6 +2055,59 @@ impl Game {
                             &mut shared,
                             &mut mth,
                         ),
+                        "iconcrack" => {
+                            let icon = mc_world::item_table::item(data)
+                                .map(|d| d.icon)
+                                .filter(|i| *i >= 0)
+                                .unwrap_or(0);
+                            crate::particle::Particle::breaking_item(
+                                x,
+                                y,
+                                z,
+                                xa,
+                                ya,
+                                za,
+                                icon,
+                                &mut shared,
+                                &mut mth,
+                            )
+                        }
+                        "snowballpoof" => {
+                            let icon = mc_world::item_table::item(332).map(|d| d.icon).unwrap_or(0);
+                            crate::particle::Particle::breaking_item_static(
+                                x,
+                                y,
+                                z,
+                                icon,
+                                &mut shared,
+                                &mut mth,
+                            )
+                        }
+                        "bubble" => crate::particle::Particle::bubble(
+                            x,
+                            y,
+                            z,
+                            xa,
+                            ya,
+                            za,
+                            &mut shared,
+                            &mut mth,
+                        ),
+                        "crit" => {
+                            let world = ParticleWorld { level: &self.level };
+                            crate::particle_engine::make_crit(
+                                x,
+                                y,
+                                z,
+                                xa,
+                                ya,
+                                za,
+                                1.0,
+                                &mut shared,
+                                &mut mth,
+                                &world,
+                            )
+                        }
                         "explode" => crate::particle::Particle::explode(
                             x,
                             y,
@@ -3912,5 +3965,29 @@ mod remote_mesh_tests {
             .add_particle("explode", px, py + 1.0, pz, 0.1, 0.2, 0.3, 0);
         game.drain_client_effects();
         assert_eq!(game.particles.count_particles(), "M 1 T 0");
+    }
+
+    #[test]
+    fn listener_dispatches_bubble_crit_and_breaking_items() {
+        let mut game = Game::new(12345);
+        let (px, py, pz) = {
+            let e = &game.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        game.level
+            .add_particle("bubble", px, py + 1.0, pz, 0.0, 0.0, 0.0, 0);
+        game.level
+            .add_particle("crit", px, py + 1.0, pz, 0.0, 0.0, 0.0, 0);
+        game.level
+            .add_particle("iconcrack", px, py + 1.0, pz, 0.0, 0.0, 0.0, 332);
+        game.level
+            .add_particle("snowballpoof", px, py + 1.0, pz, 0.0, 0.0, 0.0, 0);
+        game.drain_client_effects();
+        // MISC：bubble + crit；BreakingItem 归 ITEM_TEXTURE 桶（count_particles 只显示 M/T）
+        assert_eq!(game.particles.count_particles(), "M 2 T 0");
+        assert_eq!(
+            crate::particle_engine::texture_slot(crate::particle::ParticleKind::BreakingItem),
+            crate::particle::ITEM_TEXTURE
+        );
     }
 }

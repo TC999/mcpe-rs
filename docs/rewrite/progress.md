@@ -2772,3 +2772,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | listener 仍缺 `bubble/crit/iconcrack/snowballpoof` 构造；`animateRandom` 固定种子 0（源时间播种）；`visible` 遮挡/视锥未建模（提前退出不可达）；`ParticleEngine::tick` 兼容入口种子 0；`mth`/shared 同种子起步；时间预算 Instant 近似 |
 | 后续 | 粒子旧名称构造（bubble/crit/iconcrack/snowballpoof）、`animateRandom` 时间播种与 `visible` 剔除等登记项 |
+
+---
+
+## M5 证据（PORT-NET-147 · ADR-002 阶段 4c 后续-30：bubble/crit/iconcrack/snowballpoof 粒子 + BreakingItemParticle）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-30：客户端 listener 剩余粒子名（bubble/crit/iconcrack/snowballpoof）；`ParticleKind::BreakingItem`（ITEM_TEXTURE 桶、Terrain 同式 UV） |
+| 实现 | `particle.rs`：`ParticleKind::BreakingItem`、`Particle::bubble`、`Particle::breaking_item`/`breaking_item_static`/`breaking_item_init`、render UV 并入；`particle_engine.rs`：`texture_slot` ITEM_TEXTURE、`make_crit`；`play.rs`：`drain_client_effects` 分派 bubble/crit/iconcrack/snowballpoof、`ClientEffect::Particle` 解构 `data` |
+| 测试 | `mc-client --lib` **92/92**（+1 `listener_dispatches_bubble_crit_and_breaking_items`）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 源 `setSize(0.02,0.02)` bb 尺寸不建模（Rust Particle 不存 bb）；TileItem icon=-1 回退 0；crit/bubble 随机注入；`ParticleEngine::tick` 兼容入口种子 0；animateRandom 时间播种；visible 剔除未建模；时间预算近似 |
+| 后续 | `animateRandom` 时间播种（不可确定性对拍登记）、`visible` 遮挡/视锥剔除模型、粒子 bb/setSize 语义等 |

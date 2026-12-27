@@ -208,6 +208,7 @@ impl ParticleEngine {
 pub fn texture_slot(kind: ParticleKind) -> usize {
     match kind {
         ParticleKind::Terrain => TERRAIN_TEXTURE,
+        ParticleKind::BreakingItem => crate::particle::ITEM_TEXTURE,
         _ => MISC_TEXTURE,
     }
 }
@@ -309,6 +310,42 @@ fn tick_smoke<L: ParticleLevel>(p: &mut Particle, level: &L) {
     }
 }
 
+/// 源 `CritParticle2` 构造（CritParticle2.h:15-36；PORT-NET-147）：构造末尾调用一次 `tick()`（故需 level）。
+#[allow(clippy::too_many_arguments)]
+pub fn make_crit<L: ParticleLevel>(
+    x: f32,
+    y: f32,
+    z: f32,
+    xa: f32,
+    ya: f32,
+    za: f32,
+    scale: f32,
+    shared: &mut Random,
+    mth: &mut Random,
+    level: &L,
+) -> Particle {
+    let mut p = Particle::new(x, y, z, 0.0, 0.0, 0.0, shared, mth);
+    p.kind = ParticleKind::Crit;
+    p.visible = true;
+    p.xd *= 0.1;
+    p.yd *= 0.1;
+    p.zd *= 0.1;
+    p.xd += xa * 0.4;
+    p.yd += ya * 0.4;
+    p.zd += za * 0.4;
+    let c = mth.next_float() * 0.3 + 0.6;
+    p.r_col = c;
+    p.g_col = c;
+    p.b_col = c;
+    p.size *= 0.75;
+    p.size *= scale;
+    p.o_size = p.size;
+    p.lifetime = (6.0 / (mth.next_float() * 0.8 + 0.6) * scale) as i32;
+    p.no_physics = false;
+    p.tex = 16 * 4 + 1;
+    tick_crit(&mut p, level);
+    p
+}
 /// 源 RedDustParticle::tick（RedDustParticle.h:53-80；PORT-NET-143）。
 fn tick_red_dust<L: ParticleLevel>(p: &mut Particle, level: &L) {
     p.xo = p.x;

@@ -2682,3 +2682,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-client --all-targets --all-features -- -D warnings` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 监听者按索引移除（非指针）；事件引用改 id/坐标；`Tile::triggerEvent` 仍由具体 TE 路径；部分无调用点事件只提供 API（tileBrightnessChanged/allChanged/takePicture/playMusic/playStreamingMusic/其他 levelEvent 调用者）；客户端粒子/音效与脏区块仍走既有队列；tick 清理对所有 removed 实体（含玩家）广播 entity_removed |
 | 后续 | 差异 4 的 tickEntities 单表插入序 / MultiPlayerLevel::reEntries / 实体攻击交互；差异 5 |
+
+---
+
+## M5 证据（PORT-NET-140 · ADR-002 阶段 4c 后续-23：窗口区块渲染排序）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-23：`DistanceChunkSorter` 排序（LevelRenderer::render 每帧）+ 同距平局保持输入顺序 |
+| 实现 | `play::sort_chunk_order`（中心 `(cx*16+8,64,cz*16+8)`、`distance_less`、稳定平局）；`PlayApp::update` 末尾 `sort_render_meshes`；`play_window::upload_meshes` 增量分支按 `app.meshes` 顺序重排 `uploaded`（缺失补传） |
+| 测试 | `mc-client --lib` **81/81**（+1 `render_chunk_distance_order_matches_distance_sorter_with_stable_ties`）；`cargo test -j 2 -p mc-client -p mc-world` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 16×128 整列区块中心近似（y=64、SortChunk.y=0 → 远处 ×10 对整列统一）；平局稳定保持输入序（源 std::sort 未定义）；未做 resortChunks 位置环绕；无网格变化也每帧排序 |
+| 后续 | 差异 4 的 tickEntities 单表插入序 / reEntries / 实体攻击交互；差异 5 的 animateTick / 16³ y 子块与每帧重建预算 |

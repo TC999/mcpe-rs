@@ -381,6 +381,22 @@ impl WindowApp {
                 self.uploaded.push((cx, cz, buffers));
             }
         }
+        // 源 `LevelRenderer::renderChunks` 按 `sortedChunks` 顺序绘制（PORT-NET-140）：
+        // `uploaded` 重排为 `app.meshes` 的距离排序顺序（缓冲按 `(cx,cz)` 复用，缺失才上传）。
+        let mut ordered = Vec::with_capacity(self.app.meshes.len());
+        for e in &self.app.meshes {
+            if let Some(pos) = self
+                .uploaded
+                .iter()
+                .position(|(x, z, _)| *x == e.cx && *z == e.cz)
+            {
+                ordered.push(self.uploaded.remove(pos));
+            } else {
+                let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+                ordered.push((e.cx, e.cz, buffers));
+            }
+        }
+        self.uploaded = ordered;
     }
 
     fn render_frame(&mut self, window: &Arc<Window>) {

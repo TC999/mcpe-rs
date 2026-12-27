@@ -2245,6 +2245,27 @@ impl PlayApp {
             }
             self.rebuilt = true;
         }
+        // 源 `LevelRenderer::render`（LevelRenderer.cpp:331-333）：每次渲染 `resortChunks` + `DistanceChunkSorter` 排序后绘制
+        // （PORT-NET-140）：重排 meshes 供窗口按序上传/绘制。
+        self.sort_render_meshes();
+    }
+
+    fn sort_render_meshes(&mut self) {
+        let e = &self.game.player().mob.entity;
+        let chunks: Vec<(i32, i32)> = self.meshes.iter().map(|m| (m.cx, m.cz)).collect();
+        let order = sort_chunk_order(&chunks, e.x, e.y, e.z);
+        if order.len() < 2 {
+            return;
+        }
+        let mut old: Vec<Option<ChunkMeshEntry>> = std::mem::take(&mut self.meshes)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut new = Vec::with_capacity(old.len());
+        for i in order {
+            new.push(old[i].take().expect("sort_chunk_order is a permutation"));
+        }
+        self.meshes = new;
     }
 }
 
@@ -2294,6 +2315,46 @@ impl LevelPrepare {
     pub fn progress(&self) -> i32 {
         self.progress.load(std::sync::atomic::Ordering::Relaxed)
     }
+}
+
+/// 源 `LevelRenderer::render` 每次渲染的 `resortChunks` + `DistanceChunkSorter` 排序（LevelRenderer.cpp:331-333、
+/// DistanceChunkSorter.h：`distanceToSqr(player)`，距离平方 > 32² 且 y<64 时 ×10；无平局判据）；
+/// PORT-NET-140。
+///
+/// Rust 网格按 16×128 整列区块（无 16³ 子块）→ 中心取 `(cx*16+8, 64, cz*16+8)`、`y=0`（<64 的远处惩罚对整列统一生效，
+/// 差异登记）；平局保持传入顺序（Rust 稳定排序），源 `std::sort` 对平局元素顺序未指定（差异登记）。
+/// 返回按渲染顺序排列的输入下标。
+pub fn sort_chunk_order(chunks: &[(i32, i32)], px: f32, py: f32, pz: f32) -> Vec<usize> {
+    use crate::chunk_sorter::{distance_less, SortChunk};
+    let keys: Vec<SortChunk> = chunks
+        .iter()
+        .enumerate()
+        .map(|(i, &(cx, cz))| {
+            let xm = (cx * 16 + 8) as f32;
+            let ym = 64.0f32;
+            let zm = (cz * 16 + 8) as f32;
+            let dx = px - xm;
+            let dy = py - ym;
+            let dz = pz - zm;
+            SortChunk {
+                id: i as i32,
+                visible: true,
+                y: 0,
+                distance_sqr: dx * dx + dy * dy + dz * dz,
+            }
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..chunks.len()).collect();
+    order.sort_by(|&a, &b| {
+        if distance_less(&keys[a], &keys[b]) {
+            std::cmp::Ordering::Less
+        } else if distance_less(&keys[b], &keys[a]) {
+            std::cmp::Ordering::Greater
+        } else {
+            a.cmp(&b)
+        }
+    });
+    order
 }
 
 /// 纹理名 → 静态字符串（运行期纹理集的名字全部来自 `textures::name` 常量）。
@@ -2808,5 +2869,28 @@ mod remote_mesh_tests {
             "Inventory 经 loadedPlayerTag 载入"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_chunk_distance_order_matches_distance_sorter_with_stable_ties() {
+        // 源 `Chunk::distanceToSqr`：区块中心 (cx*16+8, 64, cz*16+8)；近→远
+        assert_eq!(
+            sort_chunk_order(&[(0, 0), (1, 0), (2, 0)], 100.0, 70.0, 8.0),
+            vec![2, 1, 0]
+        );
+        // 对称平局（d <= 32²）保持输入顺序
+        assert_eq!(
+            sort_chunk_order(&[(0, 0), (1, 0)], 16.0, 70.0, 8.0),
+            vec![0, 1]
+        );
+        // 远处平局（d > 32² 且 y<64 → ×10，双方相同）仍保持输入顺序
+        assert_eq!(
+            sort_chunk_order(&[(14, 0), (10, 0)], 200.0, 70.0, 8.0),
+            vec![0, 1]
+        );
+        assert_eq!(
+            sort_chunk_order(&[(3, 3), (0, 0), (2, 1)], 0.0, 70.0, 0.0),
+            vec![1, 2, 0]
+        );
     }
 }

@@ -12,7 +12,8 @@ use crate::multiplayer::MultiplayerSession;
 use crate::tile_texture;
 use mc_core::random::Random;
 use mc_net::packet::{
-    MovePlayerPacket, Packet, PlayerEquipmentPacket, RemoveBlockPacket, UseItemPacket,
+    AnimatePacket, MovePlayerPacket, Packet, PlayerEquipmentPacket, RemoveBlockPacket,
+    UseItemPacket,
 };
 use mc_platform::window::InputEvent;
 use mc_render::chunk_mesh::{rebuild_chunk, ChunkLevel, ChunkMesh, MeshLayer};
@@ -827,6 +828,20 @@ impl Game {
         out
     }
 
+    /// 源 `LocalPlayer::swing`（LocalPlayer.cpp:388-397）：`Mob::swing()`，`swingTime == -1` 时发 `AnimatePacket(Swing)`
+    /// （PORT-NET-127）。
+    fn swing_local(&mut self) {
+        self.player_mut().mob.swing();
+        if self.remote.is_some() && self.player().mob.swing_time == -1 {
+            if let Some(entity_id) = self.remote_entity_id() {
+                self.send_remote(Packet::Animate(AnimatePacket {
+                    action: AnimatePacket::SWING,
+                    entity_id,
+                }));
+            }
+        }
+    }
+
     /// 源 GameMode::startDestroyBlock（创造模式一次破坏；生存累积）。
     pub fn start_destroy(&mut self) {
         if let Some((x, y, z, face)) = self.hit {
@@ -898,6 +913,8 @@ impl Game {
         );
         if placed {
             self.geometry_dirty = true;
+            // 源 `handleBuildAction`（Minecraft.cpp:1003-1005）：useItemOn 成功 → `player->swing()`。
+            self.swing_local();
         }
         if placed && !self.game_mode.creative {
             // 消耗（源 :110 SurvivalMode 直接使用 → count--）
@@ -995,6 +1012,10 @@ impl Game {
                         self.mouse_left = *pressed;
                         if *pressed {
                             self.start_destroy();
+                            // 源 `handleMouseAction`（Minecraft.cpp:931-937）：左键命中方块 → `player->swing()`。
+                            if self.hit.is_some() {
+                                self.swing_local();
+                            }
                         } else {
                             survival_stop_destroy(&mut self.level);
                         }

@@ -39,6 +39,7 @@ struct ServerState {
     equipment: Vec<PlayerEquipmentPacket>,
     removed: Vec<RemoveBlockPacket>,
     use_items: Vec<UseItemPacket>,
+    animates: Vec<AnimatePacket>,
 }
 
 impl NetEventCallback for ServerState {
@@ -90,6 +91,10 @@ impl NetEventCallback for ServerState {
 
     fn handle_use_item(&mut self, _source: u64, packet: &UseItemPacket) {
         self.use_items.push(packet.clone());
+    }
+
+    fn handle_animate(&mut self, _source: u64, packet: &AnimatePacket) {
+        self.animates.push(packet.clone());
     }
 }
 
@@ -726,4 +731,26 @@ fn remote_game_sends_move_equipment_remove_and_use_item_packets() {
     let rb = server.state.removed.last().expect("remove block");
     assert_eq!((rb.x, rb.y, rb.z), (3, 20, 5));
     assert_eq!(rb.entity_id, 50);
+    // Animate(Swing)：源 `LocalPlayer::swing`（左键命中方块，Minecraft.cpp:931-937）→ AnimatePacket
+    game.hit = Some((1, 20, 1, 1));
+    game.handle_input(&mc_platform::window::InputEvent::MouseButton {
+        button: 0,
+        pressed: true,
+    });
+    game.handle_input(&mc_platform::window::InputEvent::MouseButton {
+        button: 0,
+        pressed: false,
+    });
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    assert!(
+        server
+            .state
+            .animates
+            .iter()
+            .any(|a| a.entity_id == 50 && a.action == AnimatePacket::SWING),
+        "Animate(Swing) sent: {:?}",
+        server.state.animates
+    );
 }

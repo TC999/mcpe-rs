@@ -489,11 +489,35 @@ impl Game {
                 }
             }
         }
+        // 本地预测变更（tileChanged 队列）也在每帧消费。
+        self.drain_local_tile_changes();
     }
 
     /// 取走待重建网格的脏区块（源 LevelRenderer 的脏 RenderChunk 消费，PORT-NET-130）。
     pub fn take_dirty_chunks(&mut self) -> Vec<(i32, i32)> {
         std::mem::take(&mut self.remote_dirty_chunks)
+    }
+
+    /// 单机：`geometry_dirty` 触发全量重建（既有路径）；联机：由 `Level.client_tile_changes` 记录到按区块脏标记。
+    fn mark_local_geometry_dirty(&mut self) {
+        if self.remote.is_none() {
+            self.geometry_dirty = true;
+        }
+    }
+
+    /// 消费联机 Level 的本地预测方块变更（源 `LevelListener::tileChanged` 队列化等价，PORT-NET-131）：
+    /// 每条变更以 `tileChanged(x,y,z)` 的 ±1 邻域标记脏区块（源 LevelRenderer::tileChanged）。
+    fn drain_local_tile_changes(&mut self) {
+        let changes = std::mem::take(&mut self.level.client_tile_changes);
+        for (x, _y, z) in changes {
+            for cx in ((x - 1) >> 4)..=((x + 1) >> 4) {
+                for cz in ((z - 1) >> 4)..=((z + 1) >> 4) {
+                    if !self.remote_dirty_chunks.contains(&(cx, cz)) {
+                        self.remote_dirty_chunks.push((cx, cz));
+                    }
+                }
+            }
+        }
     }
 
     /// 窗口联机的一个 20Hz tick：本地输入/预测 + 会话世界 tick（`tickEntities` + `MultiPlayerLevel::tick`）。
@@ -512,6 +536,8 @@ impl Game {
         self.send_remote_updates();
         // 源 `Gui::tick` 的消息 aging（Gui.cpp:226-228）与 addMessage 同步（PORT-NET-125）。
         self.sync_remote_gui_messages();
+        // 本地预测方块变更（tileChanged ±1 邻域）→ 脏区块（PORT-NET-131）。
+        self.drain_local_tile_changes();
         self.tick += 1;
         self.hit = self.pick();
     }
@@ -679,7 +705,7 @@ impl Game {
                 let block_id = self.level.get_tile(x, y, z);
                 let block_data = self.level.get_data(x, y, z);
                 if survival_continue_destroy(&mut self.level, &game_mode, speed, x, y, z, face) {
-                    self.geometry_dirty = true;
+                    self.mark_local_geometry_dirty();
                     // 源 ParticleEngine::destroy + 破坏音效
                     self.spawn_destroy_particles(x, y, z);
                     let (fx, fy, fz) = (x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
@@ -864,7 +890,7 @@ impl Game {
         if let Some((x, y, z, face)) = self.hit {
             if self.game_mode.creative {
                 if self.game_mode.destroy_block(&mut self.level, x, y, z, face) {
-                    self.geometry_dirty = true;
+                    self.mark_local_geometry_dirty();
                     self.send_remove_block_at(x, y, z);
                 }
             } else if survival_continue_destroy(
@@ -929,7 +955,7 @@ impl Game {
             (x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5),
         );
         if placed {
-            self.geometry_dirty = true;
+            self.mark_local_geometry_dirty();
             // 源 `handleBuildAction`（Minecraft.cpp:1003-1005）：useItemOn 成功 → `player->swing()`。
             self.swing_local();
         }
@@ -1804,5 +1830,39 @@ mod remote_mesh_tests {
         );
         assert_eq!(wrap_message_lines(&font, "ab", 12), vec!["ab"]);
         assert_eq!(wrap_message_lines(&font, "", 12), vec![""]);
+    }
+
+    #[test]
+    fn local_prediction_changes_mark_chunk_dirty() {
+        use mc_net::net_event_callback::NetEventCallback;
+        use mc_net::packet::StartGamePacket;
+
+        let session = MultiplayerSession::connect("127.0.0.1", 1, 2002, "Steve")
+            .expect("connection attempt should start");
+        let mut game = Game::new_remote(session);
+        let pkt = StartGamePacket {
+            level_seed: 1234,
+            level_generator_version: 0,
+            game_type: 2,
+            entity_id: 50,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+        };
+        game.remote
+            .as_mut()
+            .unwrap()
+            .client
+            .handle_start_game(0, &pkt);
+        game.tick_network();
+        let _ = game.take_dirty_chunks();
+        assert!(game.level.multiplayer_client);
+        assert!(game.level.set_tile(1, 20, 1, 1));
+        game.tick_network();
+        let dirty = game.take_dirty_chunks();
+        assert!(
+            dirty.contains(&(0, 0)),
+            "local set_tile should mark chunk dirty: {dirty:?}"
+        );
     }
 }

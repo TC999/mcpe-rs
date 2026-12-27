@@ -114,6 +114,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-11（PORT-NET-128，已完成）**：`MultiPlayerLevel::putEntity` 旧实体替换（`Level::put_entity_remove_existing`；客户端 AddEntity(TNT/FallingTile/ItemEntity) 与 AddItemEntity 同 id 替换）；
      - **4c-follow-12（PORT-NET-129，已完成）**：HUD 消息字体宽度自动折行（`wrap_message_lines`；`hud_batches` 按 `width * invGuiScale` 折行消息）；
      - **4c-follow-13（PORT-NET-130，已完成）**：网格按脏区块增量重建（`ClientState.dirty_chunks` 3×3/±1 邻域标记；`PlayApp::update` 仅重建脏区块；`build_chunk_mesh`）；
+     - **4c-follow-14（PORT-NET-131，已完成）**：本地预测方块变更按区块脏粒度（`Level.client_tile_changes` 队列；`Game::mark_local_geometry_dirty`/`drain_local_tile_changes`；单机仍 geometry_dirty 全量）；
 
 ## 后果
 
@@ -345,4 +346,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **61/61**（+1 `build_chunk_mesh_returns_only_loaded_chunk`）、
   `multiplayer_loopback` 12/12（`remote_game` 断言 `take_dirty_chunks` 含 (0,0)/(15,15)）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-14 验证（PORT-NET-131）
+
+- `cargo test -j 2 -p mc-world -p mc-client` 全绿：`mc-client --lib` **62/62**（+1 `local_prediction_changes_mark_chunk_dirty`）、
+  `multiplayer_loopback` 12/12；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

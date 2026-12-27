@@ -136,6 +136,9 @@ pub struct Level {
     pub multiplayer_client: bool,
     /// 源 `MultiPlayerLevel::updatesToReset`（MultiPlayerLevel.h:256，PORT-NET-119）：客户端本地预测待回滚列表。
     pub client_update_resets: Vec<ClientTileReset>,
+    /// 客户端本地预测方块变更记录（源 LevelListener `tileChanged` 的队列化等价，PORT-NET-131）：
+    /// `multiplayer_client` 下 `set_tile`/`set_tile_and_data`/`set_data` 实际变化时 push，窗口消费为脏区块。
+    pub client_tile_changes: Vec<(i32, i32, i32)>,
     pub counter: EntityIdCounter,
     pub difficulty_peaceful: bool,
     pub spawn_mobs: bool,
@@ -231,6 +234,7 @@ impl Level {
             is_client_side: false,
             multiplayer_client: false,
             client_update_resets: Vec::new(),
+            client_tile_changes: Vec::new(),
             counter: EntityIdCounter::new(),
             difficulty_peaceful: false,
             spawn_mobs: true,
@@ -494,6 +498,9 @@ impl Level {
             }
             // 源 Level::tileUpdated（:661-670）：sendTileUpdated（监听者）+ updateNeighborsAt
             self.tile_updated_neighbors(x, y, z, new_tile);
+            if self.multiplayer_client {
+                self.client_tile_changes.push((x, y, z));
+            }
             true
         } else {
             false
@@ -589,6 +596,9 @@ impl Level {
             return false;
         }
         chunk.data.data.set_at(lx, y, lz, data);
+        if self.multiplayer_client {
+            self.client_tile_changes.push((x, y, z));
+        }
         true
     }
 
@@ -636,6 +646,9 @@ impl Level {
         }
         // 源 Level::tileUpdated（:661-670）：updateNeighborsAt
         self.tile_updated_neighbors(x, y, z, new as i32);
+        if self.multiplayer_client {
+            self.client_tile_changes.push((x, y, z));
+        }
         true
     }
 

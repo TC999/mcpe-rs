@@ -2056,10 +2056,7 @@ impl Game {
                             &mut mth,
                         ),
                         "iconcrack" => {
-                            let icon = mc_world::item_table::item(data)
-                                .map(|d| d.icon)
-                                .filter(|i| *i >= 0)
-                                .unwrap_or(0);
+                            let icon = breaking_item_icon(data);
                             crate::particle::Particle::breaking_item(
                                 x,
                                 y,
@@ -3145,6 +3142,29 @@ pub fn sort_section_order(sections: &[(i32, i32, i32)], px: f32, py: f32, pz: f3
     order
 }
 
+/// 源 `Item::getIcon(0)`（Item.h:244-246）用于 `iconcrack` 的 BreakingItem 纹理索引（PORT-NET-149）：
+/// 普通物品取 `ItemDef.icon`；TileItem 家族 `icon = -1` 时按 `TileItem` 构造 `setIcon(Tile::tiles[id]->getTexture(2))`
+/// 以 `tile_texture(tile_id)` 计算（Tile/AuxTile 的 parent、TilePlanter 的 tile_id；Cloth/Slab/Sapling/Leaf 取 def.id 作为 tile id）。
+pub fn breaking_item_icon(item_id: i32) -> i32 {
+    let Some(def) = mc_world::item_table::item(item_id) else {
+        return 0;
+    };
+    if def.icon >= 0 {
+        return def.icon;
+    }
+    use mc_world::item_table::ItemKind;
+    let tile_id = match def.kind {
+        ItemKind::Tile { parent } | ItemKind::AuxTile { parent } => Some(parent),
+        ItemKind::TilePlanter { tile_id } => Some(tile_id),
+        ItemKind::ClothTile | ItemKind::SlabTile | ItemKind::SaplingTile | ItemKind::LeafTile => {
+            Some(def.id)
+        }
+        _ => None,
+    };
+    tile_id
+        .map(|t| crate::tile_texture::tile_texture(t as u8))
+        .unwrap_or(0)
+}
 /// 纹理名 → 静态字符串（运行期纹理集的名字全部来自 `textures::name` 常量）。
 fn texture_name_static(name: &str) -> &'static str {
     for cand in [
@@ -3989,5 +4009,16 @@ mod remote_mesh_tests {
             crate::particle_engine::texture_slot(crate::particle::ParticleKind::BreakingItem),
             crate::particle::ITEM_TEXTURE
         );
+    }
+
+    #[test]
+    fn breaking_item_icon_resolves_plain_and_tile_items() {
+        assert_eq!(breaking_item_icon(332), 14, "snowball icon");
+        assert_eq!(
+            breaking_item_icon(1),
+            crate::tile_texture::tile_texture(1),
+            "TileItem parent=1 → tile_texture(1)（源 getTexture(2)）"
+        );
+        assert_eq!(breaking_item_icon(-12345), 0, "未知物品回退 0");
     }
 }

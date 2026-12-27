@@ -502,3 +502,13 @@ RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：源 `getTimeMs()` 基准与 UNIX_EPOCH 不同（均不可复现；对拍用 seeded）；粒子 heightOffset 未单独建模；TileItem icon=-1 回退 0；`ParticleEngine::tick` 兼容入口种子 0；`visible` 遮挡/视锥未建模；时间预算为 Instant 近似（见 PORT-NET-148 卡）。
+
+### 阶段 4c 后续-32 验证（PORT-NET-149）
+
+`iconcrack` 的 TileItem 图标映射（源 `TileItem` 构造 `setIcon(Tile::tiles[id]->getTexture(2))` → `tile_texture`）；粒子 `heightOffset` 等价关闭（move_particle bb 半高 = 源 `heightOffset=bbHeight/2`）。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **95/95**（+1 `breaking_item_icon_resolves_plain_and_tile_items`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：`ParticleEngine::tick` 兼容入口种子 0；`visible` 遮挡/视锥剔除未建模；时间预算为 Instant 近似；`getTimeMs()` 基准不可确定对拍；Cloth/Slab/Sapling/Leaf 以 def.id 作为 tile id 的映射假设（见 PORT-NET-149 卡）。

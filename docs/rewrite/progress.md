@@ -2798,3 +2798,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 源 `getTimeMs()` 基准与 UNIX_EPOCH 不同（均不可复现；对拍用 seeded）；粒子 heightOffset 未单独建模；TileItem icon=-1 回退 0；`ParticleEngine::tick` 兼容入口种子 0；visible 剔除未建模；时间预算 Instant 近似 |
 | 后续 | `visible` 遮挡/视锥剔除模型、TileItem icon 映射、`ParticleEngine::tick` 兼容入口随机源等 |
+
+---
+
+## M5 证据（PORT-NET-149 · ADR-002 阶段 4c 后续-32：iconcrack TileItem 图标映射 + heightOffset 等价关闭）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-32：`iconcrack` 的 `Item::getIcon(0)`（普通物品 `ItemDef.icon`；TileItem 家族 `icon=-1` → `tile_texture`）；粒子 `heightOffset` 等价关闭 |
+| 实现 | `play.rs`：`breaking_item_icon`（Tile/AuxTile parent、TilePlanter tile_id、Cloth/Slab/Sapling/Leaf def.id → `tile_texture`；未知 0）+ `iconcrack` 使用；测试 |
+| 测试 | `mc-client --lib` **95/95**（+1 `breaking_item_icon_resolves_plain_and_tile_items`）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | heightOffset 等价关闭（move_particle bb 半高 = 源 heightOffset）；Cloth/Slab/Sapling/Leaf 以 def.id 作为 tile id 的假设；`ParticleEngine::tick` 兼容入口种子 0；visible 遮挡/视锥未建模；时间预算 Instant 近似；getTimeMs 基准 |
+| 后续 | `visible` 遮挡/视锥剔除模型、`ParticleEngine::tick` 兼容入口随机源、Slab 等 icon tile id 核对 |

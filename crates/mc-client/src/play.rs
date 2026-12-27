@@ -2883,6 +2883,18 @@ impl PlayApp {
                         pending.extend(far[i..].iter().copied());
                         break;
                     }
+                    // 源 `updateDirtyChunks`：`if (!chunk->visible && i != count-1) { ... break; }`；
+                    // Rust：首个远任务允许不可见，其后遇到不可见子块终止本轮远重建（剩余留待后续帧）；可见性取现有 mesh（默认 true）。
+                    let visible = self
+                        .meshes
+                        .iter()
+                        .find(|m| m.cx == cx && m.cy == cy && m.cz == cz)
+                        .map(|m| m.visible)
+                        .unwrap_or(true);
+                    if !visible && i > 0 {
+                        pending.extend(far[i..].iter().copied());
+                        break;
+                    }
                     self.rebuild_dirty_section(cx, cy, cz);
                 }
                 self.pending_dirty_chunks = pending;
@@ -3170,6 +3182,18 @@ pub fn sort_section_order_visible(
     order
 }
 
+/// 源 `LevelRenderer::getLinearCoord`（子块在视距环内的线性索引：`(zz*yChunks + cy)*xChunks + xx`；PORT-NET-151）。
+pub fn section_linear_index(cx: i32, cy: i32, cz: i32, pcx: i32, pcz: i32) -> u32 {
+    let n = 2 * VIEW_CHUNKS + 1;
+    let xx = (cx - (pcx - VIEW_CHUNKS)).rem_euclid(n);
+    let zz = (cz - (pcz - VIEW_CHUNKS)).rem_euclid(n);
+    ((zz * CHUNK_SECTIONS + cy) * n + xx) as u32
+}
+
+/// 源 `LevelRenderer::cull` 的可见性重算条件：`!visible || ((i + cullStep) & 15) == 0`（PORT-NET-151）。
+pub fn should_cull_subchunk(visible: bool, linear_index: u32, cull_step: u32) -> bool {
+    !visible || ((linear_index + cull_step) & 15) == 0
+}
 /// 源 `Culler::isVisible(AABB)` / `Chunk::cull` 的视锥剔除（PORT-NET-150）：
 /// 从 `mvp`（列主序，GL 裁剪空间 `-w..w`）提取 6 个裁剪平面；对子块 AABB `[cx*16..+16, cy*16..+16, cz*16..+16]`
 /// 做 p-vertex 测试（任一平面全部在外 → 不可见）。
@@ -3223,9 +3247,11 @@ pub fn breaking_item_icon(item_id: i32) -> i32 {
     let tile_id = match def.kind {
         ItemKind::Tile { parent } | ItemKind::AuxTile { parent } => Some(parent),
         ItemKind::TilePlanter { tile_id } => Some(tile_id),
-        ItemKind::ClothTile | ItemKind::SlabTile | ItemKind::SaplingTile | ItemKind::LeafTile => {
-            Some(def.id)
+        ItemKind::SlabTile => {
+            // 源 `StoneSlabTileItem::getIcon(0)` → `StoneSlabTile::getTexture(2, STONE_SLAB=0)` = 5
+            return 5;
         }
+        ItemKind::ClothTile | ItemKind::SaplingTile | ItemKind::LeafTile => Some(def.id),
         _ => None,
     };
     tile_id
@@ -4087,6 +4113,20 @@ mod remote_mesh_tests {
             "TileItem parent=1 → tile_texture(1)（源 getTexture(2)）"
         );
         assert_eq!(breaking_item_icon(-12345), 0, "未知物品回退 0");
+        assert_eq!(
+            breaking_item_icon(44),
+            5,
+            "Slab getIcon(0) → getTexture(2, STONE_SLAB)=5"
+        );
+        assert_eq!(
+            breaking_item_icon(35),
+            crate::tile_texture::tile_texture(35)
+        );
+        assert_eq!(breaking_item_icon(6), crate::tile_texture::tile_texture(6));
+        assert_eq!(
+            breaking_item_icon(18),
+            crate::tile_texture::tile_texture(18)
+        );
     }
 
     #[test]
@@ -4113,5 +4153,16 @@ mod remote_mesh_tests {
         let order = sort_section_order_visible(&secs, 8.0, 8.0, 8.0);
         assert_eq!(order[0], 1, "visible 优先");
         assert_eq!(order, vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn cull_step_schedule_and_linear_index_match_source() {
+        assert!(should_cull_subchunk(true, 0, 0));
+        assert!(!should_cull_subchunk(true, 0, 1));
+        assert!(should_cull_subchunk(true, 0, 16));
+        assert!(should_cull_subchunk(false, 5, 3));
+        let i = section_linear_index(2, 4, 0, 2, 0);
+        assert_eq!(i, ((4 * 8 + 4) * 9 + 4) as u32);
+        assert!(section_linear_index(100, 7, -50, 2, 0) < (9 * 8 * 9) as u32);
     }
 }

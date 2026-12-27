@@ -2824,3 +2824,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | cull 节流（源每 16 帧重算可见 / 不可见每帧）与遮挡查询未建模（Rust 每帧视锥）；`updateDirtyChunks` 远块 `!visible` 提前退出未接；新子块 visible 下一帧更新；Slab aux 纹理未区分；时间预算 Instant 近似；getTimeMs 基准 |
 | 后续 | `updateDirtyChunks` visible 提前退出接入、cull 节流/遮挡查询、Slab icon aux、时间预算 `Stopwatch` 等价（可选） |
+
+---
+
+## M5 证据（PORT-NET-151 · ADR-002 阶段 4c 后续-34：cullStep 节流 + 远块 visible 提前退出 + Slab icon=5）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-34：源 `LevelRenderer::cull` 节流（`!visible || ((i+cullStep)&15)==0`，线性环索引 `(zz*8+cy)*n+xx`）、`updateDirtyChunks` 远子块 `!visible` 提前退出、`StoneSlabTileItem::getIcon(0)`=5 |
+| 实现 | `play.rs`：`section_linear_index`、`should_cull_subchunk`、`PlayApp::update` 远块 visible 检查（首个允许不可见，其余放回 pending）、`breaking_item_icon` Slab 分支、测试；`play_window.rs`：`cull_step` 字段与 `render_frame` 条件重算 |
+| 测试 | `mc-client --lib` **98/98**（+1 `cull_step_schedule_and_linear_index_match_source`；icon 测试扩展）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 遮挡查询（occlusion_visible/occlusionCheck）未建模；`toAdd` 插入与 NULL 清除范围近似；cull 仅 level_generated 调用；Slab 其他 aux/TilePlanter 纹理；时间预算 Instant 近似；getTimeMs 基准 |
+| 后续 | 遮挡查询/occlusionCheck（可选渲染特性）、`toAdd` 精确复刻、其他 TileItem aux 映射、时间预算精确计时（可选） |

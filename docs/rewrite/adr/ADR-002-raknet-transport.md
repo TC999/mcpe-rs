@@ -522,3 +522,13 @@ RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：cull 节流（源每 16 帧重算可见/不可见每帧）与遮挡查询未建模（Rust 每帧视锥）；`updateDirtyChunks` 远块 `!visible` 提前退出未接；新子块 visible 下一帧更新；Slab aux 纹理未区分；时间预算 Instant 近似；`getTimeMs()` 基准（见 PORT-NET-150 卡）。
+
+### 阶段 4c 后续-34 验证（PORT-NET-151）
+
+cullStep 节流（`section_linear_index` 环索引 + `!visible || ((i+cull_step)&15)==0`）、`updateDirtyChunks` 远子块 `!visible` 提前退出、`breaking_item_icon` Slab=5（`StoneSlabTile::getTexture(2,0)`）。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **98/98**（+1 `cull_step_schedule_and_linear_index_match_source`；icon 测试扩展）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：遮挡查询（occlusion_visible/occlusionCheck）未建模；`updateDirtyChunks` 的 `toAdd` 插入/清除算法近似；cull 仅 `level_generated` 调用；Slab 其他 aux/TilePlanter 纹理；时间预算 Instant 近似；`getTimeMs()` 基准（见 PORT-NET-151 卡）。

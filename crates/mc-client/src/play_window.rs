@@ -90,6 +90,8 @@ pub struct WindowApp {
     renderer: Option<Renderer>,
     /// 已上传的 16³ 子块 GPU 缓冲 `(cx, cy, cz, buffers)`（PORT-NET-144）。
     uploaded: Vec<(i32, i32, i32, MeshBuffers)>,
+    /// 源 `LevelRenderer::cullStep`（每帧 +1；`!visible || ((i+cullStep)&15)==0` 时才重算可见性；PORT-NET-151）。
+    cull_step: u32,
     pending_close: bool,
     /// 音频后端（源 `SoundEngine` 的平台播放层；ADR-006 / PORT-PLAT-001）。
     audio: Option<mc_platform::audio::AudioBackend>,
@@ -120,6 +122,7 @@ impl WindowApp {
             ctx: None,
             renderer: None,
             uploaded: Vec::new(),
+            cull_step: 0,
             pending_close: false,
             audio: mc_platform::audio::AudioBackend::new(),
             screen: None,
@@ -447,11 +450,23 @@ impl WindowApp {
         } else {
             None
         };
-        // 源 `LevelRenderer::cull` 的视锥剔除（PORT-NET-150）：每帧更新子块 visible（窗口无遮挡查询，仅视锥）。
+        // 源 `LevelRenderer::cull`（PORT-NET-150/151）：`if (!empty && (!visible || ((i+cullStep)&15)==0)) chunk.cull(culler)`；
+        // `i = (zz*yChunks + cy)*xChunks + xx`（源 `getLinearCoord`；xx/zz 为视距环坐标；xChunks=zChunks=2*VIEW_CHUNKS+1、yChunks=8）。
         let chunk_visible: Vec<bool> = if let Some(m) = &mvp {
+            let p = self.app.game.player().mob.entity.clone();
+            let pcx = mc_core::mth::floor(p.x) >> 4;
+            let pcz = mc_core::mth::floor(p.z) >> 4;
+            let cull_step = self.cull_step;
             for e in self.app.meshes.iter_mut() {
-                e.visible = e.mesh.all_empty() || crate::play::section_visible(m, e.cx, e.cy, e.cz);
+                if e.mesh.all_empty() {
+                    continue;
+                }
+                let i = crate::play::section_linear_index(e.cx, e.cy, e.cz, pcx, pcz);
+                if crate::play::should_cull_subchunk(e.visible, i, cull_step) {
+                    e.visible = crate::play::section_visible(m, e.cx, e.cy, e.cz);
+                }
             }
+            self.cull_step = cull_step.wrapping_add(1);
             self.app
                 .meshes
                 .iter()

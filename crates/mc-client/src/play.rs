@@ -1248,6 +1248,31 @@ impl FrameClock {
     }
 }
 
+/// 源 `Gui::addMessage`（Gui.cpp:239-246）的字体宽度自动折行（PORT-NET-129）：
+/// 当整串宽度超过 `max_width` 时，取满足 `font.width(prefix) <= max_width` 的最大前缀为一行，重复至剩余宽度不超限。
+pub fn wrap_message_lines(font: &crate::font::Font, message: &str, max_width: i32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest: Vec<char> = message.chars().collect();
+    while !rest.is_empty() {
+        let whole: String = rest.iter().collect();
+        if font.width(&whole) <= max_width {
+            break;
+        }
+        let mut i = 1usize;
+        while i < rest.len() {
+            let candidate: String = rest[..=i].iter().collect();
+            if font.width(&candidate) <= max_width {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        lines.push(rest[..i].iter().collect());
+        rest = rest[i..].to_vec();
+    }
+    lines.push(rest.into_iter().collect());
+    lines
+}
 /// 可玩应用：把 Game 与窗口/GPU 绑定。
 pub struct PlayApp {
     pub game: Game,
@@ -1379,7 +1404,16 @@ impl PlayApp {
             selected: game.selected_slot,
             tick_count: game.inventory_ui.tick_count,
             messages: if game.remote.is_some() {
-                game.remote_gui_messages.clone()
+                // 源 Gui::init（Gui.cpp:417）：`MAX_MESSAGE_WIDTH = c.guiWidth = (int)(width * invGuiScale)`；
+                // 字符宽度按 `Font::width` 折行（PORT-NET-129）。
+                let max_width = (width as f32 * (1.0 / 3.0)) as i32;
+                let mut lines = Vec::new();
+                for (msg, ticks) in &game.remote_gui_messages {
+                    for line in wrap_message_lines(&self.font, msg, max_width) {
+                        lines.push((line, *ticks));
+                    }
+                }
+                lines
             } else {
                 Vec::new()
             },
@@ -1698,5 +1732,23 @@ mod remote_mesh_tests {
         assert_eq!(game.remote_gui_messages[0], ("mnew".to_string(), 0));
         assert_eq!(game.remote_gui_messages[1], ("m0".to_string(), 1));
         assert_eq!(game.remote_gui_messages.len(), 30);
+    }
+
+    #[test]
+    fn wrap_message_lines_splits_by_font_width() {
+        let mut font = crate::font::Font::new();
+        for w in font.char_widths.iter_mut() {
+            *w = 6;
+        }
+        assert_eq!(
+            wrap_message_lines(&font, "abcdef", 12),
+            vec!["ab", "cd", "ef"]
+        );
+        assert_eq!(
+            wrap_message_lines(&font, "abcde", 12),
+            vec!["ab", "cd", "e"]
+        );
+        assert_eq!(wrap_message_lines(&font, "ab", 12), vec!["ab"]);
+        assert_eq!(wrap_message_lines(&font, "", 12), vec![""]);
     }
 }

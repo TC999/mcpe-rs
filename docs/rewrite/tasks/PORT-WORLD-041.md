@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-041
 title: "MoveControl + GoalSelector 调度 + PathNavigation 主干（L1）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/ai.rs
@@ -70,13 +70,13 @@ updatePath 的 canMoveDirectly DDA 步进属 042 卡（登记）。
 
 ## 5. 验收标准（Acceptance）
 
-- [ ] golden MoveControl：wanted 设置/消费/rotlerp 朝向收敛/MIN_SPEED 返回/跳请求
-- [ ] GoalSelector：优先级调度/互斥 flags/canInterrupt/toStart 延迟 start/stop 生命周期
-- [ ] PathNavigation：moveTo→tick→MoveControl wanted 传播/canUpdatePath（onGround 门）/
+- [x] golden MoveControl：wanted 设置/消费/rotlerp 朝向收敛/MIN_SPEED 返回/跳请求
+- [x] GoalSelector：优先级调度/互斥 flags/canInterrupt/toStart 延迟 start/stop 生命周期
+- [x] PathNavigation：moveTo→tick→MoveControl wanted 传播/canUpdatePath（onGround 门）/
        waypoint 半径跳点/firstElevation/stuck 检测
-- [ ] 变异测试 ≥6 个（MIN_SPEED 漏、rotlerp 30→90、canCoExist 反、prio 比较反、
+- [x] 变异测试 ≥6 个（MIN_SPEED 漏、rotlerp 30→90、canCoExist 反、prio 比较反、
        waypoint 半径漏、stuck 阈值错）
-- [ ] fmt / clippy / test / verify.py 全绿
+- [x] fmt / clippy / test / verify.py 全绿
 
 ## 6. 差异记录（Deviations）
 

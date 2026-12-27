@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-038
 title: "RegionFile 分区 IO + level.dat 文件轮转（L1/L0）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/storage/mod.rs
@@ -73,14 +73,14 @@ version>=2 → NBT → getTagData。readPlayerData：player.dat 同构（version
 
 ## 5. 验收标准（Acceptance）
 
-- [ ] golden RegionFile round-trip：新文件创建（全零 header 4096 字节）→ 多 chunk 写 → 重开 → 读回一致；
-- [ ] 扇区重用（同尺寸重写原位）与扩展（大 chunk 触发追加）；offset 表字节验证；
-- [ ] level.dat round-trip：setTagData → 写 → 读 → getTagData 全等（含 Player compound）；
-- [ ] 三层轮转（level.dat_old 存在、level.dat_new 消失）；level.dat_old 回退读取；
-- [ ] size 越界/<=0 拒绝；sectorsNeeded>256 拒绝；
-- [ ] 变异测试 ≥6 个（扇区数公式 +1 漏、offset 表单条写回漏、轮转顺序错、size 校验漏、
+- [x] golden RegionFile round-trip：新文件创建（全零 header 4096 字节）→ 多 chunk 写 → 重开 → 读回一致；
+- [x] 扇区重用（同尺寸重写原位）与扩展（大 chunk 触发追加）；offset 表字节验证；
+- [x] level.dat round-trip：setTagData → 写 → 读 → getTagData 全等（含 Player compound）；
+- [x] 三层轮转（level.dat_old 存在、level.dat_new 消失）；level.dat_old 回退读取；
+- [x] size 越界/<=0 拒绝；sectorsNeeded>256 拒绝；
+- [x] 变异测试 ≥6 个（扇区数公式 +1 漏、offset 表单条写回漏、轮转顺序错、size 校验漏、
       Platform 键丢、sector 0 占用漏）
-- [ ] fmt / clippy / test / verify.py 全绿。
+- [x] fmt / clippy / test / verify.py 全绿。
 
 ## 6. 差异记录（Deviations）
 

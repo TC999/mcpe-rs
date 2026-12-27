@@ -1,7 +1,7 @@
 ---
 id: PORT-CLIENT-119
 title: "桌面指针锁定与原始鼠标增量（S1 遗留）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-platform/src/window.rs

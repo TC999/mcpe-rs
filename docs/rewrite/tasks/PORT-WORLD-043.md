@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-043
 title: "LevelChunk 的 Entities/TileEntities 段与 entities.dat 存档闭环"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/storage/entities_dat.rs

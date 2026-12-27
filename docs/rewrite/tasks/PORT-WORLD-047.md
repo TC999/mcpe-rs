@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-047
 title: "MobSpawner 生物生成 + HUD 2D 覆盖层（S1 遗留）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/mob_spawner.rs

@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-046
 title: "光照 BFS + 掉落物 ItemEntity 拾取（S1 遗留）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/lighting.rs

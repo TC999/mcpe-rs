@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-040
 title: "寻路 AI（Node/BinaryHeap/Path/PathFinder A*/MoveControl/GoalSelector，L1）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/pathfinder/mod.rs
@@ -85,14 +85,14 @@ control flags 互斥）、Goal trait、PathNavigation 的 moveTo/tick 主干。
 
 ## 5. 验收标准（Acceptance）
 
-- [ ] golden Node hash/距离；BinaryHeap 序列操作（insert/pop/changeCost 的 heapIdx 同步与 f 序）
-- [ ] Path sameAs/isDone/getPos 偏移
-- [ ] golden A* 场景 ≥3 组（空地直线/障碍绕行/不可达 closest 部分路径）——用测试 Level 表驱动
-- [ ] isFree 类型判定（door/fence/water/lava/blocked）
-- [ ] MoveControl 朝向收敛/跳判定；GoalSelector 优先级互斥调度
-- [ ] 变异测试 ≥6 个（heapIdx 同步漏、A* closest 漏、邻居对角误加、isFree fence 漏、
+- [x] golden Node hash/距离；BinaryHeap 序列操作（insert/pop/changeCost 的 heapIdx 同步与 f 序）
+- [x] Path sameAs/isDone/getPos 偏移
+- [x] golden A* 场景 ≥3 组（空地直线/障碍绕行/不可达 closest 部分路径）——用测试 Level 表驱动
+- [x] isFree 类型判定（door/fence/water/lava/blocked）
+- [x] MoveControl 朝向收敛/跳判定；GoalSelector 优先级互斥调度
+- [x] 变异测试 ≥6 个（heapIdx 同步漏、A* closest 漏、邻居对角误加、isFree fence 漏、
       GoalSelector canCoExist 反、MoveControl MIN_SPEED 漏）
-- [ ] fmt / clippy / test / verify.py 全绿
+- [x] fmt / clippy / test / verify.py 全绿
 
 ## 6. 差异记录（Deviations）
 

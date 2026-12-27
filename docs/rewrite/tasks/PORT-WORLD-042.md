@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-042
 title: "具体 Goal 实现（MeleeAttack/RandomStroll/HurtBy/NearestAttackable）+ canMoveDirectly DDA"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/ai.rs

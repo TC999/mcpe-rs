@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-045
 title: "区块 Feature 装饰集成（postProcess）+ 字体资产恢复"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/levelgen.rs

@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-039
 title: "Monster/Animal 基座与 Zombie/Pig 子类（数据/掉落/音效/armor，L1）"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/entity/kinds.rs
@@ -93,15 +93,15 @@ Zombie/Pig/Cow/Chicken/Sheep/Skeleton/Creeper/Spider/PigZombie 的实体类型 i
 
 ## 5. 验收标准（Acceptance）
 
-- [ ] golden spawn_zombie 默认（health 12/runSpeed 0.5/attackDamage 4/entityTypeId=Zombie）
-- [ ] spawn_pig 默认（health 10/setSize 0.9/deathLoot 319）
-- [ ] Zombie armorValue+2 钳 20（super 0 → 2；注入 super 18 → 20）
-- [ ] Zombie die 羽毛掉落（nextInt(4)==0 → spawn feather id 288）
-- [ ] Monster PEACEFUL tick 移除；Animal hurt fleeTime=60
-- [ ] 音效串表对拍；MobTypes 常量对拍
-- [ ] 变异测试 ≥6 个（maxHealth 12→10、armorValue 钳漏、feather 掉落概率、PEACEFUL 移除漏、
+- [x] golden spawn_zombie 默认（health 12/runSpeed 0.5/attackDamage 4/entityTypeId=Zombie）
+- [x] spawn_pig 默认（health 10/setSize 0.9/deathLoot 319）
+- [x] Zombie armorValue+2 钳 20（super 0 → 2；注入 super 18 → 20）
+- [x] Zombie die 羽毛掉落（nextInt(4)==0 → spawn feather id 288）
+- [x] Monster PEACEFUL tick 移除；Animal hurt fleeTime=60
+- [x] 音效串表对拍；MobTypes 常量对拍
+- [x] 变异测试 ≥6 个（maxHealth 12→10、armorValue 钳漏、feather 掉落概率、PEACEFUL 移除漏、
       fleeTime 60 漏、porkChop id 319→320）
-- [ ] fmt / clippy / test / verify.py 全绿
+- [x] fmt / clippy / test / verify.py 全绿
 
 ## 6. 差异记录（Deviations）
 

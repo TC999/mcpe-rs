@@ -1,7 +1,7 @@
 ---
 id: PORT-WORLD-044
 title: "S1 实机验收：Level 主循环集成 + Windows 单人可玩"
-status: ready
+status: review
 owner: ai
 owned_paths:
   - crates/mc-world/src/level.rs

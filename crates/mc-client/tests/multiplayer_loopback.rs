@@ -40,6 +40,12 @@ struct ServerState {
     removed: Vec<RemoveBlockPacket>,
     use_items: Vec<UseItemPacket>,
     animates: Vec<AnimatePacket>,
+    // PORT-NET-135：LocalPlayer 动作包记录。
+    drop_items: Vec<DropItemPacket>,
+    set_healths: Vec<SetHealthPacket>,
+    send_inventories: Vec<SendInventoryPacket>,
+    player_actions: Vec<PlayerActionPacket>,
+    container_closes: Vec<ContainerClosePacket>,
 }
 
 impl NetEventCallback for ServerState {
@@ -95,6 +101,26 @@ impl NetEventCallback for ServerState {
 
     fn handle_animate(&mut self, _source: u64, packet: &AnimatePacket) {
         self.animates.push(packet.clone());
+    }
+
+    fn handle_drop_item(&mut self, _source: u64, packet: &DropItemPacket) {
+        self.drop_items.push(packet.clone());
+    }
+
+    fn handle_set_health(&mut self, _source: u64, packet: &SetHealthPacket) {
+        self.set_healths.push(packet.clone());
+    }
+
+    fn handle_send_inventory(&mut self, _source: u64, packet: &SendInventoryPacket) {
+        self.send_inventories.push(packet.clone());
+    }
+
+    fn handle_player_action(&mut self, _source: u64, packet: &PlayerActionPacket) {
+        self.player_actions.push(packet.clone());
+    }
+
+    fn handle_container_close(&mut self, _source: u64, packet: &ContainerClosePacket) {
+        self.container_closes.push(packet.clone());
     }
 }
 
@@ -757,4 +783,152 @@ fn remote_game_sends_move_equipment_remove_and_use_item_packets() {
         "Animate(Swing) sent: {:?}",
         server.state.animates
     );
+}
+
+/// PORT-NET-135：LocalPlayer 动作包触发（UseItem face=255 / RELEASE_USE_ITEM / DropItem /
+/// SetHealth(fall) / SendInventory(die) / STOP_SLEEPING / ContainerClose）。
+#[test]
+fn remote_game_sends_local_player_action_packets() {
+    use mc_world::item_instance::ItemInstance;
+
+    let mut server = configured_server();
+    let port = server.port();
+    let session =
+        MultiplayerSession::connect("127.0.0.1", port, 2002, "Steve").expect("client connects");
+    let mut game = Game::new_remote(session);
+    let mut now = 5000u64;
+    for _ in 0..2000 {
+        pump_game(&mut server, &mut game, &mut now);
+        let all_chunks = game
+            .remote
+            .as_ref()
+            .map(|s| s.client.handler.are_all_chunks_loaded())
+            .unwrap_or(false);
+        if game.level.seed == 1234 && game.level.chunks.len() == 256 && all_chunks {
+            break;
+        }
+    }
+    assert!(game.is_remote_synced());
+    assert!(game.level.is_client_side, "联机客户端 Level::isClientSide");
+
+    // ---- UseItem(face=255)：源 GameMode::useItem（GameMode.cpp:114-130）----
+    {
+        let p = game.player_mut();
+        p.abilities.instabuild = true;
+        // 选槽 0 链接到背包真实槽 9（源 getSelected 经 linkedSlots 链；空 selected 不直接指向 items 0..8）
+        p.inventory
+            .base
+            .set_item(9, Some(&ItemInstance::new(261, 1, 0))); // 源 Item::bow id=261
+        assert!(p.inventory.base.link_slot(0, 9, false));
+        p.inventory.select_slot(0);
+        p.mob.aim_direction = (0.0, 0.0, 1.0);
+    }
+    game.use_item();
+    // 源 ItemInstance::use → BowItem::use → startUsingItem(20*60*60)（BowItem.h:44-51）
+    assert_eq!(game.player().use_item.id, 261);
+    assert_eq!(game.player().use_item_duration, 20 * 60 * 60);
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let ui = server.state.use_items.last().expect("UseItem(face=255)");
+    assert_eq!(ui.face, 255);
+    assert_eq!(ui.entity_id, 50);
+    assert_eq!(ui.item_id, 261);
+    assert_eq!((ui.x, ui.y, ui.z), (0, 0, 32768));
+
+    // ---- PlayerAction(RELEASE_USE_ITEM)：源 Minecraft::handleMouseDown（:920-924）----
+    game.tick();
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    assert!(
+        server
+            .state
+            .player_actions
+            .iter()
+            .any(|p| p.action == player_action::RELEASE_USE_ITEM
+                && p.entity_id == 50
+                && (p.x, p.y, p.z, p.face) == (0, 0, 0, 0)),
+        "PlayerAction(RELEASE_USE_ITEM) sent"
+    );
+    assert!(
+        game.player().use_item.is_null(),
+        "releaseUsingItem → stopUsingItem"
+    );
+
+    // ---- DropItem：源 WIN32 调试键 O 丢弃主背包（Minecraft.cpp:813-817）----
+    game.player_mut()
+        .inventory
+        .base
+        .set_item(9, Some(&ItemInstance::new(1, 2, 0)));
+    game.handle_key_pressed(b'O' as i32);
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    // O 键会遍历槽 9..36（含默认背包物品）；断言目标槽物品已发出且槽已清空
+    let drop = server
+        .state
+        .drop_items
+        .iter()
+        .find(|d| d.entity_id == 50 && d.item.id == 1)
+        .expect("DropItem(1,2)");
+    assert_eq!((drop.item.id, drop.item.count), (1, 2));
+    assert_eq!(drop.drop_type, 0);
+    assert!(game.player().inventory.base.get_item(9).is_none());
+
+    // ---- SetHealth（fall damage）：LocalPlayer::causeFallDamage + Entity::checkFallDamage ----
+    game.player_mut().mob.entity.on_ground = true;
+    game.player_mut().mob.entity.fall_distance = 6.0;
+    game.check_local_fall_damage(0.0);
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let hp = server.state.set_healths.last().expect("SetHealth(fall)");
+    assert_eq!(hp.health, SetHealthPacket::HEALTH_MODIFY_OFFSET + 3); // ceil(6 - 3) = 3
+    assert_eq!(game.player().mob.entity.fall_distance, 0.0);
+
+    // ---- SendInventory（die）：LocalPlayer::die（LocalPlayer.cpp:368-386）----
+    game.player_mut().mob.health = 0;
+    game.tick();
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let inv = server
+        .state
+        .send_inventories
+        .last()
+        .expect("SendInventory(die)");
+    let expected_items = game.player().inventory.base.container_size() as i16
+        - mc_world::inventory::MAX_SELECTION_SIZE as i16;
+    assert_eq!(inv.entity_id, 50);
+    assert_eq!(inv.extra, SendInventoryPacket::EXTRA_DROP);
+    // 源 SendInventoryPacket：`Inventory::MAX_SELECTION_SIZE..getContainerSize()` 的槽数
+    assert_eq!(inv.num_items, expected_items);
+    assert_eq!(inv.items.len(), inv.num_items as usize + 4);
+    assert!(game.player().inventory.base.get_item(9).is_none());
+
+    // ---- PlayerAction(STOP_SLEEPING)：LocalPlayer::stopSleepInBed（客户端动作）----
+    // 触发点（InBedScreen / 床交互）窗口 UI 未移植 → 直接调用客户端层动作（差异登记 PORT-NET-135）。
+    game.stop_sleeping(true, true, true);
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    assert!(server
+        .state
+        .player_actions
+        .iter()
+        .any(|p| p.action == player_action::STOP_SLEEPING && p.entity_id == 50));
+
+    // ---- ContainerClose：LocalPlayer::closeContainer（客户端动作）----
+    // 触发点（容器界面 ESC/关闭）窗口 UI 未移植 → 直接调用客户端层动作（差异登记 PORT-NET-135）。
+    game.close_container(7);
+    for _ in 0..5 {
+        pump_game(&mut server, &mut game, &mut now);
+    }
+    let cc = server
+        .state
+        .container_closes
+        .last()
+        .expect("ContainerClose");
+    assert_eq!(cc.container_id, 7);
 }

@@ -378,3 +378,11 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 - `cargo test -j 2 -p mc-client -p mc-platform -p mc-render` 全绿：`mc-client --lib` **74/74**（+9 `window_ui` 测试）、`multiplayer_loopback` 12/12；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-platform -p mc-render --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-18 验证（PORT-NET-135）
+
+客户端 `LocalPlayer` 动作包触发：`UseItem(face=255)`、`PlayerAction(RELEASE_USE_ITEM/STOP_SLEEPING)`、`DropItem`、`SetHealth`(fall)、`SendInventory`(die)、`ContainerClose`。
+
+- `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **74/74**、`multiplayer_loopback` **13/13**（+1 `remote_game_sends_local_player_action_packets`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

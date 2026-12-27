@@ -12,8 +12,9 @@ use crate::multiplayer::MultiplayerSession;
 use crate::tile_texture;
 use mc_core::random::Random;
 use mc_net::packet::{
-    AnimatePacket, MovePlayerPacket, Packet, PlayerEquipmentPacket, RemoveBlockPacket,
-    UseItemPacket,
+    player_action, AnimatePacket, ContainerClosePacket, DropItemPacket, MovePlayerPacket, Packet,
+    PlayerActionPacket, PlayerEquipmentPacket, RemoveBlockPacket, SendInventoryPacket,
+    SetHealthPacket, UseItemPacket,
 };
 use mc_platform::window::InputEvent;
 use mc_render::chunk_mesh::{rebuild_chunk, ChunkLevel, ChunkMesh, MeshLayer};
@@ -24,6 +25,8 @@ use mc_render::transform::{identity, mul, rotation, Mat4};
 use mc_world::entity::mob::player::Player;
 use mc_world::entity::EntityIdCounter;
 use mc_world::game_mode::GameMode;
+use mc_world::item_instance::ItemInstance;
+use mc_world::item_table::ItemKind;
 use mc_world::level::{survival_continue_destroy, survival_stop_destroy, Level};
 use mc_world::travel_support::WorldTravelLevel;
 use std::time::Instant;
@@ -266,6 +269,11 @@ pub struct Game {
     remote_dirty_chunks: Vec<(i32, i32)>,
     /// 源 `Minecraft::missTime`（PORT-NET-132）：左键未命中且非创造 → 10 tick 冷却（逐 tick 递减）。
     pub miss_time: i32,
+    /// 源 `Mouse::getX/Y`（物理像素；PORT-NET-135：Gui::tickItemDrop 的鼠标槽位判定）。
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    /// 源 `LocalPlayer::die` 已触发（PORT-NET-135：单次死亡动作，防重发）。
+    local_player_dead: bool,
 }
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
@@ -279,6 +287,36 @@ pub struct SoundRequest {
     pub pitch: f32,
     /// 源 `SoundEngine::playUI` 分支（不做距离衰减）。
     pub ui: bool,
+}
+
+/// 源客户端本地玩家动作使用的 `Level -> MobLevel` 适配（PORT-NET-135）。
+///
+/// 既有 `ClientSideMobLevel` 固定 `is_client_side()=true`；本地玩家在单机（level.isClientSide=false）
+/// 的摔伤/死亡需要真实 `Level` 的掉落生成与伤害结算，故按源 `Level::isClientSide` 透传。
+struct WorldMobLevel<'a> {
+    level: &'a mut Level,
+    sounds: Vec<String>,
+}
+
+impl mc_world::entity::mob::MobLevel for WorldMobLevel<'_> {
+    fn spawn_at_location(&mut self, x: f32, y: f32, z: f32, item_id: i32, count: i32, aux: i32) {
+        let mut rng = std::mem::replace(&mut self.level.random, Random::new(0));
+        self.level
+            .spawn_item(x, y, z, item_id, count, aux, &mut rng);
+        self.level.random = rng;
+    }
+
+    fn award_kill_score(&mut self, _victim_id: i32, _score: i32) {}
+
+    fn broadcast_entity_event(&mut self, _entity_id: i32, _event: i32) {}
+
+    fn play_sound(&mut self, name: &str) {
+        self.sounds.push(name.to_string());
+    }
+
+    fn is_client_side(&self) -> bool {
+        self.level.is_client_side
+    }
 }
 
 impl Game {
@@ -346,6 +384,9 @@ impl Game {
             remote_last_handler_messages: Vec::new(),
             remote_dirty_chunks: Vec::new(),
             miss_time: 0,
+            cursor_x: 0,
+            cursor_y: 0,
+            local_player_dead: false,
         }
     }
 
@@ -399,6 +440,9 @@ impl Game {
             remote_last_handler_messages: Vec::new(),
             remote_dirty_chunks: Vec::new(),
             miss_time: 0,
+            cursor_x: 0,
+            cursor_y: 0,
+            local_player_dead: false,
         }
     }
 
@@ -453,6 +497,9 @@ impl Game {
 
         // 每 tick 重算瞄准（源 GameRenderer::pick）
         self.hit = self.pick();
+        // 源 GameRenderer::pick（GameRenderer.cpp:679）：aimDirection = pickDirection
+        let dir = self.camera().look_dir();
+        self.player_mut().mob.aim_direction = dir;
     }
 
     /// 联机窗口：每帧网络交互（源 `Minecraft::update` 的 `raknetInstance->runEvents(netCallback)`，Minecraft.cpp:459-461）。
@@ -549,6 +596,8 @@ impl Game {
         self.drain_local_tile_changes();
         self.tick += 1;
         self.hit = self.pick();
+        let dir = self.camera().look_dir();
+        self.player_mut().mob.aim_direction = dir;
     }
 
     fn remote_entity_id(&self) -> Option<i32> {
@@ -690,6 +739,7 @@ impl Game {
 
         // 源 LocalPlayer::tick → aiStep：输入 → 移动
         let (fwd, strafe) = self.wasd_input();
+        let old_y = self.player().mob.entity.y;
         {
             // 源 LocalPlayer::tick：先 moveRelative 再由 aiStep/travel 做碰撞求解。
             // Level 只读借给 travel，故先把玩家移出 entities（值语义）。
@@ -706,9 +756,20 @@ impl Game {
             player.mob.ai_step(&mut travel_level);
             self.level.entities[self.player_index] = player;
         }
+        // 源 `Entity::move` 末尾 `checkFallDamage(ya, onGround)`（Entity.cpp:290）：
+        // LocalPlayer 的摔伤动作（PORT-NET-135）：ya = 实际 y 位移。
+        let ya = self.player().mob.entity.y - old_y;
+        self.check_local_fall_damage(ya);
 
         // 源 gameMode->tick：破坏进度（SurvivalMode::continueDestroyBlock）
-        if self.mouse_left {
+        // 源 `Minecraft::handleMouseDown`（Minecraft.cpp:917-942）：使用物品中提前返回，
+        // 仅当（左键未按下且 use 键未按下）时 `releaseUsingItem`。
+        if !self.player().use_item.is_null() {
+            let use_key_down = self.keys_down.contains(&(b'U' as i32));
+            if !self.mouse_left && !use_key_down {
+                self.release_using_item();
+            }
+        } else if self.mouse_left {
             if let Some((x, y, z, face)) = self.hit {
                 let speed = 1.0 / Self::block_destroy_time(&self.level, x, y, z);
                 let game_mode = GameMode {
@@ -754,10 +815,22 @@ impl Game {
         {
             let creative = self.game_mode.creative;
             let left = self.mouse_left;
+            let (cx, cy) = (self.cursor_x, self.cursor_y);
             let mut ui = std::mem::take(&mut self.inventory_ui);
-            ui.tick(creative, left, 0, 0);
+            let dropped = ui.tick(creative, left, cx, cy);
             self.inventory_ui = ui;
+            if let Some(slot) = dropped {
+                self.drop_inventory_slot(slot, false);
+                // 源 Gui::tickItemDrop（Gui.cpp:462）：`level->playSound(player, "random.pop", 0.3f, 1)`
+                let (x, y, z) = {
+                    let e = &self.player().mob.entity;
+                    (e.x, e.y, e.z)
+                };
+                self.play_sound("random.pop", x, y, z, 0.3, 1.0);
+            }
         }
+        // 本地玩家死亡（源 LocalPlayer::die 的客户端动作；PORT-NET-135）
+        self.check_local_player_death();
     }
 
     /// 源 Inventory::getDestroySpeed 的近似（石头 1.5 → 1/1.5 per tick）。
@@ -921,9 +994,10 @@ impl Game {
     }
 
     /// 源 GameMode::useItemOn（右键放置）。
-    pub fn use_item_on(&mut self) {
+    /// 返回是否被方块/物品使用吸收（源 `mayUse=false` 条件：`useItemOn` 返回 true）。
+    pub fn use_item_on(&mut self) -> bool {
         let Some((x, y, z, face)) = self.hit else {
-            return;
+            return false;
         };
         // 源 `GameMode::useItemOn`（GameMode.cpp:92-95）：客户端先发 UseItemPacket（物品可为空）。
         if let Some(entity_id) = self.remote_entity_id() {
@@ -948,10 +1022,10 @@ impl Game {
         }
         let selected = self.player().inventory.get_selected();
         let Some(item) = selected else {
-            return;
+            return false;
         };
         if item.is_null() {
-            return;
+            return false;
         }
         let mut item_ref = mc_world::game_mode::ItemRef {
             id: item.id,
@@ -978,6 +1052,347 @@ impl Game {
             let linked = self.player().inventory.base.linked_slots[selected_slot as usize];
             self.player_mut().inventory.base.remove_item(linked, 1);
         }
+        placed
+    }
+
+    // ---- PORT-NET-135：LocalPlayer / GameMode 的动作包触发 ----
+
+    /// 源 `ItemInstance::use` → `Item::use` 的本地子集（FoodItem / BowlFoodItem / BowItem；
+    /// 其余物品 `Item::use` 无状态）。
+    fn item_use_local(&mut self, item: &ItemInstance) {
+        let Some(def) = item.item_def() else {
+            return;
+        };
+        let is_client_side = self.level.is_client_side;
+        match &def.kind {
+            ItemKind::Food { .. } | ItemKind::BowlFood { .. } => {
+                // 源 FoodItem::use：`if (!abilities.invulnerable && isHurt()) startUsingItem(instance, EAT_DURATION)`
+                // EAT_DURATION = (int)(20 * 1.6) = 32
+                if !self.player().abilities.invulnerable && self.player().is_hurt() {
+                    let p = self.player_mut();
+                    p.start_using_item(*item, 32, is_client_side);
+                }
+            }
+            ItemKind::Bow => {
+                // 源 BowItem::use：`if (abilities.instabuild || inventory->hasResource(Item::arrow->id)) startUsingItem(...)`
+                // 源 BowItem::getUseDuration = 20 * 60 * 60
+                let has_arrow = self.player().inventory.base.has_resource(262);
+                if self.player().abilities.instabuild || has_arrow {
+                    let p = self.player_mut();
+                    p.start_using_item(*item, 20 * 60 * 60, is_client_side);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 源 `GameMode::useItem`（GameMode.cpp:114-130）：`item->use(level, player)`；
+    /// `level->isClientSide` → `UseItemPacket(item, entityId, aimDirection)`（face=255，
+    /// x/y/z = aim*32768）；返回/清除空物品由 `handleBuildAction :1025-1027` 处理。
+    pub fn use_item(&mut self) {
+        let Some(item) = self.player().inventory.get_selected() else {
+            return;
+        };
+        if item.is_null() {
+            return;
+        }
+        self.item_use_local(&item);
+        if self.level.is_client_side {
+            if let Some(entity_id) = self.remote_entity_id() {
+                let aim = self.player().mob.aim_direction;
+                self.send_remote(Packet::UseItem(UseItemPacket {
+                    x: (aim.0 * 32768.0) as i32,
+                    y: (aim.1 * 32768.0) as i32,
+                    z: (aim.2 * 32768.0) as i32,
+                    face: 255,
+                    click_x: 0.0,
+                    click_y: 0.0,
+                    click_z: 0.0,
+                    entity_id,
+                    item_id: item.id as i16,
+                    item_data: item.aux() as u8,
+                    item,
+                }));
+            }
+        }
+        // 源 handleBuildAction（Minecraft.cpp:1025-1027）：`item && item->count <= 0` → clearSlot(selected)
+        if self
+            .player()
+            .inventory
+            .get_selected()
+            .map(|i| i.count <= 0)
+            .unwrap_or(false)
+        {
+            let selected = self.player().inventory.selected;
+            self.player_mut().inventory.base.clear_slot(selected);
+        }
+    }
+
+    /// 源 `GameMode::releaseUsingItem`（GameMode.cpp:150-156）：客户端发
+    /// `PlayerActionPacket(RELEASE_USE_ITEM, 0, 0, 0, 0, entityId)` → `player->releaseUsingItem()`。
+    pub fn release_using_item(&mut self) {
+        if self.level.is_client_side {
+            if let Some(entity_id) = self.remote_entity_id() {
+                self.send_remote(Packet::PlayerAction(PlayerActionPacket {
+                    action: player_action::RELEASE_USE_ITEM,
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    face: 0,
+                    entity_id,
+                }));
+            }
+        }
+        let is_client_side = self.level.is_client_side;
+        self.player_mut().release_using_item(is_client_side);
+    }
+
+    /// 源 `LocalPlayer::stopSleepInBed`（LocalPlayer.cpp:488-497）：客户端发
+    /// `PlayerActionPacket(STOP_SLEEPING, 0, 0, 0, 0, entityId)` → `super::stopSleepInBed`。
+    ///
+    /// 触发点（InBedScreen 的 Leave Bed 按钮 / 床交互）窗口 UI 未移植（差异登记）；
+    /// 客户端层动作与源一致。
+    pub fn stop_sleeping(
+        &mut self,
+        forceful_wake_up: bool,
+        update_level_list: bool,
+        save_respawn_point: bool,
+    ) {
+        if self.level.is_client_side {
+            if let Some(entity_id) = self.remote_entity_id() {
+                self.send_remote(Packet::PlayerAction(PlayerActionPacket {
+                    action: player_action::STOP_SLEEPING,
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    face: 0,
+                    entity_id,
+                }));
+            }
+        }
+        let placeholder = self.empty_player();
+        let mut player =
+            std::mem::replace(&mut self.level.entities[self.player_index], placeholder);
+        player.stop_sleep_in_bed(
+            &mut self.level,
+            forceful_wake_up,
+            update_level_list,
+            save_respawn_point,
+        );
+        self.level.entities[self.player_index] = player;
+    }
+
+    /// 源 `LocalPlayer::closeContainer`（LocalPlayer.cpp:220-227）：客户端发
+    /// `ContainerClosePacket(containerMenu->containerId)` → `super::closeContainer()` → `setScreen(NULL)`。
+    ///
+    /// 触发点（容器界面 ESC/关闭）窗口 UI 未移植（差异登记）；客户端层动作与源一致。
+    pub fn close_container(&mut self, container_id: i32) {
+        if self.level.is_client_side {
+            self.send_remote(Packet::ContainerClose(ContainerClosePacket {
+                container_id: container_id as u8,
+            }));
+        }
+    }
+
+    /// 源 `LocalPlayer::drop`（LocalPlayer.cpp:445-458）：联机客户端发 `DropItemPacket(entityId, item)`
+    /// 并删除物品（不本地生成实体）；单机走 `Player::drop`（生成 ItemEntity）。
+    fn local_drop(&mut self, item: ItemInstance, randomly: bool) {
+        if item.is_null() {
+            return;
+        }
+        if self.level.is_client_side {
+            if let Some(entity_id) = self.remote_entity_id() {
+                self.send_remote(Packet::DropItem(DropItemPacket {
+                    entity_id,
+                    // 源 DropItemPacket(entityId, item) 构造把 dropType 置 0（DropItemPacket.h:13-18）
+                    drop_type: 0,
+                    item,
+                }));
+            }
+        } else {
+            // 源 Player::drop 内部用 random 决定方向（LocalPlayer::drop 传 randomly）。
+            let placeholder = self.empty_player();
+            let mut player =
+                std::mem::replace(&mut self.level.entities[self.player_index], placeholder);
+            player.drop(item, randomly, &mut self.level, &mut self.random);
+            self.level.entities[self.player_index] = player;
+        }
+    }
+
+    /// 源 `FillingContainer::dropSlot(slot, onlyClearContainer=false, randomly)`（FillingContainer.cpp:315-328）。
+    fn drop_inventory_slot(&mut self, slot: i32, randomly: bool) {
+        let mut slot = slot;
+        {
+            let base = &self.player().inventory.base;
+            if slot >= 0 && slot < base.num_linked_slots {
+                slot = base.linked_slots[slot as usize];
+            }
+            if slot < 0 || slot >= base.items.len() as i32 {
+                return;
+            }
+        }
+        let Some(item) = self.player().inventory.base.items[slot as usize] else {
+            return;
+        };
+        if item.count == 0 {
+            return;
+        }
+        self.local_drop(item.copy(), randomly);
+        self.player_mut().inventory.base.clear_slot(slot);
+    }
+
+    /// 源 `dropSlot(slot, onlyClearContainer=true, ...)` 的清空分支（死亡 dropAll(clientSide=true) 用）。
+    fn clear_inventory_slot_only(&mut self, slot: i32) {
+        let base = &mut self.player_mut().inventory.base;
+        if slot < 0 || slot >= base.items.len() as i32 {
+            return;
+        }
+        let has = base.items[slot as usize]
+            .map(|it| it.count != 0)
+            .unwrap_or(false);
+        if has {
+            if let Some(it) = base.items[slot as usize].as_mut() {
+                it.count = 0;
+            }
+            base.release(slot);
+            base.compress_linked_slot_list(slot);
+        }
+    }
+
+    /// 源 `LocalPlayer::die`（LocalPlayer.cpp:368-386）：
+    /// 客户端 `SendInventoryPacket(this, true)` → `inventory->dropAll(isClientSide)` → armor 逐个 drop → `super::die`。
+    fn local_player_die(&mut self) {
+        let is_client_side = self.level.is_client_side;
+        if is_client_side {
+            if let Some(entity_id) = self.remote_entity_id() {
+                let base = &self.player().inventory.base;
+                let mut items = Vec::new();
+                let start = mc_world::inventory::MAX_SELECTION_SIZE as i32;
+                let mut num_items = 0i16;
+                for i in start..base.container_size() {
+                    num_items += 1;
+                    items.push(base.get_item(i).unwrap_or_else(ItemInstance::null));
+                }
+                for i in 0..4 {
+                    items.push(self.player().get_armor(i));
+                }
+                self.send_remote(Packet::SendInventory(SendInventoryPacket {
+                    entity_id,
+                    extra: SendInventoryPacket::EXTRA_DROP,
+                    num_items,
+                    items,
+                }));
+            }
+        }
+        // 源 `inventory->dropAll(level->isClientSide)`（FillingContainer.cpp:330-335）：
+        // 客户端只清空（onlyClearContainer=true），单机真实掉落（Player::drop）。
+        let num_linked = self.player().inventory.base.num_linked_slots;
+        let count = self.player().inventory.base.items.len() as i32;
+        for i in num_linked..count {
+            if is_client_side {
+                self.clear_inventory_slot_only(i);
+            } else {
+                self.drop_inventory_slot(i, true);
+            }
+        }
+        // 源 LocalPlayer.cpp:377-383：`if (!ItemInstance::isArmorItem(item)) return;`（源早退保留）
+        for i in 0..4 {
+            let item = self.player().get_armor(i);
+            if !ItemInstance::is_armor_item(Some(&item)) {
+                break;
+            }
+            self.local_drop(item.copy(), true);
+            self.player_mut().set_armor(i, None);
+        }
+        // super::die(source=NULL) → Player::die
+        let placeholder = self.empty_player();
+        let mut player =
+            std::mem::replace(&mut self.level.entities[self.player_index], placeholder);
+        let sounds = {
+            let mut ml = WorldMobLevel {
+                level: &mut self.level,
+                sounds: Vec::new(),
+            };
+            player.die(false, &mut ml);
+            ml.sounds
+        };
+        self.level.entities[self.player_index] = player;
+        self.flush_mob_sounds(sounds);
+    }
+
+    fn flush_mob_sounds(&mut self, sounds: Vec<String>) {
+        if sounds.is_empty() {
+            return;
+        }
+        let (x, y, z) = {
+            let e = &self.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        for name in sounds {
+            self.play_sound(&name, x, y, z, 1.0, 1.0);
+        }
+    }
+
+    /// 本地玩家死亡检测（`Mob::hurt` → virtual `LocalPlayer::die` 的客户端等价）：
+    /// `health <= 0` 首次触发死亡动作。
+    fn check_local_player_death(&mut self) {
+        let health = self.player().mob.health;
+        if health <= 0 && !self.local_player_dead {
+            self.local_player_dead = true;
+            self.local_player_die();
+        } else if health > 0 {
+            self.local_player_dead = false;
+        }
+    }
+
+    /// 源 `Entity::checkFallDamage(ya, onGround)`（Entity.cpp:541-564）：本地玩家摔距累计/落地触发。
+    ///
+    /// 差异登记：源 `Entity::move` 对所有实体调用（Rust 世界层 `travel` 未接，mobs 摔伤仍是既有差异）；
+    /// 本卡只在客户端本地玩家 `aiStep` 后补这一路（LocalPlayer 摔伤动作包）。
+    pub fn check_local_fall_damage(&mut self, ya: f32) {
+        let flying = self.player().abilities.flying || self.player().mob.entity.no_physics;
+        if flying {
+            // 源 LocalPlayer::move：options.isFlying 时 fallDistance = 0（LocalPlayer.cpp:232-236）
+            self.player_mut().mob.entity.fall_distance = 0.0;
+            return;
+        }
+        let on_ground = self.player().mob.entity.on_ground;
+        if on_ground {
+            let dist = self.player().mob.entity.fall_distance;
+            if dist > 0.0 {
+                self.player_mut().mob.entity.fall_distance = 0.0;
+                self.local_cause_fall_damage(dist);
+            }
+        } else if ya < 0.0 {
+            self.player_mut().mob.entity.fall_distance -= ya;
+        }
+    }
+
+    /// 源 `LocalPlayer::causeFallDamage`（LocalPlayer.cpp:460-471）+ `Mob::causeFallDamage`（Mob.cpp:541-556）。
+    fn local_cause_fall_damage(&mut self, distance: f32) {
+        let dmg = (distance - 3.0).ceil() as i32;
+        if dmg <= 0 {
+            return;
+        }
+        if self.level.is_client_side {
+            self.send_remote(Packet::SetHealth(SetHealthPacket {
+                health: SetHealthPacket::HEALTH_MODIFY_OFFSET + dmg,
+            }));
+        }
+        // super::causeFallDamage(distance) → Mob::causeFallDamage（音效 + hurt(NULL, dmg)）
+        let placeholder = self.empty_player();
+        let mut player =
+            std::mem::replace(&mut self.level.entities[self.player_index], placeholder);
+        let sounds = {
+            let mut ml = WorldMobLevel {
+                level: &mut self.level,
+                sounds: Vec::new(),
+            };
+            player.mob.cause_fall_damage(distance, &mut ml);
+            ml.sounds
+        };
+        self.level.entities[self.player_index] = player;
+        self.flush_mob_sounds(sounds);
     }
 
     /// 源 `Minecraft.cpp:686-717` 的键盘分派（WIN32 分支）。
@@ -985,6 +1400,16 @@ impl Game {
     /// - 数字键 1..9 → 选快捷栏槽（源 `:695-700`，`digit-1`）
     /// - 其余交给 `Gui::handleKeyPressed`（源 `:692`）
     pub fn handle_key_pressed(&mut self, key: i32) {
+        // 源 WIN32 调试键 O（Minecraft.cpp:813-817）：主背包（slot >= MAX_SELECTION_SIZE）
+        // 逐槽 `dropSlot(i, false)` → LocalPlayer::drop → DropItemPacket。
+        if key == b'O' as i32 {
+            let start = mc_world::inventory::MAX_SELECTION_SIZE as i32;
+            let count = self.player().inventory.base.items.len() as i32;
+            for i in start..count {
+                self.drop_inventory_slot(i, false);
+            }
+            return;
+        }
         // 数字键（源 `key >= '0' && key <= '9'`）
         if (b'0' as i32..=b'9' as i32).contains(&key) {
             let digit = key - b'0' as i32;
@@ -1056,6 +1481,12 @@ impl Game {
                 }
                 true
             }
+            InputEvent::CursorMoved { x, y } => {
+                // 源 Mouse::getX/Y（物理像素；PORT-NET-135：Gui::tickItemDrop 槽位判定）
+                self.cursor_x = *x as i32;
+                self.cursor_y = *y as i32;
+                false
+            }
             InputEvent::MouseMotion { dx, dy } => {
                 // 源 Mouse.getDX/DY 的原始增量；灵敏度曲线在 tick() 内统一施加
                 self.mouse_dx += dx;
@@ -1085,8 +1516,13 @@ impl Game {
                     }
                     1 => {
                         self.mouse_right = *pressed;
-                        if *pressed {
-                            self.use_item_on();
+                        if *pressed && self.player().use_item.is_null() {
+                            // 源 `Minecraft::handleBuildAction`（:1002-1028）：命中方块先 `useItemOn`；
+                            // 未被吸收（`mayUse`）→ `gameMode->useItem`（UseItem face=255）。
+                            let used_on = self.use_item_on();
+                            if !used_on {
+                                self.use_item();
+                            }
                         }
                     }
                     _ => {}

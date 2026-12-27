@@ -302,6 +302,29 @@ impl Player {
         }
     }
 
+    /// 源 `Player::startUsingItem(ItemInstance instance, int duration)`（Player.cpp:293-300）：
+    /// `if (instance == useItem) return; useItem = instance; useItemDuration = duration;
+    ///  if (!level->isClientSide) setSharedFlag(FLAG_USINGITEM, true);`
+    ///
+    /// 客户端（PORT-NET-135）：`use_item` 非空即 `isUsingItem()`（源 Player.cpp:264-266）。
+    pub fn start_using_item(
+        &mut self,
+        instance: ItemInstance,
+        duration: i32,
+        is_client_side: bool,
+    ) {
+        if self.use_item == instance {
+            return;
+        }
+        self.use_item = instance;
+        self.use_item_duration = duration;
+        if !is_client_side {
+            self.mob
+                .entity_data
+                .set_flag(super::DATA_SHARED_FLAGS_ID, super::FLAG_USINGITEM);
+        }
+    }
+
     /// 源 `Player::releaseUsingItem()`（Player.cpp:312-317）：
     /// `if (!useItem.isNull()) useItem.releaseUsing(level, this, useItemDuration); stopUsingItem();`
     ///

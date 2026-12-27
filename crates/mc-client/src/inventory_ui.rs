@@ -138,13 +138,21 @@ impl InventoryUi {
     }
 
     /// 源 `tick` 中与物品栏相关的部分（:221-232）。
-    pub fn tick(&mut self, creative: bool, left_mouse_down: bool, mouse_x: i32, mouse_y: i32) {
+    pub fn tick(
+        &mut self,
+        creative: bool,
+        left_mouse_down: bool,
+        mouse_x: i32,
+        mouse_y: i32,
+    ) -> Option<i32> {
         self.tick_count += 1;
         if self.item_name_overlay_time < 2.0 {
             self.item_name_overlay_time += 1.0 / mc_core::consts::TICKS_PER_SECOND as f32;
         }
         if !creative {
-            self.tick_item_drop(left_mouse_down, mouse_x, mouse_y);
+            self.tick_item_drop(left_mouse_down, mouse_x, mouse_y)
+        } else {
+            None
         }
     }
 

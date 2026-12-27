@@ -342,9 +342,17 @@ impl Game {
     pub fn new(seed: i64) -> Self {
         mc_core::mth::init_mth();
         let mut level = Level::new();
-        let mut random = Random::new(seed);
         // 生成地形（源 RandomLevelSource 的 prepareHeights + buildSurfaces）
         crate::worldgen::generate_chunks(&mut level, seed, VIEW_CHUNKS);
+        Self::from_level(level, seed)
+    }
+
+    /// 以已生成 Level 构造（线程化 `prepareLevel` 完成后；源 `_levelGenerated` 的玩家落地；PORT-NET-138）。
+    pub fn from_level(mut level: Level, seed: i64) -> Self {
+        mc_core::mth::init_mth();
+        // 源 `LevelData.getSeed()` → Level 种子（保存 level.dat 的 RandomSeed；PORT-NET-138）
+        level.seed = seed;
+        let mut random = Random::new(seed);
 
         // 出生点：已生成区块（以 0,0 为中心）内的地表；源 spawn 取世界中心 (128,128)，
         // 但 headless 只生成 VIEW_CHUNKS 半径（差异登记 D-4）。
@@ -411,9 +419,70 @@ impl Game {
         }
     }
 
+    /// 源 `Level::saveLevelData` + `Level::saveGame` + `ExternalFileLevelStorage::save`（PORT-NET-138）。
+    pub fn save_world(&self, dir: &str) -> bool {
+        crate::world_storage::save_world(dir, &self.level, self.player(), self.game_mode.creative)
+    }
+
+    /// 源 `Minecraft::selectLevel` → `setLevel` → `_levelGenerated`（`level->loadPlayer(player, true)`；PORT-NET-138）：
+    /// 读 `level.dat`（种子/时间/出生点/game_type/`loaded_player_tag`）与 `chunks.dat` 区块；
+    /// 有 `loadedPlayerTag` → `player->load(tag)`；否则 `LevelData::setLoadedPlayerTo`（playerDataVersion==1）；
+    /// 非客户端再 `player->resetPos(false)`。
+    pub fn load_world(dir: &str) -> Option<Self> {
+        let loaded = crate::world_storage::load_world_data(dir)?;
+        let mut game = Self::from_level(loaded.level, loaded.level_data.seed);
+        let creative = loaded.level_data.game_type == mc_world::level_data::GameType::Creative;
+        game.game_mode.creative = creative;
+        let gm = mc_world::game_mode::GameMode {
+            creative,
+            immutable_world: game.game_mode.immutable_world,
+        };
+        gm.init_abilities(&mut game.player_mut().abilities);
+        if let Some(tag) = loaded.level_data.loaded_player_tag.as_ref() {
+            // 源 `Level::loadPlayer`（Level.cpp:361-366）：loadedPlayerTag != NULL → `player->load(tag)`
+            let placeholder = game.empty_player();
+            let mut player =
+                std::mem::replace(&mut game.level.entities[game.player_index], placeholder);
+            crate::world_storage::apply_player_tag(&mut player, tag);
+            game.level.entities[game.player_index] = player;
+        } else if loaded.level_data.player_data_version == 1 {
+            // 源 `LevelData::setLoadedPlayerTo(player)`：playerDataVersion == 1 → playerData.loadPlayer
+            let (x, y, z, mx, my, mz, xr, yr, fall, fire, air, on_ground) =
+                loaded.level_data.player_data.load_player_values();
+            let p = game.player_mut();
+            p.mob.entity.set_pos(x, y, z);
+            p.mob.entity.xd = mx;
+            p.mob.entity.yd = my;
+            p.mob.entity.zd = mz;
+            p.mob.entity.set_rot(yr, xr);
+            p.mob.entity.fall_distance = fall;
+            p.mob.entity.on_fire = fire as i32;
+            p.mob.entity.air_supply = air as i32;
+            p.mob.entity.on_ground = on_ground;
+        }
+        // 源 `_levelGenerated`（Minecraft.cpp:1358-1361）：`if (player && !level->isClientSide) player->resetPos(false)`
+        {
+            let placeholder = game.empty_player();
+            let mut player =
+                std::mem::replace(&mut game.level.entities[game.player_index], placeholder);
+            player.reset_pos(&game.level, false);
+            game.level.entities[game.player_index] = player;
+        }
+        Some(game)
+    }
+
+    /// 空 Level + 占位玩家（线程化准备期间占位应用；源生成中 level 未就绪；PORT-NET-138）。
+    pub fn new_empty() -> Self {
+        Self::new_placeholder_with_remote(None)
+    }
+
     /// 联机窗口模式构造（PORT-NET-122）：先以空 Level + 占位玩家支撑 HUD/粒子/相机；
     /// StartGame 到达后由 `tick_network` 换入会话客户端 Level 并同步 `player_index`。
     pub fn new_remote(session: MultiplayerSession) -> Self {
+        Self::new_placeholder_with_remote(Some(session))
+    }
+
+    fn new_placeholder_with_remote(remote: Option<MultiplayerSession>) -> Self {
         mc_core::mth::init_mth();
         let mut random = Random::new(0);
         let counter = EntityIdCounter::new();
@@ -447,7 +516,7 @@ impl Game {
             inventory_ui: crate::inventory_ui::InventoryUi::new(),
             pending_sounds: Vec::new(),
             open_block_selection: false,
-            remote: Some(session),
+            remote,
             remote_synced: false,
             remote_start: Instant::now(),
             remote_sent_x: 0.0,
@@ -1986,7 +2055,17 @@ impl PlayApp {
         Self::from_game(Game::new_remote(session))
     }
 
-    fn from_game(game: Game) -> Self {
+    /// 线程化准备期间的占位应用（源 `Minecraft::isGeneratingLevel`：ProgressScreen + 空 Level；PORT-NET-138）。
+    pub fn new_placeholder() -> Self {
+        Self::from_game(Game::new_empty())
+    }
+
+    /// 线程化 `prepareLevel` 完成后的应用（源 `_levelGenerated`：以生成好的 Level 建玩家/渲染）。
+    pub fn new_prepared(level: Level, seed: i64) -> Self {
+        Self::from_game(Game::from_level(level, seed))
+    }
+
+    pub fn from_game(game: Game) -> Self {
         let textures = crate::textures::Textures::load_default();
         let font = load_font(&textures);
         let mut i18n = crate::i18n::I18n::new();
@@ -2166,6 +2245,54 @@ impl PlayApp {
             }
             self.rebuilt = true;
         }
+    }
+}
+
+/// 线程化世界准备（源 `Minecraft::setLevel` 的 `generateLevelThread = new CThread(prepareLevel_tspawn)`；PORT-NET-138）。
+///
+/// 后台线程执行 `prepareLevel` 等价流程（`worldgen::generate_chunks_with_progress`：逐区块生成并更新进度），
+/// 完成后通过 channel 交回 `Level`；窗口层在 `frame_update` 轮询（源 `isGeneratingLevel` 期间的 `tick` 提前返回）。
+pub struct LevelPrepare {
+    /// 世界种子（完成后 `Game::from_level` 使用）。
+    pub seed: i64,
+    rx: std::sync::mpsc::Receiver<Level>,
+    /// 源 `progressStagePercentage`（0..=100；`AtomicI32` 供后台线程写入）。
+    progress: std::sync::Arc<std::sync::atomic::AtomicI32>,
+}
+
+impl LevelPrepare {
+    /// 启动准备线程（源 `Minecraft::setLevel` 的 threadedLevelCreation 分支）。
+    pub fn start(seed: i64, radius: i32) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let p = progress.clone();
+        std::thread::Builder::new()
+            .name("prepareLevel".to_string())
+            .spawn(move || {
+                let mut level = Level::new();
+                crate::worldgen::generate_chunks_with_progress(
+                    &mut level,
+                    seed,
+                    radius,
+                    &mut |v| {
+                        p.store(v, std::sync::atomic::Ordering::Relaxed);
+                    },
+                );
+                // 源 `generateLevel` 末尾 `isGeneratingLevel = false`（Minecraft.cpp:1334）
+                let _ = tx.send(level);
+            })
+            .expect("prepareLevel thread");
+        LevelPrepare { seed, rx, progress }
+    }
+
+    /// 非阻塞检查：完成后返回生成好的 Level（源 `isGeneratingLevel` 变 false 后的 `_levelGenerated`）。
+    pub fn try_finish(&mut self) -> Option<Level> {
+        self.rx.try_recv().ok()
+    }
+
+    /// 当前进度百分比（源 `progressStagePercentage`）。
+    pub fn progress(&self) -> i32 {
+        self.progress.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -2615,5 +2742,71 @@ mod remote_mesh_tests {
         assert!(game.use_item_on());
         assert!(!game.player().is_sleeping());
         assert_eq!(game.level.get_data(x, y, z + 1) & 4, 0);
+    }
+
+    #[test]
+    fn threaded_level_prepare_reports_progress_and_builds_game() {
+        let mut prep = LevelPrepare::start(12345, 1);
+        let mut level = None;
+        for _ in 0..5000 {
+            if let Some(lv) = prep.try_finish() {
+                level = Some(lv);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let level = level.expect("prepareLevel 线程完成");
+        // 源 `progressStagePercentage = 100 * pp++ / Max`：3x3 区块最后回报 100*8/9 = 88
+        assert_eq!(prep.progress(), 100 * 8 / 9);
+        assert_eq!(level.chunks.len(), 9);
+        // 源 `_levelGenerated`：以生成好的 Level 建玩家（落地）
+        let game = Game::from_level(level, 12345);
+        assert_eq!(game.level.chunks.len(), 9);
+        assert_eq!(game.level.entities.len(), 1);
+        assert!(game.player().mob.entity.y > 1.0);
+    }
+
+    #[test]
+    fn save_and_load_world_applies_loaded_player_tag() {
+        let dir = std::env::temp_dir().join(format!("mcpe_rs_world_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let mut game = Game::new(12345);
+        game.level.time = 54321;
+        assert!(game.level.set_tile_and_data(2, 70, 2, 1, 0));
+        {
+            let p = game.player_mut();
+            p.mob.entity.set_pos(30.5, 70.0, 31.5);
+            p.mob.health = 13;
+            p.score = 7;
+            p.bed_position = (3, 64, 5);
+            p.sleep_counter = 7;
+            p.inventory.base.set_item(
+                9,
+                Some(&mc_world::item_instance::ItemInstance::new(3, 5, 0)),
+            );
+            p.abilities.instabuild = true;
+            p.abilities.invulnerable = true;
+        }
+        assert!(game.save_world(&dir_s), "save_world");
+        assert!(std::path::Path::new(&format!("{dir_s}/level.dat")).exists());
+        let loaded = Game::load_world(&dir_s).expect("load_world");
+        assert_eq!(loaded.level.seed, 12345);
+        assert_eq!(loaded.level.time, 54321);
+        assert_eq!(loaded.level.get_tile(2, 70, 2), 1, "区块经 chunks.dat 恢复");
+        let p = loaded.player();
+        assert_eq!(p.mob.health, 13);
+        assert_eq!(p.score, 7);
+        assert_eq!(p.bed_position, (3, 64, 5));
+        assert_eq!(p.sleep_counter, 7);
+        assert!(p.abilities.instabuild, "abilities 经 loadedPlayerTag 载入");
+        assert!(p.abilities.invulnerable);
+        assert_eq!(
+            p.inventory.base.get_item(9).map(|i| (i.id, i.count)),
+            Some((3, 5)),
+            "Inventory 经 loadedPlayerTag 载入"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

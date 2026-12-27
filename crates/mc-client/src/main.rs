@@ -145,6 +145,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // --world <dir> [--seed N]：加载/保存单机世界（源 selectLevel + ExternalFileLevelStorage；PORT-NET-138）
+    if let Some(dir) = next_arg(&args, "--world") {
+        let dir = dir.to_string();
+        let seed = next_arg(&args, "--seed").and_then(|s| s.parse().ok());
+        return match mc_client::play_window::run_world(&dir, seed) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("窗口启动失败：{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     // --join：窗口从 JoinGameScreen 启动（PORT-NET-134；源 StartMenu → Join Game 的屏幕状态）
     if args.iter().any(|a| a == "--join") {
         let name = next_arg(&args, "--name").unwrap_or("Steve").to_string();

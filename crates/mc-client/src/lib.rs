@@ -133,4 +133,5 @@ pub mod window_ui;
 pub mod word_wrap;
 pub mod world_item;
 pub mod world_list;
+pub mod world_storage;
 pub mod worldgen;

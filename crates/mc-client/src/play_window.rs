@@ -5,7 +5,7 @@
 
 use crate::hud_render::HudBatch;
 use crate::multiplayer::MultiplayerSession;
-use crate::play::{ortho_matrix, Camera, PlayApp, Renderer};
+use crate::play::{ortho_matrix, Camera, LevelPrepare, PlayApp, Renderer};
 use crate::window_ui::{
     runtime_guid, ContainerUi, InBedUi, JoinGameUi, ProgressUi, ScreenAction, StartMenuUi,
     WindowScreen,
@@ -101,6 +101,10 @@ pub struct WindowApp {
     start: Instant,
     /// 最近鼠标位置（物理像素，源 `Mouse::getX/Y`）。
     cursor: (f32, f32),
+    /// 线程化世界准备（源 `Minecraft::setLevel` 的 generateLevelThread；PORT-NET-138）。
+    prepare: Option<LevelPrepare>,
+    /// 存档目录（源 `ExternalFileLevelStorage` 的世界目录；`--world <dir>`；PORT-NET-138）。
+    save_dir: Option<String>,
 }
 
 impl WindowApp {
@@ -122,7 +126,28 @@ impl WindowApp {
             user_name: "Steve".to_string(),
             start: Instant::now(),
             cursor: (0.0, 0.0),
+            prepare: None,
+            save_dir: None,
         }
+    }
+
+    /// 记录存档目录（`--world <dir>`；PORT-NET-138）。
+    pub fn with_save_dir(mut self, dir: &str) -> Self {
+        self.save_dir = Some(dir.to_string());
+        self
+    }
+
+    /// 线程化 `setLevel` / `prepareLevel`（PORT-NET-138）：占位应用 + ProgressScreen（Building terrain）
+    /// + 后台生成线程（源 `Minecraft::setLevel` 的 threadedLevelCreation 分支）。
+    pub fn new_prepared(seed: i64) -> Self {
+        let mut app = Self::from_play_app(PlayApp::new_placeholder());
+        let (w, h) = app.mc_size();
+        let mut progress = ProgressUi::new(w, h);
+        progress.status_id = 1; // "Building terrain"
+        progress.progress = 0;
+        app.screen = Some(WindowScreen::Progress(progress));
+        app.prepare = Some(LevelPrepare::start(seed, crate::play::VIEW_CHUNKS));
+        app
     }
 
     /// `--join`（PORT-NET-134）：从 `JoinGameScreen` 窗口 UI 启动（源 StartMenu → Join Game）。
@@ -162,6 +187,32 @@ impl WindowApp {
 
     /// 源 `Minecraft::update`（每帧）：游戏 tick + 活跃屏幕 tick（每游戏 tick）+ 每帧屏幕滚动状态机。
     fn frame_update(&mut self) {
+        // 源 `Minecraft::tick`（Minecraft.cpp:537-545）：`if (isGeneratingLevel) return;` → 后台线程完成后
+        // 结算 `_levelGenerated()`。准备期间只有 ProgressScreen（status=1 Building terrain + 进度条；PORT-NET-138）。
+        if self.prepare.is_some() {
+            let progress = self.prepare.as_ref().map(|p| p.progress()).unwrap_or(0);
+            if let Some(WindowScreen::Progress(ui)) = &mut self.screen {
+                ui.status_id = 1;
+                ui.progress = progress;
+            }
+            let finished = self
+                .prepare
+                .as_mut()
+                .and_then(|p| p.try_finish().map(|level| (p.seed, level)));
+            if let Some((seed, level)) = finished {
+                self.prepare = None;
+                // 源 `_levelGenerated`（Minecraft.cpp:1337-1384）+ ProgressScreen::render 的 isLevelGenerated→setScreen(NULL)
+                self.app = PlayApp::new_prepared(level, seed);
+                self.uploaded.clear();
+                self.screen = None;
+                self.app.dirty = true;
+                // 源 `prepareLevel` 新世界分支（Minecraft.cpp:408-412）：`saveLevelData(); saveAll(false); saveGame();`
+                if let Some(dir) = &self.save_dir {
+                    let _ = self.app.game_ref().save_world(dir);
+                }
+            }
+            return;
+        }
         let before = self.app.game.tick;
         self.app.update();
         let ticks = self.app.game.tick.wrapping_sub(before) as u32;
@@ -561,6 +612,12 @@ impl PlatformApp for WindowApp {
                 }
             }
             InputEvent::CloseRequested => {
+                // 源离开世界/退出时的保存（ExternalFileLevelStorage；PORT-NET-138）
+                if self.prepare.is_none() && self.level_generated() {
+                    if let Some(dir) = &self.save_dir {
+                        let _ = self.app.game_ref().save_world(dir);
+                    }
+                }
                 self.pending_close = true;
             }
             InputEvent::Redraw => {
@@ -656,8 +713,23 @@ pub fn run_join(
     mc_platform::window::WindowRunner::new(app).run()
 }
 
-/// 程序入口（源 main.cpp）。
+/// 程序入口（源 `Minecraft::selectLevel`；`--world <dir>`；PORT-NET-138）：
+/// 已有存档 → 读取（level.dat/chunks.dat/loadedPlayerTag）；否则后台线程准备新世界并在完成后保存。
+pub fn run_world(dir: &str, seed: Option<i64>) -> Result<(), winit::error::EventLoopError> {
+    let app = match crate::play::Game::load_world(dir) {
+        Some(game) => {
+            let mut app = WindowApp::from_play_app(PlayApp::from_game(game));
+            app.save_dir = Some(dir.to_string());
+            app
+        }
+        None => WindowApp::new_prepared(seed.unwrap_or(12345)).with_save_dir(dir),
+    };
+    mc_platform::window::WindowRunner::new(app).run()
+}
+
+/// 程序入口（源 main.cpp / `Minecraft::selectLevel` → 线程化 `setLevel`）。PORT-NET-138：
+/// 先显示 ProgressScreen（Building terrain + 进度），后台 `prepareLevel` 线程生成世界。
 pub fn run(seed: Option<i64>) -> Result<(), winit::error::EventLoopError> {
-    let app = WindowApp::new(seed.unwrap_or(12345));
+    let app = WindowApp::new_prepared(seed.unwrap_or(12345));
     mc_platform::window::WindowRunner::new(app).run()
 }

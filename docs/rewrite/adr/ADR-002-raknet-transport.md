@@ -402,3 +402,11 @@ STOP_SLEEPING / ContainerClose 的窗口触发链路：床交互 + `InBedScreen`
 - `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **78/78**、`multiplayer_loopback` **14/14**（+1 `remote_game_surfaces_container_open_and_close`）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-21 验证（PORT-NET-138）
+
+线程化世界准备（`prepareLevel` 等价 + 进度屏）与存档/`loadedPlayerTag`（`--world` 入口）。
+
+- `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **80/80**（+2 `threaded_level_prepare_reports_progress_and_builds_game`、`save_and_load_world_applies_loaded_player_tag`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

@@ -24,24 +24,57 @@ pub fn generate_chunks(level: &mut Level, seed: i64, radius: i32) {
         -radius,
         radius * 2 + 1,
         radius * 2 + 1,
+        &mut |_| {},
+    );
+}
+
+/// 线程化准备（源 `Minecraft::prepareLevel` 的 `progressStagePercentage = 100 * pp++ / Max`；PORT-NET-138）：
+/// 逐区块生成时回报 `0..=100` 进度；光照/收尾阶段不回报（源 `getTile` 触发 chunk 生成并更新光照后才有下一次百分比）。
+pub fn generate_chunks_with_progress(
+    level: &mut Level,
+    seed: i64,
+    radius: i32,
+    progress: &mut dyn FnMut(i32),
+) {
+    generate_chunk_region(
+        level,
+        seed,
+        -radius,
+        -radius,
+        radius * 2 + 1,
+        radius * 2 + 1,
+        progress,
     );
 }
 
 /// 服务端世界生成（源 `Minecraft::prepareLevel` 的 16×16 区块循环）：cx,cz ∈ 0..`WORLD_CHUNKS`。
 pub fn generate_world(level: &mut Level, seed: i64) {
-    generate_chunk_region(level, seed, 0, 0, WORLD_CHUNKS, WORLD_CHUNKS);
+    generate_chunk_region(level, seed, 0, 0, WORLD_CHUNKS, WORLD_CHUNKS, &mut |_| {});
 }
 
 /// 生成区域 `[cx0, cx0+n) × [cz0, cz0+m)` 的区块：地形 → 装饰 → 高度图 → 光照。
 ///
 /// 差异登记（PORT-WORLD-045 既有）：源 `prepareLevel` 逐 chunk 懒加载并即时光照；本实现先全部
 /// 地形/装饰，再统一 heightmap / light gaps / light BFS（与 mc-client 既有实现一致）。
-fn generate_chunk_region(level: &mut Level, seed: i64, cx0: i32, cz0: i32, n: i32, m: i32) {
+fn generate_chunk_region(
+    level: &mut Level,
+    seed: i64,
+    cx0: i32,
+    cz0: i32,
+    n: i32,
+    m: i32,
+    progress: &mut dyn FnMut(i32),
+) {
     let mut gen = TerrainGenerator::new(seed);
     let biome_source = BiomeSource::new(seed);
+    let max = n * m;
+    let mut pp = 0i32;
 
     for cx in cx0..cx0 + n {
         for cz in cz0..cz0 + m {
+            // 源 `prepareLevel`：`progressStagePercentage = 100 * pp++ / Max`（Minecraft.cpp:376）
+            progress(100 * pp / max.max(1));
+            pp += 1;
             // 源 getChunk 的 random.setSeed(xOffs*341872712 + zOffs*132899541)
             let surf_seed = i64::from(cx) * 341_872_712 + i64::from(cz) * 132_899_541;
             let (temps, downs, biomes) = biome_source.get_biome_block(cx * 16, cz * 16, 16, 16);

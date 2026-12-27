@@ -105,6 +105,16 @@ pub struct ClientTileReset {
 /// 源 `MultiPlayerLevel::TICKS_BEFORE_RESET = SharedConstants::TicksPerSecond * 4`（MultiPlayerLevel.h:22）。
 pub const CLIENT_RESET_TICKS: i32 = 80;
 
+/// 统一实体 tick 顺序表中的实体种类（源 `Level::entities` 单表插入序；PORT-NET-141）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    Player,
+    Item,
+    Mob,
+    PrimedTnt,
+    FallingTile,
+}
+
 /// 源 Level 的 headless 子集（客户端与服务端共用）。
 pub struct Level {
     pub chunks: BTreeMap<(i32, i32), LoadedChunk>,
@@ -185,6 +195,9 @@ pub struct Level {
     pub insta_tick: bool,
     /// 源 `Level::_listeners`（Level.h:313 `ListenerList`；PORT-NET-139）：按注册顺序多播。
     pub listeners: Vec<Box<dyn LevelListener + Send>>,
+    /// 源 `Level::entities` 单表插入序（PORT-NET-141）：`(种类, entityId)` 按加入顺序。
+    /// Rust 实体仍分表存储，`tick_entities` 按本顺序逐个 tick（等价源单表插入序）。
+    pub entity_order: Vec<(EntityKind, i32)>,
 }
 
 impl Default for Level {
@@ -262,6 +275,7 @@ impl Level {
             tick_next_tick_set: BTreeSet::new(),
             insta_tick: false,
             listeners: Vec::new(),
+            entity_order: Vec::new(),
         }
     }
 
@@ -411,6 +425,20 @@ impl Level {
         }
     }
 
+    fn order_push(&mut self, kind: EntityKind, id: i32) {
+        self.entity_order.push((kind, id));
+    }
+
+    fn order_remove(&mut self, kind: EntityKind, id: i32) {
+        if let Some(pos) = self
+            .entity_order
+            .iter()
+            .position(|&(k, i)| k == kind && i == id)
+        {
+            self.entity_order.remove(pos);
+        }
+    }
+
     fn notify_entity_added(&mut self, entity_id: i32) {
         for l in self.listeners.iter_mut() {
             l.entity_added(entity_id);
@@ -421,48 +449,6 @@ impl Level {
         for l in self.listeners.iter_mut() {
             l.entity_removed(entity_id);
         }
-    }
-
-    fn all_entity_ids(&self) -> Vec<i32> {
-        let mut ids = Vec::new();
-        for p in &self.entities {
-            ids.push(p.mob.entity.entity_id);
-        }
-        for m in &self.mobs {
-            ids.push(m.entity.entity_id);
-        }
-        for it in &self.item_entities {
-            ids.push(it.entity.entity_id);
-        }
-        for t in &self.primed_tnts {
-            ids.push(t.entity.entity_id);
-        }
-        for f in &self.falling_tiles {
-            ids.push(f.entity.entity_id);
-        }
-        ids
-    }
-
-    fn entity_present_alive(&self, entity_id: i32) -> bool {
-        self.entities
-            .iter()
-            .any(|p| p.mob.entity.entity_id == entity_id && !p.mob.entity.removed)
-            || self
-                .mobs
-                .iter()
-                .any(|m| m.entity.entity_id == entity_id && !m.entity.removed)
-            || self
-                .item_entities
-                .iter()
-                .any(|it| it.entity.entity_id == entity_id && !it.entity.removed)
-            || self
-                .primed_tnts
-                .iter()
-                .any(|t| t.entity.entity_id == entity_id && !t.entity.removed)
-            || self
-                .falling_tiles
-                .iter()
-                .any(|f| f.entity.entity_id == entity_id && !f.entity.removed)
     }
 
     /// 区块是否存在（源 Level::hasChunk）。
@@ -1303,6 +1289,7 @@ impl Level {
             chunk.entities.add_entity(id, x, y, z);
         }
         self.notify_entity_added(id);
+        self.order_push(EntityKind::Player, id);
         idx
     }
 
@@ -1317,32 +1304,194 @@ impl Level {
         random: &mut Random,
         mob_level: &mut impl MobLevel,
     ) -> Vec<crate::explosion::ExplosionEvent> {
-        let before_ids = self.all_entity_ids();
-        for player in self.entities.iter_mut() {
-            if player.mob.entity.removed {
-                continue;
+        // 源 `Level::tickEntities`（Level.cpp:1330-1432）：单表 `entities` 按插入序遍历；
+        // Rust 实体仍分表存储，按 `entity_order`（`(kind, entityId)` 插入序）逐个 tick（PORT-NET-141）。
+        // 遍历中新增实体（如爆炸引燃 TNT / 掉落物）追加到顺序表尾部 → 同轮继续遍历（源 `entities.size()` 动态）。
+        // 被移除实体在其轮次（或下一个 tick 轮次）`e->removed && (!isPlayer || reallyRemoveIfPlayer)` 时清出并 `entityRemoved`。
+        let mut explosions = Vec::new();
+        let mut i = 0usize;
+        while i < self.entity_order.len() {
+            let (kind, id) = self.entity_order[i];
+            let mut remove_key = false;
+            match kind {
+                EntityKind::Player => {
+                    let Some(idx) = self
+                        .entities
+                        .iter()
+                        .position(|p| p.mob.entity.entity_id == id)
+                    else {
+                        self.entity_order.remove(i);
+                        continue;
+                    };
+                    if !self.entities[idx].mob.entity.removed {
+                        // 源 Level::tick(e) → Entity::tick → baseTick：tickCount 由 baseTick 递增
+                        self.entities[idx]
+                            .mob
+                            .entity
+                            .base_tick(&mut WorldEntityLevel::default());
+                        // 源 `Player::tick`（Player.cpp:441-449）：getEntities(this, bb.grow(1,0,1)) 逐个 touch
+                        self.tick_player_item_touch(idx);
+                    }
+                    let (removed, really) = {
+                        let e = &self.entities[idx].mob.entity;
+                        (e.removed, e.really_remove_if_player)
+                    };
+                    if removed && really {
+                        let p = self.entities.remove(idx);
+                        let e = &p.mob.entity;
+                        if let Some(chunk) =
+                            self.chunks.get_mut(&((e.x as i32) >> 4, (e.z as i32) >> 4))
+                        {
+                            let yc = chunk.entities.y_block(e.y);
+                            chunk.entities.remove_entity(id, yc);
+                        }
+                        self.notify_entity_removed(id);
+                        remove_key = true;
+                    }
+                }
+                EntityKind::Item => {
+                    let Some(idx) = self
+                        .item_entities
+                        .iter()
+                        .position(|it| it.entity.entity_id == id)
+                    else {
+                        self.entity_order.remove(i);
+                        continue;
+                    };
+                    if self.item_entities[idx].entity.removed {
+                        let it = self.item_entities.remove(idx);
+                        self.notify_entity_removed(it.entity.entity_id);
+                        remove_key = true;
+                    } else {
+                        let mut it = self.item_entities.remove(idx);
+                        it.tick(self, random);
+                        if it.entity.removed {
+                            self.notify_entity_removed(id);
+                            remove_key = true;
+                        } else {
+                            self.item_entities.insert(idx, it);
+                        }
+                    }
+                }
+                EntityKind::Mob => {
+                    let Some(idx) = self.mobs.iter().position(|m| m.entity.entity_id == id) else {
+                        self.entity_order.remove(i);
+                        continue;
+                    };
+                    if self.mobs[idx].entity.removed {
+                        let m = self.mobs.remove(idx);
+                        self.notify_entity_removed(m.entity.entity_id);
+                        remove_key = true;
+                    } else {
+                        let mut mob = self.mobs.remove(idx);
+                        mob.entity.tick_count += 1;
+                        mob.entity.base_tick(&mut WorldEntityLevel::default());
+                        if mob.entity.removed {
+                            self.notify_entity_removed(id);
+                            remove_key = true;
+                        } else {
+                            self.mobs.insert(idx, mob);
+                        }
+                    }
+                }
+                EntityKind::PrimedTnt => {
+                    let Some(idx) = self
+                        .primed_tnts
+                        .iter()
+                        .position(|t| t.entity.entity_id == id)
+                    else {
+                        self.entity_order.remove(i);
+                        continue;
+                    };
+                    if self.primed_tnts[idx].entity.removed {
+                        let t = self.primed_tnts.remove(idx);
+                        self.notify_entity_removed(t.entity.entity_id);
+                        remove_key = true;
+                    } else {
+                        let mut tnt = self.primed_tnts.remove(idx);
+                        let blow = tnt.tick(self, mob_level, random);
+                        if let Some(to_blow) = blow {
+                            explosions.push(crate::explosion::ExplosionEvent {
+                                x: tnt.entity.x,
+                                y: tnt.entity.y,
+                                z: tnt.entity.z,
+                                r: crate::entity::primed_tnt::EXPLOSION_RADIUS,
+                                to_blow,
+                            });
+                        }
+                        if tnt.entity.removed {
+                            self.notify_entity_removed(id);
+                            remove_key = true;
+                        } else {
+                            self.primed_tnts.insert(idx, tnt);
+                        }
+                    }
+                }
+                EntityKind::FallingTile => {
+                    let Some(idx) = self
+                        .falling_tiles
+                        .iter()
+                        .position(|f| f.entity.entity_id == id)
+                    else {
+                        self.entity_order.remove(i);
+                        continue;
+                    };
+                    if self.falling_tiles[idx].entity.removed {
+                        let f = self.falling_tiles.remove(idx);
+                        self.notify_entity_removed(f.entity.entity_id);
+                        remove_key = true;
+                    } else {
+                        let mut ft = self.falling_tiles.remove(idx);
+                        ft.tick(self);
+                        if ft.entity.removed {
+                            self.notify_entity_removed(id);
+                            remove_key = true;
+                        } else {
+                            self.falling_tiles.insert(idx, ft);
+                        }
+                    }
+                }
             }
-            // 源 Level::tick(e) → Entity::tick → baseTick：tickCount 由 baseTick 递增
-            player
-                .mob
-                .entity
-                .base_tick(&mut WorldEntityLevel::default());
+            if remove_key {
+                // 保持其余实体相对顺序（源 `entities.erase(begin()+ (i--))`）
+                if self.entity_order.get(i) == Some(&(kind, id)) {
+                    self.entity_order.remove(i);
+                } else if let Some(pos) = self.entity_order.iter().position(|&k| k == (kind, id)) {
+                    self.entity_order.remove(pos);
+                    if pos < i {
+                        i -= 1;
+                    }
+                }
+            } else {
+                i += 1;
+            }
         }
-        self.tick_item_entities(random);
-        self.tick_mobs(random);
-        let explosions = self.tick_primed_tnts(random, mob_level);
-        self.tick_falling_tiles();
         // 源 `Level::tickEntities` 的 tileEntities 段（Level.cpp:1405-1432；PORT-NET-115）
         self.tick_tile_entities();
-        // 源 `Level::tickEntities`（:1367-1375）：removed 实体清理时 `entityRemoved(e)`（PORT-NET-139）
-        let removed_ids: Vec<i32> = before_ids
-            .into_iter()
-            .filter(|id| !self.entity_present_alive(*id))
-            .collect();
-        for id in removed_ids {
-            self.notify_entity_removed(id);
-        }
         explosions
+    }
+
+    /// 源 `Player::tick`（Player.cpp:441-449）：玩家 `bb.grow(1,0,1)` 内的 ItemEntity 逐个
+    /// `playerTouch(isClientSide, player->isAlive(), inventory->add)`（PORT-NET-141）。
+    fn tick_player_item_touch(&mut self, player_idx: usize) {
+        let is_client_side = self.is_client_side;
+        if !self.entities[player_idx].mob.is_alive() {
+            return;
+        }
+        for it in self.item_entities.iter_mut() {
+            if it.entity.removed {
+                continue;
+            }
+            let player = &mut self.entities[player_idx];
+            if crate::entity::item::can_pickup(&player.mob.entity.bb, &it.entity.bb)
+                && it.throw_time == 0
+                && !is_client_side
+            {
+                let alive = player.mob.is_alive();
+                let inventory = &mut player.inventory;
+                it.player_touch(is_client_side, alive, |item| inventory.add(item));
+            }
+        }
     }
 
     /// 源 `Level::tickEntities` 的 tileEntities 段（Level.cpp:1405-1432）：
@@ -1426,12 +1575,14 @@ impl Level {
         let id = tnt.entity.entity_id;
         self.primed_tnts.push(tnt);
         self.notify_entity_added(id);
+        self.order_push(EntityKind::PrimedTnt, id);
     }
     /// 源 `Level::addEntity(FallingTile)`（Level.cpp:1004-1030）的世界侧子集。
     pub fn add_falling_tile(&mut self, ft: FallingTile) {
         let id = ft.entity.entity_id;
         self.falling_tiles.push(ft);
         self.notify_entity_added(id);
+        self.order_push(EntityKind::FallingTile, id);
     }
 
     /// 源 `Level::tickEntities` 中 FallingTile 的 `Entity::tick`（FallingTile.cpp:41-90）。
@@ -1646,6 +1797,7 @@ impl Level {
         let id = mob.entity.entity_id;
         self.mobs.push(mob);
         self.notify_entity_added(id);
+        self.order_push(EntityKind::Mob, id);
     }
 
     /// 源 `MultiPlayerLevel::putEntity`（MultiPlayerLevel.h:125-137，PORT-NET-128）的「旧实体替换」：
@@ -1663,6 +1815,7 @@ impl Level {
                 let yc = chunk.entities.y_block(e.y);
                 chunk.entities.remove_entity(entity_id, yc);
             }
+            self.order_remove(EntityKind::Player, entity_id);
             return true;
         }
         if let Some(i) = self
@@ -1671,6 +1824,7 @@ impl Level {
             .position(|m| m.entity.entity_id == entity_id)
         {
             self.mobs.remove(i);
+            self.order_remove(EntityKind::Mob, entity_id);
             return true;
         }
         if let Some(i) = self
@@ -1679,6 +1833,7 @@ impl Level {
             .position(|it| it.entity.entity_id == entity_id)
         {
             self.item_entities.remove(i);
+            self.order_remove(EntityKind::Item, entity_id);
             return true;
         }
         if let Some(i) = self
@@ -1687,6 +1842,7 @@ impl Level {
             .position(|t| t.entity.entity_id == entity_id)
         {
             self.primed_tnts.remove(i);
+            self.order_remove(EntityKind::PrimedTnt, entity_id);
             return true;
         }
         if let Some(i) = self
@@ -1695,6 +1851,7 @@ impl Level {
             .position(|f| f.entity.entity_id == entity_id)
         {
             self.falling_tiles.remove(i);
+            self.order_remove(EntityKind::FallingTile, entity_id);
             return true;
         }
         false
@@ -1778,6 +1935,7 @@ impl Level {
             let (x, y, z) = (e.x, e.y, e.z);
             if really {
                 self.entities.remove(i);
+                self.order_remove(EntityKind::Player, entity_id);
                 let key = ((x as i32) >> 4, (z as i32) >> 4);
                 if let Some(chunk) = self.chunks.get_mut(&key) {
                     let yc = chunk.entities.y_block(y);
@@ -1956,6 +2114,7 @@ impl Level {
             .map(|it| it.entity.entity_id)
             .unwrap_or(0);
         self.notify_entity_added(id);
+        self.order_push(EntityKind::Item, id);
         self.item_entities.len() - 1
     }
 

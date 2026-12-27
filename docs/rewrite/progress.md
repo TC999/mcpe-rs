@@ -2695,3 +2695,15 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 16×128 整列区块中心近似（y=64、SortChunk.y=0 → 远处 ×10 对整列统一）；平局稳定保持输入序（源 std::sort 未定义）；未做 resortChunks 位置环绕；无网格变化也每帧排序 |
 | 后续 | 差异 4 的 tickEntities 单表插入序 / reEntries / 实体攻击交互；差异 5 的 animateTick / 16³ y 子块与每帧重建预算 |
+---
+
+## M5 证据（PORT-NET-141 · ADR-002 阶段 4c 后续-24：tickEntities 单表插入序）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-24：`Level::tickEntities` 单表插入序（`entity_order` 驱动） |
+| 实现 | `EntityKind` + `Level.entity_order`；add_*/spawn_item 入序、remove_entity/put_entity_remove_existing/tick 清理出序；`tick_entities` 插入序重写（同轮新增实体、removed 清理/`entity_removed` 通知）；`tick_player_item_touch`（源 `Player::tick` 拾取） |
+| 测试 | `mc-world --test entity_tick_order` **2/2**（item/player 两种插入序的拾取时机）；`cargo test -j 2 -p mc-world -p mc-net -p mc-client` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 分表+顺序表（键 (kind,id)）；`Level::tick` 旧位置/NaN/chunkCheck 未建模；Player tick 只 base_tick+拾取、Mob base_tick；玩家 reallyRemove 直接 drop（源延迟 16 tick）；独立 tick_* 公开方法保留不参与主循环 |
+| 后续 | 差异 4 的 reEntries / 实体攻击交互；差异 5 的 animateTick / 16³ y 子块与每帧重建预算 |

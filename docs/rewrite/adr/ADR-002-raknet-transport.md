@@ -426,3 +426,11 @@ STOP_SLEEPING / ContainerClose 的窗口触发链路：床交互 + `InBedScreen`
 - `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **81/81**（+1 `render_chunk_distance_order_matches_distance_sorter_with_stable_ties`）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-24 验证（PORT-NET-141）
+
+`Level::tickEntities` 按 `entity_order`（插入序）逐实体 tick；tick 内新增实体同轮访问、removed 实体按源时机清理并 `entityRemoved`。
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-client` 全绿：`mc-world --test entity_tick_order` **2/2**；`mc-client --lib` 81/81；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

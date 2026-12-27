@@ -18,6 +18,7 @@ use crate::entity::mob::MobLevel;
 use crate::entity::{EntityIdCounter, EntityLevel};
 use crate::explosion::{Explosion, ExplosionSource};
 use crate::game_mode::{GameMode, GameModeLevel, ItemRef};
+use crate::level_listener::LevelListener;
 use crate::phys::aabb::AABB;
 use crate::phys::{HitResult, Vec3};
 use crate::pos::Pos;
@@ -182,6 +183,8 @@ pub struct Level {
     pub tick_next_tick_set: BTreeSet<TickNextTickData>,
     /// 源 `Level.h:288 instaTick`（默认 false；SpringFeature 临时置 true）。
     pub insta_tick: bool,
+    /// 源 `Level::_listeners`（Level.h:313 `ListenerList`；PORT-NET-139）：按注册顺序多播。
+    pub listeners: Vec<Box<dyn LevelListener + Send>>,
 }
 
 impl Default for Level {
@@ -258,7 +261,208 @@ impl Level {
             random: Random::new(0),
             tick_next_tick_set: BTreeSet::new(),
             insta_tick: false,
+            listeners: Vec::new(),
         }
+    }
+
+    // ---- PORT-NET-139：LevelListener 多播（源 Level::_listeners；Level.h:313、Level.cpp:660-691/956-1002/1047-1081/2200-2206） ----
+
+    /// 源 `Level::addListener`（Level.cpp:1110-1112）。
+    pub fn add_listener(&mut self, listener: Box<dyn LevelListener + Send>) {
+        self.listeners.push(listener);
+    }
+
+    /// 源 `Level::removeListener`（Level.cpp:1114-1116）：按注册位置移除（C++ 按指针查找）。
+    pub fn remove_listener(&mut self, index: usize) -> Option<Box<dyn LevelListener + Send>> {
+        if index < self.listeners.len() {
+            Some(self.listeners.remove(index))
+        } else {
+            None
+        }
+    }
+
+    /// 当前监听者数量（测试/诊断用）。
+    pub fn listener_count(&self) -> usize {
+        self.listeners.len()
+    }
+
+    /// 源 `Level::sendTileUpdated`（Level.cpp:660-664）：遍历监听者 `tileChanged`。
+    pub fn send_tile_updated(&mut self, x: i32, y: i32, z: i32) {
+        for l in self.listeners.iter_mut() {
+            l.tile_changed(x, y, z);
+        }
+    }
+
+    /// 源 `Level::setTileDirty`（Level.cpp:681-685）。
+    pub fn set_tile_dirty(&mut self, x: i32, y: i32, z: i32) {
+        for l in self.listeners.iter_mut() {
+            l.set_tiles_dirty(x, y, z, x, y, z);
+        }
+    }
+
+    /// 源 `Level::setTilesDirty`（Level.cpp:687-691）。
+    pub fn set_tiles_dirty(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) {
+        for l in self.listeners.iter_mut() {
+            l.set_tiles_dirty(x0, y0, z0, x1, y1, z1);
+        }
+    }
+
+    /// 源 `Level::lightColumnChanged`（Level.cpp:672-679）：y0>y1 交换后 `setTilesDirty(x,y0,z,x,y1,z)`。
+    pub fn light_column_changed(&mut self, x: i32, z: i32, y0: i32, y1: i32) {
+        let (a, b) = if y0 > y1 { (y1, y0) } else { (y0, y1) };
+        self.set_tiles_dirty(x, a, z, x, b, z);
+    }
+
+    /// 源 `Level::playSound(float x, y, z, name, volume, pitch)`（Level.cpp:962-966）。
+    pub fn play_sound(&mut self, name: &str, x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
+        for l in self.listeners.iter_mut() {
+            l.play_sound(name, x, y, z, volume, pitch);
+        }
+    }
+
+    /// 源 `Level::playSound(Entity*, name, volume, pitch)`（Level.cpp:956-960）：
+    /// `(entity->x, entity->y - entity->heightOffset, entity->z)`；实体按 id 在分表中定位。
+    pub fn play_sound_entity(&mut self, entity_id: i32, name: &str, volume: f32, pitch: f32) {
+        let Some((x, y, z)) = self.entity_sound_pos(entity_id) else {
+            return;
+        };
+        self.play_sound(name, x, y, z, volume, pitch);
+    }
+
+    fn entity_sound_pos(&self, entity_id: i32) -> Option<(f32, f32, f32)> {
+        let pos = |e: &crate::entity::Entity| (e.x, e.y - e.height_offset, e.z);
+        for p in &self.entities {
+            if p.mob.entity.entity_id == entity_id {
+                return Some(pos(&p.mob.entity));
+            }
+        }
+        for m in &self.mobs {
+            if m.entity.entity_id == entity_id {
+                return Some(pos(&m.entity));
+            }
+        }
+        for it in &self.item_entities {
+            if it.entity.entity_id == entity_id {
+                return Some(pos(&it.entity));
+            }
+        }
+        for t in &self.primed_tnts {
+            if t.entity.entity_id == entity_id {
+                return Some(pos(&t.entity));
+            }
+        }
+        for f in &self.falling_tiles {
+            if f.entity.entity_id == entity_id {
+                return Some(pos(&f.entity));
+            }
+        }
+        None
+    }
+
+    /// 源 `Level::addParticle(const std::string& id, x,y,z, xd,yd,zd, data)`（Level.cpp:994-997）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_particle(
+        &mut self,
+        name: &str,
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        data: i32,
+    ) {
+        for l in self.listeners.iter_mut() {
+            l.add_particle(name, x, y, z, xa, ya, za, data);
+        }
+    }
+
+    /// 源 `Level::levelEvent(Player* source, int type, x,y,z, data)`（Level.cpp:968-972）。
+    pub fn level_event(
+        &mut self,
+        source_id: Option<i32>,
+        type_: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        data: i32,
+    ) {
+        for l in self.listeners.iter_mut() {
+            l.level_event(source_id, type_, x, y, z, data);
+        }
+    }
+
+    /// 源 `Level::tileEvent` 的监听者广播（Level.cpp:974-981）；`Tile::triggerEvent` 由具体 TE 路径处理（差异登记）。
+    pub fn tile_event(&mut self, x: i32, y: i32, z: i32, b0: i32, b1: i32) {
+        for l in self.listeners.iter_mut() {
+            l.tile_event(x, y, z, b0, b1);
+        }
+    }
+
+    /// 源 `Level::tileEntityChanged(x, y, z, te)`（Level.cpp:1074-1081）：hasChunkAt → markUnsaved + 监听者。
+    pub fn tile_entity_changed(&mut self, x: i32, y: i32, z: i32) {
+        if self.has_chunk_at(x, y, z) {
+            if let Some(c) = self.chunks.get_mut(&(x >> 4, z >> 4)) {
+                c.unsaved = true;
+            }
+        }
+        for l in self.listeners.iter_mut() {
+            l.tile_entity_changed(x, y, z);
+        }
+    }
+
+    fn notify_entity_added(&mut self, entity_id: i32) {
+        for l in self.listeners.iter_mut() {
+            l.entity_added(entity_id);
+        }
+    }
+
+    fn notify_entity_removed(&mut self, entity_id: i32) {
+        for l in self.listeners.iter_mut() {
+            l.entity_removed(entity_id);
+        }
+    }
+
+    fn all_entity_ids(&self) -> Vec<i32> {
+        let mut ids = Vec::new();
+        for p in &self.entities {
+            ids.push(p.mob.entity.entity_id);
+        }
+        for m in &self.mobs {
+            ids.push(m.entity.entity_id);
+        }
+        for it in &self.item_entities {
+            ids.push(it.entity.entity_id);
+        }
+        for t in &self.primed_tnts {
+            ids.push(t.entity.entity_id);
+        }
+        for f in &self.falling_tiles {
+            ids.push(f.entity.entity_id);
+        }
+        ids
+    }
+
+    fn entity_present_alive(&self, entity_id: i32) -> bool {
+        self.entities
+            .iter()
+            .any(|p| p.mob.entity.entity_id == entity_id && !p.mob.entity.removed)
+            || self
+                .mobs
+                .iter()
+                .any(|m| m.entity.entity_id == entity_id && !m.entity.removed)
+            || self
+                .item_entities
+                .iter()
+                .any(|it| it.entity.entity_id == entity_id && !it.entity.removed)
+            || self
+                .primed_tnts
+                .iter()
+                .any(|t| t.entity.entity_id == entity_id && !t.entity.removed)
+            || self
+                .falling_tiles
+                .iter()
+                .any(|f| f.entity.entity_id == entity_id && !f.entity.removed)
     }
 
     /// 区块是否存在（源 Level::hasChunk）。
@@ -497,7 +701,8 @@ impl Level {
             if new_tile != 0 && !self.is_client_side {
                 self.on_tile_place(x, y, z, new_tile);
             }
-            // 源 Level::tileUpdated（:661-670）：sendTileUpdated（监听者）+ updateNeighborsAt
+            // 源 Level::tileUpdated（:667-670）：sendTileUpdated（监听者）+ updateNeighborsAt（PORT-NET-139）
+            self.send_tile_updated(x, y, z);
             self.tile_updated_neighbors(x, y, z, new_tile);
             if self.multiplayer_client {
                 self.client_tile_changes.push((x, y, z));
@@ -597,6 +802,9 @@ impl Level {
             return false;
         }
         chunk.data.data.set_at(lx, y, lz, data);
+        // 源 `Level::setData`（Level.cpp:607-622）：setDataNoUpdate 成功后 `tileUpdated`（监听者 + 邻居）
+        self.send_tile_updated(x, y, z);
+        self.tile_updated_neighbors(x, y, z, self.get_tile(x, y, z));
         if self.multiplayer_client {
             self.client_tile_changes.push((x, y, z));
         }
@@ -645,7 +853,8 @@ impl Level {
         if !is_client_side && new != 0 {
             self.on_tile_place(x, y, z, new as i32);
         }
-        // 源 Level::tileUpdated（:661-670）：updateNeighborsAt
+        // 源 Level::tileUpdated（:667-670）：sendTileUpdated（监听者）+ updateNeighborsAt（PORT-NET-139）
+        self.send_tile_updated(x, y, z);
         self.tile_updated_neighbors(x, y, z, new as i32);
         if self.multiplayer_client {
             self.client_tile_changes.push((x, y, z));
@@ -961,7 +1170,14 @@ impl Level {
 
     /// 源 Level::updateSkyDarken / updateSkyBrightness（Level.cpp:1872-1879, 2200-2206）。
     pub fn update_sky_darken(&mut self) {
+        let old = self.sky_darken;
         self.sky_darken = self.get_sky_darken(1.0);
+        // 源 `Level::updateSkyDarken`（Level.cpp:2200-2206）：updateSkyBrightness() 为真 → 监听者 `skyColorChanged`
+        if self.sky_darken != old {
+            for l in self.listeners.iter_mut() {
+                l.sky_color_changed();
+            }
+        }
     }
 
     /// 源 `Level::setSpawnSettings(bool spawnEnemies, bool spawnFriendlies)`（Level.h:246）。
@@ -1082,8 +1298,11 @@ impl Level {
         let idx = self.entities.len();
         self.entities.push(player);
         let key = ((x as i32) >> 4, (z as i32) >> 4);
-        let chunk = self.ensure_chunk(key.0, key.1);
-        chunk.entities.add_entity(id, x, y, z);
+        {
+            let chunk = self.ensure_chunk(key.0, key.1);
+            chunk.entities.add_entity(id, x, y, z);
+        }
+        self.notify_entity_added(id);
         idx
     }
 
@@ -1098,6 +1317,7 @@ impl Level {
         random: &mut Random,
         mob_level: &mut impl MobLevel,
     ) -> Vec<crate::explosion::ExplosionEvent> {
+        let before_ids = self.all_entity_ids();
         for player in self.entities.iter_mut() {
             if player.mob.entity.removed {
                 continue;
@@ -1114,6 +1334,14 @@ impl Level {
         self.tick_falling_tiles();
         // 源 `Level::tickEntities` 的 tileEntities 段（Level.cpp:1405-1432；PORT-NET-115）
         self.tick_tile_entities();
+        // 源 `Level::tickEntities`（:1367-1375）：removed 实体清理时 `entityRemoved(e)`（PORT-NET-139）
+        let removed_ids: Vec<i32> = before_ids
+            .into_iter()
+            .filter(|id| !self.entity_present_alive(*id))
+            .collect();
+        for id in removed_ids {
+            self.notify_entity_removed(id);
+        }
         explosions
     }
 
@@ -1195,11 +1423,15 @@ impl Level {
 
     /// 源 `Level::addEntity(PrimedTnt)`（Level.cpp:1004-1030）的世界侧子集。
     pub fn add_primed_tnt(&mut self, tnt: crate::entity::primed_tnt::PrimedTnt) {
+        let id = tnt.entity.entity_id;
         self.primed_tnts.push(tnt);
+        self.notify_entity_added(id);
     }
     /// 源 `Level::addEntity(FallingTile)`（Level.cpp:1004-1030）的世界侧子集。
     pub fn add_falling_tile(&mut self, ft: FallingTile) {
+        let id = ft.entity.entity_id;
         self.falling_tiles.push(ft);
+        self.notify_entity_added(id);
     }
 
     /// 源 `Level::tickEntities` 中 FallingTile 的 `Entity::tick`（FallingTile.cpp:41-90）。
@@ -1411,7 +1643,9 @@ impl Level {
 
     /// 源 Level::addEntity(Mob)。
     pub fn add_mob(&mut self, mob: crate::entity::mob::Mob) {
+        let id = mob.entity.entity_id;
         self.mobs.push(mob);
+        self.notify_entity_added(id);
     }
 
     /// 源 `MultiPlayerLevel::putEntity`（MultiPlayerLevel.h:125-137，PORT-NET-128）的「旧实体替换」：
@@ -1716,6 +1950,12 @@ impl Level {
             .push(crate::entity::item::ItemEntity::new_at(
                 entity, x, y, z, item, random,
             ));
+        let id = self
+            .item_entities
+            .last()
+            .map(|it| it.entity.entity_id)
+            .unwrap_or(0);
+        self.notify_entity_added(id);
         self.item_entities.len() - 1
     }
 
@@ -2444,6 +2684,8 @@ impl ChestLevel for Level {
     /// Rust 记录到 `pending_tile_events`，由 `ServerLevel::tick` 广播并清空。
     fn tile_event_open_count(&mut self, x: i32, y: i32, z: i32, count: i32) {
         self.pending_tile_events.push((x, y, z, 1, count));
+        // 源 `Level::tileEvent` 末尾监听者循环（Level.cpp:978-980；PORT-NET-139）
+        self.tile_event(x, y, z, 1, count);
     }
 
     /// 服务端 LevelListener::playSound 默认空（ServerSideNetworkHandler 未覆写）→ no-op。

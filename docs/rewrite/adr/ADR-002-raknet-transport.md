@@ -410,3 +410,11 @@ STOP_SLEEPING / ContainerClose 的窗口触发链路：床交互 + `InBedScreen`
 - `cargo test -j 2 -p mc-client -p mc-world` 全绿：`mc-client --lib` **80/80**（+2 `threaded_level_prepare_reports_progress_and_builds_game`、`save_and_load_world_applies_loaded_player_tag`）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-22 验证（PORT-NET-139）
+
+`LevelListener` 多播注册表（trait + `Level::listeners` + 事件广播接入）。
+
+- `cargo test -j 2 -p mc-world -p mc-net -p mc-client` 全绿：`mc-world --test level_listener` **4/4**；`mc-client --lib` 80/80；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-world -p mc-net -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。

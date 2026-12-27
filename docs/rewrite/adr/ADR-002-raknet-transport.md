@@ -512,3 +512,13 @@ RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：`ParticleEngine::tick` 兼容入口种子 0；`visible` 遮挡/视锥剔除未建模；时间预算为 Instant 近似；`getTimeMs()` 基准不可确定对拍；Cloth/Slab/Sapling/Leaf 以 def.id 作为 tile id 的映射假设（见 PORT-NET-149 卡）。
+
+### 阶段 4c 后续-33 验证（PORT-NET-150）
+
+子块视锥剔除（`Chunk::visible`：`section_visible` 从 MVP 提取 6 裁剪平面 p-vertex 测试；窗口 render_frame 计算并跳过不可见子块）；`sort_section_order_visible`（visible 优先）；删除 `ParticleEngine::tick` 兼容入口（固定种子 0）；核对 TileItem 子类 def.id==tile id。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **97/97**（+2）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：cull 节流（源每 16 帧重算可见/不可见每帧）与遮挡查询未建模（Rust 每帧视锥）；`updateDirtyChunks` 远块 `!visible` 提前退出未接；新子块 visible 下一帧更新；Slab aux 纹理未区分；时间预算 Instant 近似；`getTimeMs()` 基准（见 PORT-NET-150 卡）。

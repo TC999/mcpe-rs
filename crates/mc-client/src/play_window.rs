@@ -447,6 +447,20 @@ impl WindowApp {
         } else {
             None
         };
+        // 源 `LevelRenderer::cull` 的视锥剔除（PORT-NET-150）：每帧更新子块 visible（窗口无遮挡查询，仅视锥）。
+        let chunk_visible: Vec<bool> = if let Some(m) = &mvp {
+            for e in self.app.meshes.iter_mut() {
+                e.visible = e.mesh.all_empty() || crate::play::section_visible(m, e.cx, e.cy, e.cz);
+            }
+            self.app
+                .meshes
+                .iter()
+                .filter(|e| !e.mesh.all_empty())
+                .map(|e| e.visible)
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let Some(ctx) = &mut self.ctx else {
             return;
@@ -520,7 +534,10 @@ impl WindowApp {
                         _ => &renderer.pipeline.opaque,
                     };
                     pass.set_pipeline(pipeline);
-                    for (_, _, _, buffers) in &self.uploaded {
+                    for (i, (_, _, _, buffers)) in self.uploaded.iter().enumerate() {
+                        if !chunk_visible.get(i).copied().unwrap_or(true) {
+                            continue;
+                        }
                         if let Some((buf, _len)) = &buffers.layers[layer] {
                             if buffers.layer_vertices[layer] == 0 {
                                 continue;

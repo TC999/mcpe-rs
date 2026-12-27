@@ -2811,3 +2811,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | heightOffset 等价关闭（move_particle bb 半高 = 源 heightOffset）；Cloth/Slab/Sapling/Leaf 以 def.id 作为 tile id 的假设；`ParticleEngine::tick` 兼容入口种子 0；visible 遮挡/视锥未建模；时间预算 Instant 近似；getTimeMs 基准 |
 | 后续 | `visible` 遮挡/视锥剔除模型、`ParticleEngine::tick` 兼容入口随机源、Slab 等 icon tile id 核对 |
+
+---
+
+## M5 证据（PORT-NET-150 · ADR-002 阶段 4c 后续-33：子块视锥剔除 + 可见性优先排序）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-33：`Chunk::visible` 视锥剔除（`section_visible`）、窗口绘制跳过不可见子块、`sort_section_order_visible`（visible 优先）；删除 `ParticleEngine::tick` 兼容入口；核对 TileItem 子类 id |
+| 实现 | `play.rs`：`ChunkMeshEntry.visible`、`section_visible`、`sort_section_order_visible`、`sort_section_order` 包装、`sort_render_meshes`；`play_window.rs`：`render_frame` 计算 `chunk_visible` 并跳过不可见子块；`particle_engine.rs`：删除 `tick` |
+| 测试 | `mc-client --lib` **97/97**（+2 `frustum_visibility_culls_sections_behind_camera`、`sort_section_order_visible_prioritizes_visible`）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | cull 节流（源每 16 帧重算可见 / 不可见每帧）与遮挡查询未建模（Rust 每帧视锥）；`updateDirtyChunks` 远块 `!visible` 提前退出未接；新子块 visible 下一帧更新；Slab aux 纹理未区分；时间预算 Instant 近似；getTimeMs 基准 |
+| 后续 | `updateDirtyChunks` visible 提前退出接入、cull 节流/遮挡查询、Slab icon aux、时间预算 `Stopwatch` 等价（可选） |

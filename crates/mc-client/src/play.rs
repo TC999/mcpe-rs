@@ -219,6 +219,8 @@ pub struct ChunkMeshEntry {
     pub cz: i32,
     pub mesh: ChunkMesh,
     pub buffers: Option<mc_render::gpu::MeshBuffers>,
+    /// 源 `Chunk::visible`：视锥剔除结果（PORT-NET-150；窗口 render_frame 每帧更新）。
+    pub visible: bool,
 }
 
 /// 游戏状态（可 headless 测试的部分）。
@@ -2405,6 +2407,7 @@ impl Game {
                         cz,
                         mesh,
                         buffers: None,
+                        visible: true,
                     });
                 }
             }
@@ -2442,6 +2445,7 @@ pub fn build_chunk_section(level: &Level, cx: i32, cy: i32, cz: i32) -> Option<C
         cz,
         mesh,
         buffers: None,
+        visible: true,
     })
 }
 
@@ -2917,9 +2921,12 @@ impl PlayApp {
 
     fn sort_render_meshes(&mut self) {
         let e = &self.game.player().mob.entity;
-        let sections: Vec<(i32, i32, i32)> =
-            self.meshes.iter().map(|m| (m.cx, m.cy, m.cz)).collect();
-        let order = sort_section_order(&sections, e.x, e.y, e.z);
+        let sections: Vec<(i32, i32, i32, bool)> = self
+            .meshes
+            .iter()
+            .map(|m| (m.cx, m.cy, m.cz, m.visible))
+            .collect();
+        let order = sort_section_order_visible(&sections, e.x, e.y, e.z);
         if order.len() < 2 {
             return;
         }
@@ -3110,11 +3117,25 @@ pub fn select_dirty_chunk_rebuilds(
 /// 子块中心 `(cx*16+8, cy*16+8, cz*16+8)`；`SortChunk.y = cy*16`（`distance_less` 对 `d>32² && y<64` 的子块 ×10）；
 /// 平局保持输入顺序（源 `std::sort` 平局未定义，差异登记）。返回渲染顺序下标。
 pub fn sort_section_order(sections: &[(i32, i32, i32)], px: f32, py: f32, pz: f32) -> Vec<usize> {
+    let sections: Vec<(i32, i32, i32, bool)> = sections
+        .iter()
+        .map(|&(cx, cy, cz)| (cx, cy, cz, true))
+        .collect();
+    sort_section_order_visible(&sections, px, py, pz)
+}
+
+/// 含可见性优先级的子块排序（源 `DirtyChunkSorter`：visible 优先 → 距离 → 平局保持输入顺序；PORT-NET-150）。
+pub fn sort_section_order_visible(
+    sections: &[(i32, i32, i32, bool)],
+    px: f32,
+    py: f32,
+    pz: f32,
+) -> Vec<usize> {
     use crate::chunk_sorter::{distance_less, SortChunk};
     let keys: Vec<SortChunk> = sections
         .iter()
         .enumerate()
-        .map(|(i, &(cx, cy, cz))| {
+        .map(|(i, &(cx, cy, cz, visible))| {
             let xm = (cx * 16 + 8) as f32;
             let ym = (cy * 16 + 8) as f32;
             let zm = (cz * 16 + 8) as f32;
@@ -3123,7 +3144,7 @@ pub fn sort_section_order(sections: &[(i32, i32, i32)], px: f32, py: f32, pz: f3
             let dz = pz - zm;
             SortChunk {
                 id: i as i32,
-                visible: true,
+                visible,
                 y: cy * 16,
                 distance_sqr: dx * dx + dy * dy + dz * dz,
             }
@@ -3131,6 +3152,13 @@ pub fn sort_section_order(sections: &[(i32, i32, i32)], px: f32, py: f32, pz: f3
         .collect();
     let mut order: Vec<usize> = (0..sections.len()).collect();
     order.sort_by(|&a, &b| {
+        if keys[a].visible != keys[b].visible {
+            return if keys[a].visible {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            };
+        }
         if distance_less(&keys[a], &keys[b]) {
             std::cmp::Ordering::Less
         } else if distance_less(&keys[b], &keys[a]) {
@@ -3140,6 +3168,45 @@ pub fn sort_section_order(sections: &[(i32, i32, i32)], px: f32, py: f32, pz: f3
         }
     });
     order
+}
+
+/// 源 `Culler::isVisible(AABB)` / `Chunk::cull` 的视锥剔除（PORT-NET-150）：
+/// 从 `mvp`（列主序，GL 裁剪空间 `-w..w`）提取 6 个裁剪平面；对子块 AABB `[cx*16..+16, cy*16..+16, cz*16..+16]`
+/// 做 p-vertex 测试（任一平面全部在外 → 不可见）。
+pub fn section_visible(mvp: &Mat4, cx: i32, cy: i32, cz: i32) -> bool {
+    let mut rows = [[0.0f32; 4]; 4];
+    for (r, row) in rows.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = mvp[c * 4 + r];
+        }
+    }
+    let r0 = rows[0];
+    let r1 = rows[1];
+    let r2 = rows[2];
+    let r3 = rows[3];
+    let planes = [
+        [r3[0] + r0[0], r3[1] + r0[1], r3[2] + r0[2], r3[3] + r0[3]],
+        [r3[0] - r0[0], r3[1] - r0[1], r3[2] - r0[2], r3[3] - r0[3]],
+        [r3[0] + r1[0], r3[1] + r1[1], r3[2] + r1[2], r3[3] + r1[3]],
+        [r3[0] - r1[0], r3[1] - r1[1], r3[2] - r1[2], r3[3] - r1[3]],
+        [r3[0] + r2[0], r3[1] + r2[1], r3[2] + r2[2], r3[3] + r2[3]],
+        [r3[0] - r2[0], r3[1] - r2[1], r3[2] - r2[2], r3[3] - r2[3]],
+    ];
+    let x0 = (cx * 16) as f32;
+    let y0 = (cy * 16) as f32;
+    let z0 = (cz * 16) as f32;
+    let x1 = x0 + 16.0;
+    let y1 = y0 + 16.0;
+    let z1 = z0 + 16.0;
+    for pl in planes {
+        let px = if pl[0] >= 0.0 { x1 } else { x0 };
+        let py = if pl[1] >= 0.0 { y1 } else { y0 };
+        let pz = if pl[2] >= 0.0 { z1 } else { z0 };
+        if pl[0] * px + pl[1] * py + pl[2] * pz + pl[3] < 0.0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// 源 `Item::getIcon(0)`（Item.h:244-246）用于 `iconcrack` 的 BreakingItem 纹理索引（PORT-NET-149）：
@@ -4020,5 +4087,31 @@ mod remote_mesh_tests {
             "TileItem parent=1 → tile_texture(1)（源 getTexture(2)）"
         );
         assert_eq!(breaking_item_icon(-12345), 0, "未知物品回退 0");
+    }
+
+    #[test]
+    fn frustum_visibility_culls_sections_behind_camera() {
+        // 裁剪体 [-1,1]^3：0.05 缩放使子块 0..16 → 0..0.8 落在体内
+        let mut mvp = identity();
+        mvp[0] = 0.05;
+        mvp[5] = 0.05;
+        mvp[10] = 0.05;
+        mvp[15] = 1.0;
+        assert!(
+            section_visible(&mvp, 0, 0, 0),
+            "子块 0..16 → 0..0.8 ∈ [-1,1] 可见"
+        );
+        assert!(
+            !section_visible(&mvp, 40, 0, 0),
+            "x 2..2.8 超出右侧平面不可见"
+        );
+    }
+
+    #[test]
+    fn sort_section_order_visible_prioritizes_visible() {
+        let secs = [(0, 0, 0, false), (3, 0, 0, true), (1, 0, 0, false)];
+        let order = sort_section_order_visible(&secs, 8.0, 8.0, 8.0);
+        assert_eq!(order[0], 1, "visible 优先");
+        assert_eq!(order, vec![1, 0, 2]);
     }
 }

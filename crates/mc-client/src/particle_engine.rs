@@ -66,13 +66,6 @@ impl ParticleEngine {
         }
     }
 
-    /// 兼容入口（无共享随机注入；Lava 的 smoke 生成用固定种子 0 的共享随机，确定性差异登记）。
-    pub fn tick<L: ParticleLevel>(&mut self, level: &L) {
-        let mut shared = Random::new(0);
-        let mut mth = Random::new(0);
-        self.tick_with_randoms(level, &mut shared, &mut mth);
-    }
-
     /// 源 ParticleEngine::clear：清空全部桶（setLevel 时调用）。
     pub fn clear(&mut self) {
         for list in self.particles.iter_mut() {

@@ -442,3 +442,13 @@ STOP_SLEEPING / ContainerClose 的窗口触发链路：床交互 + `InBedScreen`
 - `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **84/84**（+3 实体拾取/攻击+noPvP/染羊交互）；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-26 验证（PORT-NET-143）
+
+animateTick 环境粒子（torch/water 随机消耗/lava/furnace/glowing obsidian/redstone ore + RedDust 粒子 + 客户端 LevelListener 效果管道）；脏区块重建预算快速路径（近全量、远每帧 3 个、挂起）；isChatting 与 StartGame 前渲染归档。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **86/86**（+2）；`mc-world` lib +5 animate_tick 单测；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：RenderChunk 16³ y 子块粒度重构（当前 16×128 列 + 列中心距离近似）/ 重建时间预算 1/100s / 粒子渲染期尺寸演化（既有简化）。

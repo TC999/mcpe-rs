@@ -2720,3 +2720,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | hit/hit_entity 双字段（非统一 HitResult）；方块命中距离采样近似；indirectHit 未移植；每 tick 拾取（无插值）；候选分表顺序；右键交互按下触发（源按住每 tick）；interactPreventDefault 恒 false（TripodCamera 未移植）；仅 Sheep/Dye 交互；InteractPacket 仅 remote 发送且无新 loopback 测试；reEntries 源条件下恒不可达（addEntity forced=true、entityRemoved 时 isAlive=!removed=false）→ 未实现重加路径（等价） |
 | 后续 | 差异 5：animateTick / 16³ y 子块与每帧重建预算（isChatting 等价、StartGame 前渲染已由 134 处理） |
+
+---
+
+## M5 证据（PORT-NET-143 · ADR-002 阶段 4c 后续-26：animateTick 环境粒子 + 脏区块重建预算；isChatting/StartGame 归档）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-26：`Level::animateTick` + tile 分派（torch/liquid/furnace/glowing obsidian/redstone ore）+ RedDust 粒子 + 客户端 LevelListener 效果管道；`updateDirtyChunks` 快速路径预算/挂起队列；isChatting 与 StartGame 前渲染归档 |
+| 实现 | `level.rs`：`animate_tick/animate_tile/animate_poof_particles`（5 项单测）；`particle.rs`/`particle_engine.rs`：`RedDust` kind + smoke/flame/lava/red_dust 构造 + `tick_red_dust`；`play.rs`：`ClientEffectListener`/`drain_client_effects`/`install_effect_listener`、`chunk_distance_sqr`/`select_dirty_chunk_rebuilds`/`DirtyRebuildSelection`、`PlayApp.pending_dirty_chunks`、tick/tick_remote 接线 |
+| 测试 | `mc-client --lib` **86/86**；`mc-world` lib +5（animate_tick_tests）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | animateRandom 固定种子 0（源时间播种）；客户端粒子名仅 animateTick 产物（smoke/largesmoke/flame/lava/reddust）；粒子渲染尺寸演化沿用既有简化；重建预算无 1/100s 时间限与 visible 提前退出；区块粒度 16×128 列（16³ 子块未重构，距离用列中心近似）；isChatting 源恒 false 等价、StartGame 前渲染 134 已处理（归档） |
+| 后续 | RenderChunk 16³ y 子块粒度重构（登记为剩余差异，需跨 mc-render/mc-client 窗口上传键改造） |

@@ -248,6 +248,7 @@ fn tick_one<L: ParticleLevel>(p: &mut Particle, level: &L) {
         ParticleKind::Lava => tick_lava(p, level),
         ParticleKind::Bubble => tick_bubble(p, level),
         ParticleKind::Crit => tick_crit(p, level),
+        ParticleKind::RedDust => tick_red_dust(p, level),
         _ => p.tick(level),
     }
 }
@@ -282,6 +283,34 @@ fn tick_smoke<L: ParticleLevel>(p: &mut Particle, level: &L) {
     }
 }
 
+/// 源 RedDustParticle::tick（RedDustParticle.h:53-80；PORT-NET-143）。
+fn tick_red_dust<L: ParticleLevel>(p: &mut Particle, level: &L) {
+    p.xo = p.x;
+    p.yo = p.y;
+    p.zo = p.z;
+
+    if p.age >= p.lifetime {
+        p.removed = true;
+    }
+    p.age += 1;
+
+    p.tex = 7 - p.age * 8 / p.lifetime;
+
+    let (xa, ya, za) = (p.xd, p.yd, p.zd);
+    p.move_particle(level, xa, ya, za);
+    if p.y == p.yo {
+        p.xd *= 1.1;
+        p.zd *= 1.1;
+    }
+    p.xd *= 0.96;
+    p.yd *= 0.96;
+    p.zd *= 0.96;
+
+    if p.on_ground {
+        p.xd *= 0.7;
+        p.zd *= 0.7;
+    }
+}
 /// 源 FlameParticle::tick（FlameParticle.h:53-71）。
 fn tick_flame<L: ParticleLevel>(p: &mut Particle, level: &L) {
     p.xo = p.x;

@@ -52,6 +52,8 @@ pub enum ParticleKind {
     Splash,
     /// 源 CritParticle2。
     Crit,
+    /// 源 RedDustParticle（PORT-NET-143：Obsidian/RedStoneOre animateTick 的 reddust 粒子）。
+    RedDust,
 }
 
 /// 源 Particle 的公共状态（Particle.h:36-43）+ Entity 的几何子集。
@@ -168,6 +170,121 @@ impl Particle {
         p
     }
 
+    /// 源 `SmokeParticle` 构造（SmokeParticle.h:15-33；PORT-NET-143）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn smoke(
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        scale: f32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        let mut p = Particle::new(x, y, z, 0.0, 0.0, 0.0, shared, mth);
+        p.kind = ParticleKind::Smoke;
+        p.xd *= 0.1;
+        p.yd *= 0.1;
+        p.zd *= 0.1;
+        p.xd += xa;
+        p.yd += ya;
+        p.zd += za;
+        let c = mth.next_float() * 0.5;
+        p.r_col = c;
+        p.g_col = c;
+        p.b_col = c;
+        p.size *= 0.75;
+        p.size *= scale;
+        p.o_size = p.size;
+        p.lifetime = (scale * 8.0 / (mth.next_float() * 0.8 + 0.2)) as i32;
+        p.no_physics = false;
+        p
+    }
+
+    /// 源 `FlameParticle` 构造（FlameParticle.h:15-38；PORT-NET-143）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn flame(
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        let mut p = Particle::new(x, y, z, xa, ya, za, shared, mth);
+        p.kind = ParticleKind::Flame;
+        p.xd = p.xd * 0.01 + xa;
+        p.yd = p.yd * 0.01 + ya;
+        p.zd = p.zd * 0.01 + za;
+        p.x += (shared.next_float() - shared.next_float()) * 0.05;
+        p.y += (shared.next_float() - shared.next_float()) * 0.05;
+        p.z += (shared.next_float() - shared.next_float()) * 0.05;
+        p.o_size = p.size;
+        p.r_col = 1.0;
+        p.g_col = 1.0;
+        p.b_col = 1.0;
+        p.lifetime = (8.0 / (mth.next_float() * 0.8 + 0.2)) as i32 + 4;
+        p.no_physics = true;
+        p.tex = 48;
+        p
+    }
+
+    /// 源 `LavaParticle` 构造（LavaParticle.h:14-29；PORT-NET-143）。
+    pub fn lava(x: f32, y: f32, z: f32, shared: &mut Random, mth: &mut Random) -> Self {
+        let mut p = Particle::new(x, y, z, 0.0, 0.0, 0.0, shared, mth);
+        p.kind = ParticleKind::Lava;
+        p.xd *= 0.8;
+        p.yd *= 0.8;
+        p.zd *= 0.8;
+        p.yd = shared.next_float() * 0.4 + 0.05;
+        p.r_col = 1.0;
+        p.g_col = 1.0;
+        p.b_col = 1.0;
+        p.size *= shared.next_float() * 2.0 + 0.2;
+        p.o_size = p.size;
+        p.lifetime = (16.0 / (mth.next_float() * 0.8 + 0.2)) as i32;
+        p.no_physics = false;
+        p.tex = 49;
+        p
+    }
+
+    /// 源 `RedDustParticle` 构造（RedDustParticle.h:15-43；PORT-NET-143）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn red_dust(
+        x: f32,
+        y: f32,
+        z: f32,
+        mut r_col: f32,
+        g_col: f32,
+        b_col: f32,
+        scale: f32,
+        shared: &mut Random,
+        mth: &mut Random,
+    ) -> Self {
+        let mut p = Particle::new(x, y, z, 0.0, 0.0, 0.0, shared, mth);
+        p.kind = ParticleKind::RedDust;
+        p.xd *= 0.1;
+        p.yd *= 0.1;
+        p.zd *= 0.1;
+        if r_col == 0.0 {
+            r_col = 1.0;
+        }
+        let brr = mth.next_float() * 0.4 + 0.6;
+        p.r_col = (mth.next_float() * 0.2 + 0.8) * r_col * brr;
+        p.g_col = (mth.next_float() * 0.2 + 0.8) * g_col * brr;
+        p.b_col = (mth.next_float() * 0.2 + 0.8) * b_col * brr;
+        p.size *= 0.75;
+        p.size *= scale;
+        p.o_size = p.size;
+        p.lifetime = (8.0 / (mth.next_float() * 0.8 + 0.2)) as i32;
+        p.lifetime = (p.lifetime as f32 * scale) as i32;
+        p.no_physics = false;
+        p
+    }
     /// 源 Particle::setPower（Particle.cpp:39-45）。
     pub fn set_power(&mut self, power: f32) -> &mut Self {
         self.xd *= power;

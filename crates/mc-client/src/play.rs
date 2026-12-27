@@ -238,6 +238,8 @@ pub struct Game {
     /// 当前瞄准的实体（源 `hitResult.type == ENTITY` 的 `hitResult.entity->entityId`；PORT-NET-142）。
     /// 与 `hit` 互斥（源 hitResult 为单一类型）：命中实体时 `hit = None`。
     pub hit_entity: Option<i32>,
+    /// 客户端 Level 事件队列（源 LevelRenderer listener 捕获；PORT-NET-143）。
+    pub effect_queue: std::sync::Arc<std::sync::Mutex<Vec<ClientEffect>>>,
     /// 选中的快捷栏槽位。
     pub selected_slot: i32,
     /// 世界几何是否变化（供渲染层重建区块网格）。
@@ -343,6 +345,75 @@ impl mc_world::entity::mob::MobLevel for WorldMobLevel<'_> {
     }
 }
 
+/// 客户端 Level 事件（源 `LevelRenderer` 作为 `LevelListener` 收到的 `addParticle`/`playSound`；PORT-NET-143）。
+#[derive(Debug, Clone)]
+pub enum ClientEffect {
+    Particle {
+        name: String,
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        data: i32,
+    },
+    Sound {
+        name: String,
+        x: f32,
+        y: f32,
+        z: f32,
+        volume: f32,
+        pitch: f32,
+    },
+}
+
+/// 源 `LevelRenderer::addParticle`/`playSound` 的 LevelListener 捕获端（PORT-NET-143）：
+/// 事件入共享队列，由 `Game::drain_client_effects`（每 tick 末、动画 tick 之后）按源距离规则落到粒子/音效引擎。
+struct ClientEffectListener {
+    queue: std::sync::Arc<std::sync::Mutex<Vec<ClientEffect>>>,
+}
+
+impl mc_world::level_listener::LevelListener for ClientEffectListener {
+    #[allow(clippy::too_many_arguments)]
+    fn add_particle(
+        &mut self,
+        name: &str,
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        data: i32,
+    ) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push(ClientEffect::Particle {
+                name: name.to_string(),
+                x,
+                y,
+                z,
+                xa,
+                ya,
+                za,
+                data,
+            });
+        }
+    }
+
+    fn play_sound(&mut self, name: &str, x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push(ClientEffect::Sound {
+                name: name.to_string(),
+                x,
+                y,
+                z,
+                volume,
+                pitch,
+            });
+        }
+    }
+}
 impl Game {
     /// 创建世界：生成以 (0,0) 为中心的区块，落地玩家。
     pub fn new(seed: i64) -> Self {
@@ -376,7 +447,7 @@ impl Game {
             .set_pos(spawn_x as f32 + 0.5, spawn_y, spawn_z as f32 + 0.5);
         let player_index = level.add_player(player);
 
-        Game {
+        let mut game = Game {
             level,
             player_index,
             game_mode: GameMode {
@@ -392,6 +463,7 @@ impl Game {
             mouse_right: false,
             hit: None,
             hit_entity: None,
+            effect_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             selected_slot: 0,
             geometry_dirty: true,
             particles: crate::particle_engine::ParticleEngine::new(),
@@ -423,7 +495,9 @@ impl Game {
             pending_in_bed_screen: false,
             pending_container_screen: None,
             pending_server_container_close: false,
-        }
+        };
+        game.install_effect_listener();
+        game
     }
 
     /// 源 `Level::saveLevelData` + `Level::saveGame` + `ExternalFileLevelStorage::save`（PORT-NET-138）。
@@ -497,7 +571,7 @@ impl Game {
         player.mob.entity.set_pos(8.0, 64.0, 8.0);
         let mut level = Level::new();
         let player_index = level.add_player(player);
-        Game {
+        let mut game = Game {
             level,
             player_index,
             game_mode: GameMode {
@@ -513,6 +587,7 @@ impl Game {
             mouse_right: false,
             hit: None,
             hit_entity: None,
+            effect_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             selected_slot: 0,
             geometry_dirty: true,
             particles: crate::particle_engine::ParticleEngine::new(),
@@ -544,7 +619,9 @@ impl Game {
             pending_in_bed_screen: false,
             pending_container_screen: None,
             pending_server_container_close: false,
-        }
+        };
+        game.install_effect_listener();
+        game
     }
 
     /// 占位玩家（用于 mem::replace 的借用规避）。
@@ -595,6 +672,17 @@ impl Game {
         );
         self.level.tick();
         self.tick += 1;
+        // 源 `Minecraft::tick`（Minecraft.cpp:567-570）：`level->animateTick(floor(player.x), ...)` + 监听者事件落引擎（PORT-NET-143）
+        let (px, py, pz) = {
+            let e = &self.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        self.level.animate_tick(
+            mc_core::mth::floor(px),
+            mc_core::mth::floor(py),
+            mc_core::mth::floor(pz),
+        );
+        self.drain_client_effects();
 
         // 每 tick 重算瞄准（源 GameRenderer::pick：方块 + 实体；PORT-NET-142）
         (self.hit, self.hit_entity) = self.pick_target();
@@ -606,6 +694,7 @@ impl Game {
     /// 联机窗口：每帧网络交互（源 `Minecraft::update` 的 `raknetInstance->runEvents(netCallback)`，Minecraft.cpp:459-461）。
     /// 由 `PlayApp::update` 在 20Hz tick 之前每帧调用（PORT-NET-122）。
     pub fn tick_network(&mut self) {
+        let mut need_listener = false;
         let Some(session) = self.remote.as_mut() else {
             return;
         };
@@ -628,6 +717,7 @@ impl Game {
                 }
             }
             self.game_mode.creative = session.client.is_creative;
+            need_listener = true;
         }
         if session.client.level_dirty {
             session.client.level_dirty = false;
@@ -657,6 +747,9 @@ impl Game {
         }
         // 本地预测变更（tileChanged 队列）也在每帧消费。
         self.drain_local_tile_changes();
+        if need_listener {
+            self.install_effect_listener();
+        }
     }
 
     /// 取走待重建网格的脏区块（源 LevelRenderer 的脏 RenderChunk 消费，PORT-NET-130）。
@@ -710,6 +803,17 @@ impl Game {
         // 本地预测方块变更（tileChanged ±1 邻域）→ 脏区块（PORT-NET-131）。
         self.drain_local_tile_changes();
         self.tick += 1;
+        // 源 `Minecraft::tick` 的 animateTick（客户端本地 Level；PORT-NET-143）
+        let (px, py, pz) = {
+            let e = &self.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        self.level.animate_tick(
+            mc_core::mth::floor(px),
+            mc_core::mth::floor(py),
+            mc_core::mth::floor(pz),
+        );
+        self.drain_client_effects();
         (self.hit, self.hit_entity) = self.pick_target();
         let dir = self.camera().look_dir();
         self.player_mut().mob.aim_direction = dir;
@@ -1863,6 +1967,116 @@ impl Game {
         self.flush_mob_sounds(sounds);
     }
 
+    /// 安装客户端 Level 事件监听者（源 `LevelRenderer` 注册到 `Level::addListener`；PORT-NET-143）。
+    fn install_effect_listener(&mut self) {
+        self.level.add_listener(Box::new(ClientEffectListener {
+            queue: self.effect_queue.clone(),
+        }));
+    }
+
+    /// 源 `LevelRenderer::addParticle`（LevelRenderer.cpp:1081-1123）与 `playSound`（:1071-1079）：
+    /// 距离剔除（粒子 16²；声音 dd=16，volume>1 时 dd*=volume）后转给粒子/音效引擎（PORT-NET-143）。
+    fn drain_client_effects(&mut self) {
+        let effects = {
+            let mut q = self.effect_queue.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *q)
+        };
+        if effects.is_empty() {
+            return;
+        }
+        let (px, py, pz) = {
+            let e = &self.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        let mut shared = self.random.clone();
+        let mut mth = self.random.clone();
+        for eff in effects {
+            match eff {
+                ClientEffect::Particle {
+                    name,
+                    x,
+                    y,
+                    z,
+                    xa,
+                    ya,
+                    za,
+                    data: _,
+                } => {
+                    let dx = px - x;
+                    let dy = py - y;
+                    let dz = pz - z;
+                    if dx * dx + dy * dy + dz * dz > 16.0 * 16.0 {
+                        continue;
+                    }
+                    let p = match name.as_str() {
+                        "smoke" => crate::particle::Particle::smoke(
+                            x,
+                            y,
+                            z,
+                            xa,
+                            ya,
+                            za,
+                            1.0,
+                            &mut shared,
+                            &mut mth,
+                        ),
+                        "largesmoke" => crate::particle::Particle::smoke(
+                            x,
+                            y,
+                            z,
+                            xa,
+                            ya,
+                            za,
+                            2.5,
+                            &mut shared,
+                            &mut mth,
+                        ),
+                        "flame" => crate::particle::Particle::flame(
+                            x,
+                            y,
+                            z,
+                            xa,
+                            ya,
+                            za,
+                            &mut shared,
+                            &mut mth,
+                        ),
+                        "lava" => crate::particle::Particle::lava(x, y, z, &mut shared, &mut mth),
+                        "reddust" => crate::particle::Particle::red_dust(
+                            x,
+                            y,
+                            z,
+                            xa,
+                            ya,
+                            za,
+                            1.0,
+                            &mut shared,
+                            &mut mth,
+                        ),
+                        _ => continue,
+                    };
+                    self.particles.add(p);
+                }
+                ClientEffect::Sound {
+                    name,
+                    x,
+                    y,
+                    z,
+                    volume,
+                    pitch,
+                } => {
+                    let dd = if volume > 1.0 { 16.0 * volume } else { 16.0 };
+                    let dx = px - x;
+                    let dy = py - y;
+                    let dz = pz - z;
+                    if dx * dx + dy * dy + dz * dz < dd * dd {
+                        self.play_sound(&name, x, y, z, volume, pitch);
+                    }
+                }
+            }
+        }
+        self.random = shared;
+    }
     fn flush_mob_sounds(&mut self, sounds: Vec<String>) {
         if sounds.is_empty() {
             return;
@@ -2360,6 +2574,8 @@ pub struct PlayApp {
     pub rebuilt_chunks: Vec<(i32, i32)>,
     /// 本帧是否为全量重建（清空 GPU 上传缓存后全量上传）。
     pub full_rebuild: bool,
+    /// 远脏区块挂起队列（源 `dirtyChunks` 中超出每帧 3 个预算的剩余项；PORT-NET-143）。
+    pub pending_dirty_chunks: Vec<(i32, i32)>,
 }
 
 impl PlayApp {
@@ -2410,6 +2626,7 @@ impl PlayApp {
             particle_cam: crate::particle_render::ParticleCamera::new(0.0, 0.0, 0.0, 0.0, 0.0),
             rebuilt_chunks: Vec::new(),
             full_rebuild: false,
+            pending_dirty_chunks: Vec::new(),
         }
     }
 
@@ -2548,29 +2765,35 @@ impl PlayApp {
             self.rebuilt = true;
             self.full_rebuild = true;
             self.rebuilt_chunks.clear();
-        } else if !dirty_chunks.is_empty() {
-            // 源 `LevelRenderer`：`tileChanged` 只把对应 RenderChunk 标脏并重建（PORT-NET-130）。
-            for (cx, cz) in dirty_chunks {
-                if (cx - pcx).abs() > VIEW_CHUNKS || (cz - pcz).abs() > VIEW_CHUNKS {
-                    continue;
-                }
-                match build_chunk_mesh(&self.game.level, cx, cz) {
-                    Some(entry) => {
-                        if let Some(slot) =
-                            self.meshes.iter_mut().find(|m| m.cx == cx && m.cz == cz)
-                        {
-                            *slot = entry;
-                        } else {
-                            self.meshes.push(entry);
+            self.pending_dirty_chunks.clear();
+        } else {
+            self.pending_dirty_chunks.extend(dirty_chunks);
+            if !self.pending_dirty_chunks.is_empty() {
+                // 源 `LevelRenderer::updateDirtyChunks` 快速路径（PORT-NET-143）：近区块全重建、远区块每帧最多 3 个，其余挂起。
+                let e = &self.game.player().mob.entity;
+                let (px, py, pz) = (e.x, e.y, e.z);
+                let (selected, pending) =
+                    select_dirty_chunk_rebuilds(&self.pending_dirty_chunks, pcx, pcz, px, py, pz);
+                self.pending_dirty_chunks = pending;
+                for (cx, cz) in selected {
+                    match build_chunk_mesh(&self.game.level, cx, cz) {
+                        Some(entry) => {
+                            if let Some(slot) =
+                                self.meshes.iter_mut().find(|m| m.cx == cx && m.cz == cz)
+                            {
+                                *slot = entry;
+                            } else {
+                                self.meshes.push(entry);
+                            }
                         }
+                        None => self.meshes.retain(|m| !(m.cx == cx && m.cz == cz)),
                     }
-                    None => self.meshes.retain(|m| !(m.cx == cx && m.cz == cz)),
+                    if !self.rebuilt_chunks.contains(&(cx, cz)) {
+                        self.rebuilt_chunks.push((cx, cz));
+                    }
                 }
-                if !self.rebuilt_chunks.contains(&(cx, cz)) {
-                    self.rebuilt_chunks.push((cx, cz));
-                }
+                self.rebuilt = true;
             }
-            self.rebuilt = true;
         }
         // 源 `LevelRenderer::render`（LevelRenderer.cpp:331-333）：每次渲染 `resortChunks` + `DistanceChunkSorter` 排序后绘制
         // （PORT-NET-140）：重排 meshes 供窗口按序上传/绘制。
@@ -2684,6 +2907,63 @@ pub fn sort_chunk_order(chunks: &[(i32, i32)], px: f32, py: f32, pz: f32) -> Vec
     order
 }
 
+/// 源 `Chunk::distanceToSqr`（区块中心 `(cx*16+8, 64, cz*16+8)`；16×128 列近似；PORT-NET-140/143）。
+pub fn chunk_distance_sqr(cx: i32, cz: i32, px: f32, py: f32, pz: f32) -> f32 {
+    let xm = (cx * 16 + 8) as f32;
+    let zm = (cz * 16 + 8) as f32;
+    let dx = px - xm;
+    let dy = py - 64.0;
+    let dz = pz - zm;
+    dx * dx + dy * dy + dz * dz
+}
+
+/// 源 `LevelRenderer::updateDirtyChunks`（LevelRenderer.cpp:593-749，`slow=false` 快速路径；PORT-NET-143）：
+/// - 视野外（`|cx-pcx|>VIEW_CHUNKS || |cz-pcz|>VIEW_CHUNKS`）丢弃（既有 Rust 行为）；
+/// - `distanceToSqr <= 32²` 的近脏区块全部本轮重建（近区块集合按距离排序后逆序，源 :680-688）；
+/// - 远的按距离取最近 3 个（`count=3`，源 :623-671），其余留在 `pending` 待后续帧；
+///
+/// 差异登记：区块粒度 16×128 整列（中心 `(cx*16+8,64,cz*16+8)`，源 16³ 子块）；无源 1/100s 时间预算与
+/// `visible` 提前退出；DirtyChunkSorter 的 id 平局项以距离稳定排序代替。
+///
+/// 返回 `(本轮重建列表, 剩余挂起列表)`。
+pub type DirtyRebuildSelection = (Vec<(i32, i32)>, Vec<(i32, i32)>);
+pub fn select_dirty_chunk_rebuilds(
+    dirty: &[(i32, i32)],
+    pcx: i32,
+    pcz: i32,
+    px: f32,
+    py: f32,
+    pz: f32,
+) -> DirtyRebuildSelection {
+    let mut near: Vec<(f32, (i32, i32))> = Vec::new();
+    let mut far: Vec<(f32, (i32, i32))> = Vec::new();
+    for &(cx, cz) in dirty {
+        if (cx - pcx).abs() > VIEW_CHUNKS || (cz - pcz).abs() > VIEW_CHUNKS {
+            continue;
+        }
+        let d = chunk_distance_sqr(cx, cz, px, py, pz);
+        if d > 1024.0 {
+            far.push((d, (cx, cz)));
+        } else {
+            near.push((d, (cx, cz)));
+        }
+    }
+    near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    far.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut selected: Vec<(i32, i32)> = Vec::new();
+    for (_, c) in near.into_iter().rev() {
+        selected.push(c);
+    }
+    let mut pending: Vec<(i32, i32)> = Vec::new();
+    for (i, (_, c)) in far.into_iter().enumerate() {
+        if i < 3 {
+            selected.push(c);
+        } else {
+            pending.push(c);
+        }
+    }
+    (selected, pending)
+}
 /// 纹理名 → 静态字符串（运行期纹理集的名字全部来自 `textures::name` 常量）。
 fn texture_name_static(name: &str) -> &'static str {
     for cand in [
@@ -3343,5 +3623,46 @@ mod remote_mesh_tests {
         );
         let sel = game.player().inventory.get_selected().unwrap();
         assert_eq!(sel.count, 4, "染料使用一次后 count-1");
+    }
+
+    #[test]
+    fn level_listener_effects_drain_with_distance_culling() {
+        let mut game = Game::new(12345);
+        let (px, py, pz) = {
+            let e = &game.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        game.level
+            .add_particle("smoke", px, py + 1.0, pz, 0.0, 0.0, 0.0, 0);
+        game.level
+            .add_particle("reddust", px, py + 1.0, pz, 0.0, 0.0, 0.0, 0);
+        game.level
+            .add_particle("flame", px, py + 1.0, pz, 0.0, 0.0, 0.0, 0);
+        game.level
+            .add_particle("lava", px, py + 1.0, pz, 0.0, 0.0, 0.0, 0);
+        game.level
+            .add_particle("smoke", px + 100.0, py, pz, 0.0, 0.0, 0.0, 0);
+        game.level.play_sound("random.pop", px, py, pz, 0.5, 1.0);
+        game.level
+            .play_sound("random.pop", px + 100.0, py, pz, 0.5, 1.0);
+        game.drain_client_effects();
+        assert_eq!(game.particles.count_particles(), "M 4 T 0");
+        assert_eq!(game.pending_sounds.len(), 1, ">16 格的音效被剔除");
+    }
+
+    #[test]
+    fn dirty_chunk_rebuild_budget_selects_near_and_three_far() {
+        let dirty = vec![(0, 0), (2, 0), (4, 0), (5, 0), (6, 0), (8, 0)];
+        let (selected, pending) = select_dirty_chunk_rebuilds(&dirty, 2, 0, 40.0, 70.0, 8.0);
+        let mut got = selected.clone();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![(0, 0), (2, 0), (4, 0), (5, 0)],
+            "近区块 (2,0) + 最近 3 个远区块；视野外 (8,0) 丢弃"
+        );
+        assert_eq!(pending, vec![(6, 0)], "超出每帧 3 个远区块预算 → 挂起");
+        assert!(chunk_distance_sqr(2, 0, 40.0, 70.0, 8.0) <= 1024.0);
+        assert!(chunk_distance_sqr(6, 0, 40.0, 70.0, 8.0) > 1024.0);
     }
 }

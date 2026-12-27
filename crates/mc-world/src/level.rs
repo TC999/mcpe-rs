@@ -1154,6 +1154,128 @@ impl Level {
         (br * 11.0) as i32
     }
 
+    /// 源 `Level::animateTick(int xt, int yt, int zt)`（Level.cpp:1886-1898；PORT-NET-143）。
+    ///
+    /// 100 次循环：`x = xt + random.nextInt(16) - random.nextInt(16)`（y、z 同；每个坐标两次 nextInt，顺序 x→y→z），
+    /// `t = getTile`；`t > 0` → 对应方块 `animateTick`（随机源为独立的 `animateRandom`）。
+    ///
+    /// 差异：源 `Random animateRandom;` 默认构造以 `getTimeMs()` 播种（不可复现）→ Rust 固定种子 0（同 Level.random 差异）。
+    pub fn animate_tick(&mut self, xt: i32, yt: i32, zt: i32) {
+        let r = 16;
+        let mut animate_random = Random::new(0);
+        for _ in 0..100 {
+            let x = xt + self.random.next_int_bounded(r) - self.random.next_int_bounded(r);
+            let y = yt + self.random.next_int_bounded(r) - self.random.next_int_bounded(r);
+            let z = zt + self.random.next_int_bounded(r) - self.random.next_int_bounded(r);
+            let t = self.get_tile(x, y, z);
+            if t > 0 {
+                self.animate_tile(x, y, z, t, &mut animate_random);
+            }
+        }
+    }
+
+    /// 方块 `animateTick` 分派（已移植覆写：TorchTile/TorchTile.h:129-152、LiquidTile.h:98-115、
+    /// FurnaceTile.cpp:53-80、ObsidianTile.h:10-17、RedStoneOreTile.h:67-71；FireTile 直接 return 无行为；
+    /// StairTile 转发基类空实现；水只消耗 `nextInt(64)`（源音效注释掉））。
+    fn animate_tile(&mut self, x: i32, y: i32, z: i32, tile: i32, random: &mut Random) {
+        match tile {
+            // TorchTile::animateTick（不消耗 random）
+            50 => {
+                let dir = self.get_data(x, y, z);
+                let fx = x as f32 + 0.5;
+                let fy = y as f32 + 0.7;
+                let fz = z as f32 + 0.5;
+                let h = 0.22f32;
+                let r = 0.27f32;
+                let (sx, sy, sz) = match dir {
+                    1 => (fx - r, fy + h, fz),
+                    2 => (fx + r, fy + h, fz),
+                    3 => (fx, fy + h, fz - r),
+                    4 => (fx, fy + h, fz + r),
+                    _ => (fx, fy, fz),
+                };
+                self.add_particle("smoke", sx, sy, sz, 0.0, 0.0, 0.0, 0);
+                self.add_particle("flame", sx, sy, sz, 0.0, 0.0, 0.0, 0);
+            }
+            // LiquidTile::animateTick（water 8/9 只消耗 nextInt(64)；lava 10/11）
+            8 | 9 => {
+                // 源：`if (material == water && random->nextInt(64) == 0) { d=getData; /* 音效注释 */ }`
+                let _ = random.next_int_bounded(64);
+            }
+            10 | 11 => {
+                if self.get_material_at(x, y + 1, z) == crate::material::materials::AIR
+                    && !crate::collision::is_solid_render(self.get_tile(x, y + 1, z) as u8)
+                    && random.next_int_bounded(100) == 0
+                {
+                    let xx = x as f32 + random.next_float();
+                    let yy = y as f32 + 1.0;
+                    let zz = z as f32 + random.next_float();
+                    self.add_particle("lava", xx, yy, zz, 0.0, 0.0, 0.0, 0);
+                }
+            }
+            // FurnaceTile::animateTick（仅 lit=62；random 参数为 animateRandom）
+            62 => {
+                let dir = self.get_data(x, y, z);
+                let fx = x as f32 + 0.5;
+                let fy = y as f32 + random.next_float() * 6.0 / 16.0;
+                let fz = z as f32 + 0.5;
+                let r = 0.52f32;
+                let ss = random.next_float() * 0.6 - 0.3;
+                let (px, pz) = match dir {
+                    4 => (fx - r, fz + ss),
+                    5 => (fx + r, fz + ss),
+                    2 => (fx + ss, fz - r),
+                    3 => (fx + ss, fz + r),
+                    _ => return,
+                };
+                self.add_particle("smoke", px, fy, pz, 0.0, 0.0, 0.0, 0);
+                self.add_particle("flame", px, fy, pz, 0.0, 0.0, 0.0, 0);
+            }
+            // ObsidianTile::animateTick（isGlowing：id 246）
+            246 => self.animate_poof_particles(x, y, z),
+            // RedStoneOreTile::animateTick（lit：id 74）
+            74 => self.animate_poof_particles(x, y, z),
+            _ => {}
+        }
+    }
+
+    /// 源 `ObsidianTile::poofParticles` / `RedStoneOreTile::poofParticles`（ObsidianTile.h:21-38、
+    /// RedStoneOreTile.h:73-90）：使用 `level->random`（非 animateRandom）抽 6 次，边界外 → `reddust`。
+    fn animate_poof_particles(&mut self, x: i32, y: i32, z: i32) {
+        let r = 1.0f32 / 16.0;
+        for i in 0..6 {
+            let mut xx = x as f32 + self.random.next_float();
+            let mut yy = y as f32 + self.random.next_float();
+            let mut zz = z as f32 + self.random.next_float();
+            if i == 0 && !self.is_solid_blocking_tile(x, y + 1, z) {
+                yy = y as f32 + 1.0 + r;
+            }
+            if i == 1 && !self.is_solid_blocking_tile(x, y - 1, z) {
+                yy = y as f32 - r;
+            }
+            if i == 2 && !self.is_solid_blocking_tile(x, y, z + 1) {
+                zz = z as f32 + 1.0 + r;
+            }
+            if i == 3 && !self.is_solid_blocking_tile(x, y, z - 1) {
+                zz = z as f32 - r;
+            }
+            if i == 4 && !self.is_solid_blocking_tile(x + 1, y, z) {
+                xx = x as f32 + 1.0 + r;
+            }
+            if i == 5 && !self.is_solid_blocking_tile(x - 1, y, z) {
+                xx = x as f32 - r;
+            }
+            if xx < x as f32
+                || xx > x as f32 + 1.0
+                || yy < 0.0
+                || yy > y as f32 + 1.0
+                || zz < z as f32
+                || zz > z as f32 + 1.0
+            {
+                self.add_particle("reddust", xx, yy, zz, 0.0, 0.0, 0.0, 0);
+            }
+        }
+    }
     /// 源 Level::updateSkyDarken / updateSkyBrightness（Level.cpp:1872-1879, 2200-2206）。
     pub fn update_sky_darken(&mut self) {
         let old = self.sky_darken;
@@ -2849,4 +2971,163 @@ impl ChestLevel for Level {
 
     /// 服务端 LevelListener::playSound 默认空（ServerSideNetworkHandler 未覆写）→ no-op。
     fn play_sound(&mut self, _name: &str) {}
+}
+
+#[cfg(test)]
+mod animate_tick_tests {
+    use super::*;
+    use crate::level_listener::LevelListener;
+    use std::sync::{Arc, Mutex};
+
+    type ParticleLog = Arc<Mutex<Vec<(String, f32, f32, f32)>>>;
+
+    struct Rec(ParticleLog);
+
+    impl LevelListener for Rec {
+        #[allow(clippy::too_many_arguments)]
+        fn add_particle(
+            &mut self,
+            name: &str,
+            x: f32,
+            y: f32,
+            z: f32,
+            _xa: f32,
+            _ya: f32,
+            _za: f32,
+            _data: i32,
+        ) {
+            self.0.lock().unwrap().push((name.to_string(), x, y, z));
+        }
+    }
+
+    fn with_rec() -> (Level, ParticleLog) {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        level.add_listener(Box::new(Rec(log.clone())));
+        (level, log)
+    }
+
+    fn take(log: &ParticleLog) -> Vec<(String, f32, f32, f32)> {
+        std::mem::take(&mut *log.lock().unwrap())
+    }
+
+    #[test]
+    fn torch_animate_tick_emits_smoke_and_flame_by_direction() {
+        let (mut level, log) = with_rec();
+        assert!(level.set_tile_and_data(4, 64, 4, 50, 1));
+        let _ = take(&log);
+        let mut r = Random::new(0);
+        level.animate_tile(4, 64, 4, 50, &mut r);
+        let exp = (4.5f32 - 0.27, 64.7f32 + 0.22, 4.5f32);
+        assert_eq!(
+            take(&log),
+            vec![
+                ("smoke".to_string(), exp.0, exp.1, exp.2),
+                ("flame".to_string(), exp.0, exp.1, exp.2),
+            ]
+        );
+        // data=5（默认分支）：x,y,z 中心
+        assert!(level.set_data(4, 64, 4, 5));
+        let _ = take(&log);
+        level.animate_tile(4, 64, 4, 50, &mut r);
+        assert_eq!(
+            take(&log),
+            vec![
+                ("smoke".to_string(), 4.5, 64.7, 4.5),
+                ("flame".to_string(), 4.5, 64.7, 4.5),
+            ]
+        );
+    }
+
+    #[test]
+    fn furnace_animate_tick_uses_animate_random_and_skips_unlit() {
+        let (mut level, log) = with_rec();
+        assert!(level.set_data(4, 64, 4, 4));
+        let _ = take(&log);
+        // 未点亮（61）/普通熔炉方向不匹配：无粒子且不消耗 random
+        let mut r0 = Random::new(7);
+        let mut r0c = Random::new(7);
+        level.animate_tile(4, 64, 4, 61, &mut r0);
+        assert!(take(&log).is_empty());
+        assert_eq!(r0.next_int(), r0c.next_int());
+        // 点亮（62）：fy = y + nextFloat()*6/16；ss = nextFloat()*0.6-0.3（dir=4 → x-r, z+ss）
+        let mut r = Random::new(7);
+        let mut expect = Random::new(7);
+        let fy = 64.0f32 + expect.next_float() * 6.0 / 16.0;
+        let ss = expect.next_float() * 0.6 - 0.3;
+        level.animate_tile(4, 64, 4, 62, &mut r);
+        assert_eq!(
+            take(&log),
+            vec![
+                ("smoke".to_string(), 4.5 - 0.52, fy, 4.5 + ss),
+                ("flame".to_string(), 4.5 - 0.52, fy, 4.5 + ss),
+            ]
+        );
+    }
+
+    #[test]
+    fn lava_animate_tick_requires_air_above_and_1_in_100_roll() {
+        let (mut level, log) = with_rec();
+        let mut triggered = false;
+        for seed in 0..300 {
+            let mut r = Random::new(seed);
+            let mut probe = Random::new(seed);
+            level.animate_tile(4, 64, 4, 10, &mut r);
+            let got = take(&log);
+            if probe.next_int_bounded(100) == 0 {
+                triggered = true;
+                assert_eq!(got.len(), 1);
+                assert_eq!(got[0].0, "lava");
+                assert_eq!((got[0].2), 65.0, "y + yy1(默认 1.0)");
+            } else {
+                assert!(got.is_empty());
+            }
+        }
+        assert!(triggered, "1/100 概率在 300 个种子内应命中");
+        // 上方为实体方块（石头）→ 无粒子（不消耗 nextInt(100)）
+        assert!(level.set_tile(4, 65, 4, 1));
+        let _ = take(&log);
+        let mut r = Random::new(0);
+        level.animate_tile(4, 64, 4, 10, &mut r);
+        assert!(take(&log).is_empty());
+    }
+
+    #[test]
+    fn glowing_obsidian_and_lit_redstone_ore_poof_reddust_using_level_random() {
+        let (mut level, log) = with_rec();
+        level.random = Random::new(5);
+        // 246 glowing obsidian：y=64 时 i=0,2,3,4,5 越界 → 5 个 reddust（i=1 为 yy=y-r 不满足 yy<0）
+        level.animate_tile(4, 64, 4, 246, &mut Random::new(0));
+        let got = take(&log);
+        assert_eq!(got.len(), 5, "源边界条件（yy<0 而非 yy<y）");
+        assert!(got.iter().all(|p| p.0 == "reddust"));
+        // 74 lit redstone ore 同理；49/73 非发光 → 无粒子
+        level.animate_tile(4, 64, 4, 74, &mut Random::new(0));
+        assert_eq!(take(&log).len(), 5);
+        level.animate_tile(4, 64, 4, 49, &mut Random::new(0));
+        level.animate_tile(4, 64, 4, 73, &mut Random::new(0));
+        assert!(take(&log).is_empty());
+    }
+
+    #[test]
+    fn animate_tick_scans_100_random_positions_and_dispatches_tiles() {
+        let (mut level, log) = with_rec();
+        // 填满区块 0..16 × y48..80 火把（覆盖采样范围 [-7,23] 在区块内的部分），确保命中
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 48..81 {
+                    level.set_tile_no_update(x, y, z, 50);
+                }
+            }
+        }
+        let _ = take(&log);
+        level.random = Random::new(123);
+        level.animate_tick(8, 64, 8);
+        let got = take(&log);
+        assert!(!got.is_empty());
+        assert_eq!(got.len() % 2, 0, "每命中一个火把输出 smoke+flame");
+        assert!(got.iter().any(|p| p.0 == "smoke"));
+        assert!(got.iter().any(|p| p.0 == "flame"));
+    }
 }

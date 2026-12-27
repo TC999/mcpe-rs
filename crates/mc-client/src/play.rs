@@ -35,6 +35,8 @@ use std::time::Instant;
 pub const TICKS_PER_SECOND: f64 = 20.0;
 /// 视距（区块半径）。
 pub const VIEW_CHUNKS: i32 = 4;
+/// 每列区块的 16³ y 子块数（源 `LevelRenderer::yChunks = 128 / 16 = 8`；PORT-NET-144）。
+pub const CHUNK_SECTIONS: i32 = 8;
 /// 玩家眼高（源 Player::getHeadHeight）。
 pub const EYE_HEIGHT: f32 = 1.62;
 
@@ -209,9 +211,11 @@ impl ChunkLevel for WorldRender<'_> {
     }
 }
 
-/// 一个已上传的区块网格。
+/// 一个已上传的 16×16×16 子区块网格（源 `client/renderer/Chunk` 16³ RenderChunk；PORT-NET-144）。
 pub struct ChunkMeshEntry {
     pub cx: i32,
+    /// y 子块索引（0..8；源 `Chunk::y = cy*16`）。
+    pub cy: i32,
     pub cz: i32,
     pub mesh: ChunkMesh,
     pub buffers: Option<mc_render::gpu::MeshBuffers>,
@@ -2313,7 +2317,7 @@ impl Game {
         }
     }
 
-    /// 构建视距内所有区块网格（源 LevelRenderer 的脏区块重建）。
+    /// 构建视距内所有区块的 16³ 子块网格（源 LevelRenderer 的 8 个 y 子块 `Chunk`；PORT-NET-144）。
     pub fn build_chunk_meshes(&self, pcx: i32, pcz: i32) -> Vec<ChunkMeshEntry> {
         let mut out = Vec::new();
         let render = WorldRender { level: &self.level };
@@ -2322,13 +2326,16 @@ impl Game {
                 if !self.level.has_chunk(cx, cz) {
                     continue;
                 }
-                let mesh = rebuild_chunk(&render, (cx * 16, 0, cz * 16), (16, 128, 16));
-                out.push(ChunkMeshEntry {
-                    cx,
-                    cz,
-                    mesh,
-                    buffers: None,
-                });
+                for cy in 0..CHUNK_SECTIONS {
+                    let mesh = rebuild_chunk(&render, (cx * 16, cy * 16, cz * 16), (16, 16, 16));
+                    out.push(ChunkMeshEntry {
+                        cx,
+                        cy,
+                        cz,
+                        mesh,
+                        buffers: None,
+                    });
+                }
             }
         }
         out
@@ -2337,27 +2344,32 @@ impl Game {
 
 /// 联机窗口的区块网格构建（PORT-NET-121）：按玩家所在区块构建视距内已加载区块
 /// （源 `LevelRenderer` 只对已加载区块重建网格；`WorldRender` 复用共享渲染适配）。
-/// 单个已加载区块的网格构建（源 `LevelRenderer` 的单个脏 RenderChunk 重建，PORT-NET-130）。
-pub fn build_chunk_mesh(level: &Level, cx: i32, cz: i32) -> Option<ChunkMeshEntry> {
+/// 单个已加载区块的 8 个 16³ 子块网格（源 `LevelRenderer` 的 `Chunk`（16³）重建，PORT-NET-130/144）。
+pub fn build_chunk_mesh(level: &Level, cx: i32, cz: i32) -> Option<Vec<ChunkMeshEntry>> {
     if !level.has_chunk(cx, cz) {
         return None;
     }
     let render = WorldRender { level };
-    let mesh = rebuild_chunk(&render, (cx * 16, 0, cz * 16), (16, 128, 16));
-    Some(ChunkMeshEntry {
-        cx,
-        cz,
-        mesh,
-        buffers: None,
-    })
+    let mut out = Vec::with_capacity(CHUNK_SECTIONS as usize);
+    for cy in 0..CHUNK_SECTIONS {
+        let mesh = rebuild_chunk(&render, (cx * 16, cy * 16, cz * 16), (16, 16, 16));
+        out.push(ChunkMeshEntry {
+            cx,
+            cy,
+            cz,
+            mesh,
+            buffers: None,
+        });
+    }
+    Some(out)
 }
 
 pub fn build_remote_meshes(level: &Level, pcx: i32, pcz: i32) -> Vec<ChunkMeshEntry> {
     let mut out = Vec::new();
     for cx in (pcx - VIEW_CHUNKS)..=(pcx + VIEW_CHUNKS) {
         for cz in (pcz - VIEW_CHUNKS)..=(pcz + VIEW_CHUNKS) {
-            if let Some(entry) = build_chunk_mesh(level, cx, cz) {
-                out.push(entry);
+            if let Some(entries) = build_chunk_mesh(level, cx, cz) {
+                out.extend(entries);
             }
         }
     }
@@ -2776,17 +2788,10 @@ impl PlayApp {
                     select_dirty_chunk_rebuilds(&self.pending_dirty_chunks, pcx, pcz, px, py, pz);
                 self.pending_dirty_chunks = pending;
                 for (cx, cz) in selected {
-                    match build_chunk_mesh(&self.game.level, cx, cz) {
-                        Some(entry) => {
-                            if let Some(slot) =
-                                self.meshes.iter_mut().find(|m| m.cx == cx && m.cz == cz)
-                            {
-                                *slot = entry;
-                            } else {
-                                self.meshes.push(entry);
-                            }
-                        }
-                        None => self.meshes.retain(|m| !(m.cx == cx && m.cz == cz)),
+                    // 源 `Chunk`（16³ 子块）重建：Rust 按列脏标记重建该列全部 8 个子块（PORT-NET-144；列级脏差异登记）。
+                    self.meshes.retain(|m| !(m.cx == cx && m.cz == cz));
+                    if let Some(entries) = build_chunk_mesh(&self.game.level, cx, cz) {
+                        self.meshes.extend(entries);
                     }
                     if !self.rebuilt_chunks.contains(&(cx, cz)) {
                         self.rebuilt_chunks.push((cx, cz));
@@ -2802,8 +2807,9 @@ impl PlayApp {
 
     fn sort_render_meshes(&mut self) {
         let e = &self.game.player().mob.entity;
-        let chunks: Vec<(i32, i32)> = self.meshes.iter().map(|m| (m.cx, m.cz)).collect();
-        let order = sort_chunk_order(&chunks, e.x, e.y, e.z);
+        let sections: Vec<(i32, i32, i32)> =
+            self.meshes.iter().map(|m| (m.cx, m.cy, m.cz)).collect();
+        let order = sort_section_order(&sections, e.x, e.y, e.z);
         if order.len() < 2 {
             return;
         }
@@ -2813,7 +2819,7 @@ impl PlayApp {
             .collect();
         let mut new = Vec::with_capacity(old.len());
         for i in order {
-            new.push(old[i].take().expect("sort_chunk_order is a permutation"));
+            new.push(old[i].take().expect("sort_section_order is a permutation"));
         }
         self.meshes = new;
     }
@@ -2964,6 +2970,43 @@ pub fn select_dirty_chunk_rebuilds(
     }
     (selected, pending)
 }
+
+/// 源 `LevelRenderer::render` 的 `resortChunks` + `DistanceChunkSorter`（16³ 子块粒度；PORT-NET-144）：
+/// 子块中心 `(cx*16+8, cy*16+8, cz*16+8)`；`SortChunk.y = cy*16`（`distance_less` 对 `d>32² && y<64` 的子块 ×10）；
+/// 平局保持输入顺序（源 `std::sort` 平局未定义，差异登记）。返回渲染顺序下标。
+pub fn sort_section_order(sections: &[(i32, i32, i32)], px: f32, py: f32, pz: f32) -> Vec<usize> {
+    use crate::chunk_sorter::{distance_less, SortChunk};
+    let keys: Vec<SortChunk> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, &(cx, cy, cz))| {
+            let xm = (cx * 16 + 8) as f32;
+            let ym = (cy * 16 + 8) as f32;
+            let zm = (cz * 16 + 8) as f32;
+            let dx = px - xm;
+            let dy = py - ym;
+            let dz = pz - zm;
+            SortChunk {
+                id: i as i32,
+                visible: true,
+                y: cy * 16,
+                distance_sqr: dx * dx + dy * dy + dz * dz,
+            }
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..sections.len()).collect();
+    order.sort_by(|&a, &b| {
+        if distance_less(&keys[a], &keys[b]) {
+            std::cmp::Ordering::Less
+        } else if distance_less(&keys[b], &keys[a]) {
+            std::cmp::Ordering::Greater
+        } else {
+            a.cmp(&b)
+        }
+    });
+    order
+}
+
 /// 纹理名 → 静态字符串（运行期纹理集的名字全部来自 `textures::name` 常量）。
 fn texture_name_static(name: &str) -> &'static str {
     for cand in [
@@ -3153,9 +3196,15 @@ mod remote_mesh_tests {
         level.ensure_chunk(0, 0);
         level.set_tile(1, 10, 1, 1);
         let meshes = build_remote_meshes(&level, 0, 0);
-        assert_eq!(meshes.len(), 1);
-        assert_eq!((meshes[0].cx, meshes[0].cz), (0, 0));
-        assert!(meshes[0].buffers.is_none());
+        assert_eq!(meshes.len(), 8, "每列 8 个 16³ y 子块（PORT-NET-144）");
+        assert_eq!(
+            meshes
+                .iter()
+                .map(|m| (m.cx, m.cy, m.cz))
+                .collect::<Vec<_>>(),
+            (0..8).map(|cy| (0, cy, 0)).collect::<Vec<_>>()
+        );
+        assert!(meshes.iter().all(|m| m.buffers.is_none()));
     }
 
     #[test]
@@ -3163,9 +3212,47 @@ mod remote_mesh_tests {
         let mut level = Level::new();
         assert!(build_chunk_mesh(&level, 0, 0).is_none());
         level.ensure_chunk(0, 0);
-        let entry = build_chunk_mesh(&level, 0, 0).expect("loaded chunk mesh");
-        assert_eq!((entry.cx, entry.cz), (0, 0));
-        assert!(entry.buffers.is_none());
+        let entries = build_chunk_mesh(&level, 0, 0).expect("loaded chunk meshes");
+        assert_eq!(entries.len(), 8);
+        assert_eq!((entries[0].cx, entries[0].cy, entries[0].cz), (0, 0, 0));
+        assert!(entries.iter().all(|m| m.buffers.is_none()));
+    }
+
+    #[test]
+    fn chunk_mesh_split_into_16_cubed_sections() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile(1, 70, 1, 1));
+        let entries = build_chunk_mesh(&level, 0, 0).expect("loaded");
+        let non_empty: Vec<i32> = entries
+            .iter()
+            .filter(|e| !e.mesh.all_empty())
+            .map(|e| e.cy)
+            .collect();
+        assert_eq!(non_empty, vec![4], "y=70 → cy=4（64..80）子块");
+        assert!(level.set_tile(2, 10, 2, 1));
+        let entries = build_chunk_mesh(&level, 0, 0).unwrap();
+        let non_empty: Vec<i32> = entries
+            .iter()
+            .filter(|e| !e.mesh.all_empty())
+            .map(|e| e.cy)
+            .collect();
+        assert_eq!(non_empty, vec![0, 4], "y=10 → cy=0 与 y=70 → cy=4");
+    }
+
+    #[test]
+    fn render_sections_sorted_by_3d_distance_with_low_section_penalty() {
+        // player (8,70,8)：cy4 中心 y=72（d=4 近）；cy0 中心 y=8（d=3844 > 32² 且 y=0<64 → ×10）→ cy4 先
+        assert_eq!(
+            sort_section_order(&[(0, 0, 0), (0, 4, 0)], 8.0, 70.0, 8.0),
+            vec![1, 0]
+        );
+        // 同一列 dx=50：cy0（y=0<64，d=6344→×10）vs cy7（y=112，d=5000 无罚）→ cy7 先
+        assert_eq!(
+            sort_section_order(&[(3, 0, 0), (3, 7, 0)], 6.0, 70.0, 8.0),
+            vec![1, 0],
+            "低子块（y<64）远处 ×10 惩罚"
+        );
     }
     #[test]
     fn remote_game_syncs_level_and_ticks_after_start_game() {

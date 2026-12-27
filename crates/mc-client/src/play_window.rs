@@ -88,7 +88,8 @@ pub struct WindowApp {
     app: PlayApp,
     ctx: Option<SurfaceContext>,
     renderer: Option<Renderer>,
-    uploaded: Vec<(i32, i32, MeshBuffers)>,
+    /// 已上传的 16³ 子块 GPU 缓冲 `(cx, cy, cz, buffers)`（PORT-NET-144）。
+    uploaded: Vec<(i32, i32, i32, MeshBuffers)>,
     pending_close: bool,
     /// 音频后端（源 `SoundEngine` 的平台播放层；ADR-006 / PORT-PLAT-001）。
     audio: Option<mc_platform::audio::AudioBackend>,
@@ -369,31 +370,32 @@ impl WindowApp {
             self.uploaded.clear();
             for e in &self.app.meshes {
                 let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
-                self.uploaded.push((e.cx, e.cz, buffers));
+                self.uploaded.push((e.cx, e.cy, e.cz, buffers));
             }
             return;
         }
         let changed = std::mem::take(&mut self.app.rebuilt_chunks);
         for (cx, cz) in changed {
-            self.uploaded.retain(|(x, z, _)| !(*x == cx && *z == cz));
-            if let Some(e) = self.app.meshes.iter().find(|m| m.cx == cx && m.cz == cz) {
+            // 列级脏标记 → 重传该列全部 8 个 16³ 子块（PORT-NET-144）。
+            self.uploaded.retain(|(x, _, z, _)| !(*x == cx && *z == cz));
+            for e in self.app.meshes.iter().filter(|m| m.cx == cx && m.cz == cz) {
                 let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
-                self.uploaded.push((cx, cz, buffers));
+                self.uploaded.push((e.cx, e.cy, e.cz, buffers));
             }
         }
-        // 源 `LevelRenderer::renderChunks` 按 `sortedChunks` 顺序绘制（PORT-NET-140）：
-        // `uploaded` 重排为 `app.meshes` 的距离排序顺序（缓冲按 `(cx,cz)` 复用，缺失才上传）。
+        // 源 `LevelRenderer::renderChunks` 按 `sortedChunks` 顺序绘制（PORT-NET-140/144）：
+        // `uploaded` 重排为 `app.meshes` 的距离排序顺序（缓冲按 `(cx,cy,cz)` 复用，缺失才上传）。
         let mut ordered = Vec::with_capacity(self.app.meshes.len());
         for e in &self.app.meshes {
             if let Some(pos) = self
                 .uploaded
                 .iter()
-                .position(|(x, z, _)| *x == e.cx && *z == e.cz)
+                .position(|(x, y, z, _)| *x == e.cx && *y == e.cy && *z == e.cz)
             {
                 ordered.push(self.uploaded.remove(pos));
             } else {
                 let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
-                ordered.push((e.cx, e.cz, buffers));
+                ordered.push((e.cx, e.cy, e.cz, buffers));
             }
         }
         self.uploaded = ordered;
@@ -503,7 +505,7 @@ impl WindowApp {
                         _ => &renderer.pipeline.opaque,
                     };
                     pass.set_pipeline(pipeline);
-                    for (_, _, buffers) in &self.uploaded {
+                    for (_, _, _, buffers) in &self.uploaded {
                         if let Some((buf, _len)) = &buffers.layers[layer] {
                             if buffers.layer_vertices[layer] == 0 {
                                 continue;

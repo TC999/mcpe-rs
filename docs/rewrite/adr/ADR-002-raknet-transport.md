@@ -452,3 +452,13 @@ animateTick 环境粒子（torch/water 随机消耗/lava/furnace/glowing obsidia
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：RenderChunk 16³ y 子块粒度重构（当前 16×128 列 + 列中心距离近似）/ 重建时间预算 1/100s / 粒子渲染期尺寸演化（既有简化）。
+
+### 阶段 4c 后续-27 验证（PORT-NET-144）
+
+RenderChunk 拆分为 16³ y 子块（每列 8 子块；窗口上传键 `(cx,cy,cz)`；子块 3D 距离排序）与粒子渲染期尺寸演化（Smoke/Flame/Lava/RedDust）。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **88/88**（+2）；`s1_play` 25/25；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：脏标记/重建预算仍列级（源子块级 ±1）；源 1/100s 重建时间预算与 visible 提前退出未建模；粒子尺寸/名称/行为其余登记项（见 PORT-NET-143/144 卡）。

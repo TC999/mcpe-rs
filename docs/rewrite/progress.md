@@ -2733,3 +2733,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | animateRandom 固定种子 0（源时间播种）；客户端粒子名仅 animateTick 产物（smoke/largesmoke/flame/lava/reddust）；粒子渲染尺寸演化沿用既有简化；重建预算无 1/100s 时间限与 visible 提前退出；区块粒度 16×128 列（16³ 子块未重构，距离用列中心近似）；isChatting 源恒 false 等价、StartGame 前渲染 134 已处理（归档） |
 | 后续 | RenderChunk 16³ y 子块粒度重构（登记为剩余差异，需跨 mc-render/mc-client 窗口上传键改造） |
+
+---
+
+## M5 证据（PORT-NET-144 · ADR-002 阶段 4c 后续-27：RenderChunk 16³ y 子块与粒子渲染期尺寸演化）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-27：`RenderChunk` 16³ y 子块（8 子块/列、子块上传键 `(cx,cy,cz)`、3D 子块距离排序）+ 粒子渲染期尺寸演化（Smoke/Flame/Lava/RedDust） |
+| 实现 | `play.rs`：`CHUNK_SECTIONS`、`ChunkMeshEntry.cy`、`build_chunk_meshes`/`build_chunk_mesh`/`build_remote_meshes` 子块化、脏列重建 8 子块、`sort_section_order`、`sort_render_meshes`；`play_window.rs`：`uploaded` 4 元组与全量/增量上传；`particle.rs`：`Particle::render` 按 kind 计算尺寸；`s1_play.rs` 视距上限 ×8 |
+| 测试 | `mc-client --lib` **88/88**（+2 子块/排序测试；2 项更新）；`s1_play` 25/25；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | 脏标记/重建预算仍列级（源子块级 ±1）；无 1/100s 时间预算与 visible 提前退出；空子块也上传；粒子尺寸仅四类；animateRandom 种子 0；Lava tick smoke；非 animateTick 粒子名未实现 |
+| 后续 | 以上登记差异（列级→子块级脏标记/预算改造、时间预算、其余粒子名/尺寸/行为） |

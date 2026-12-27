@@ -355,9 +355,13 @@ fn mutation_eye_height_is_1_62() {
 fn mutation_view_distance_bounds_mesh_count() {
     let game = fresh_game();
     let meshes = game.build_chunk_meshes(0, 0);
-    let max =
-        ((mc_client::play::VIEW_CHUNKS * 2 + 1) * (mc_client::play::VIEW_CHUNKS * 2 + 1)) as usize;
-    assert!(meshes.len() <= max, "网格数不超过视距范围");
+    let max = ((mc_client::play::VIEW_CHUNKS * 2 + 1) * (mc_client::play::VIEW_CHUNKS * 2 + 1))
+        as usize
+        * mc_client::play::CHUNK_SECTIONS as usize;
+    assert!(
+        meshes.len() <= max,
+        "网格数不超过视距范围（每列 8 个 16³ 子块）"
+    );
 }
 
 #[test]

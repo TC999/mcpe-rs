@@ -391,13 +391,31 @@ impl Particle {
             ParticleKind::Terrain => terrain_uv(self.tex, self.uo, self.vo),
             _ => base_uv(self.tex),
         };
+        // 源各粒子子类 render 内的尺寸演化（PORT-NET-144）：
+        // Smoke/RedDust：`size = oSize * clamp((age+a)/lifetime*32, 0, 1)`；
+        // Flame：`oSize * (1 - s*s*0.5)`；Lava：`oSize * (1 - s*s)`（s=(age+a)/lifetime）。
+        let size = match self.kind {
+            ParticleKind::Smoke | ParticleKind::RedDust => {
+                let l = (((self.age as f32 + a) / self.lifetime as f32) * 32.0).clamp(0.0, 1.0);
+                self.o_size * l
+            }
+            ParticleKind::Flame => {
+                let s = (self.age as f32 + a) / self.lifetime as f32;
+                self.o_size * (1.0 - s * s * 0.5)
+            }
+            ParticleKind::Lava => {
+                let s = (self.age as f32 + a) / self.lifetime as f32;
+                self.o_size * (1.0 - s * s)
+            }
+            _ => self.size,
+        };
         particle_quad(
             t,
             cam,
             a,
             (self.x, self.y, self.z),
             (self.xo, self.yo, self.zo),
-            self.size,
+            size,
             (self.r_col * br, self.g_col * br, self.b_col * br),
             (u0, v0, u1, v1),
         )

@@ -264,6 +264,8 @@ pub struct Game {
     remote_last_handler_messages: Vec<String>,
     /// 待重建网格的具体区块（PORT-NET-130：源 LevelRenderer 脏区块）。
     remote_dirty_chunks: Vec<(i32, i32)>,
+    /// 源 `Minecraft::missTime`（PORT-NET-132）：左键未命中且非创造 → 10 tick 冷却（逐 tick 递减）。
+    pub miss_time: i32,
 }
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
@@ -343,6 +345,7 @@ impl Game {
             remote_gui_messages: Vec::new(),
             remote_last_handler_messages: Vec::new(),
             remote_dirty_chunks: Vec::new(),
+            miss_time: 0,
         }
     }
 
@@ -395,6 +398,7 @@ impl Game {
             remote_gui_messages: Vec::new(),
             remote_last_handler_messages: Vec::new(),
             remote_dirty_chunks: Vec::new(),
+            miss_time: 0,
         }
     }
 
@@ -496,6 +500,11 @@ impl Game {
     /// 取走待重建网格的脏区块（源 LevelRenderer 的脏 RenderChunk 消费，PORT-NET-130）。
     pub fn take_dirty_chunks(&mut self) -> Vec<(i32, i32)> {
         std::mem::take(&mut self.remote_dirty_chunks)
+    }
+
+    /// 联机会话已收到 StartGame 并同步客户端 Level（源 `minecraft->level` 非 NULL；PORT-NET-132）。
+    pub fn is_remote_synced(&self) -> bool {
+        self.remote.is_some() && self.remote_synced
     }
 
     /// 单机：`geometry_dirty` 触发全量重建（既有路径）；联机：由 `Level.client_tile_changes` 记录到按区块脏标记。
@@ -665,6 +674,10 @@ impl Game {
 
     /// 本地输入/预测/UI 侧（单机与联机共用）：鼠标转头、输入移动、破坏进度、粒子/声音/快捷栏 tick。
     fn tick_local_controls(&mut self) {
+        // 源 `Minecraft::tick`（Minecraft.cpp:509）：`if (missTime > 0) missTime--;`。
+        if self.miss_time > 0 {
+            self.miss_time -= 1;
+        }
         // 源 tickInput：鼠标转头（sensitivity 0.5 → 曲线同 GameRenderer::render）
         let ss = 0.5f32 * 0.6 + 0.2;
         let sens = ss * ss * ss * 8.0;
@@ -1052,12 +1065,19 @@ impl Game {
             InputEvent::MouseButton { button, pressed } => {
                 match *button {
                     0 => {
+                        // 源 `handleBuildAction`（Minecraft.cpp:953-957）：REMOVE 且 `missTime > 0` → 直接返回。
+                        if *pressed && self.miss_time > 0 {
+                            return true;
+                        }
                         self.mouse_left = *pressed;
                         if *pressed {
                             self.start_destroy();
                             // 源 `handleMouseAction`（Minecraft.cpp:931-937）：左键命中方块 → `player->swing()`。
                             if self.hit.is_some() {
                                 self.swing_local();
+                            } else if !self.game_mode.creative {
+                                // 源 :963-966：未命中且非创造 → `missTime = 10`（Minecraft.cpp:965）。
+                                self.miss_time = 10;
                             }
                         } else {
                             survival_stop_destroy(&mut self.level);
@@ -1413,6 +1433,10 @@ impl PlayApp {
     /// `width`/`height` 是**物理像素**的窗口尺寸（源 `minecraft->width/height`）；
     /// HUD 内部再乘 `InvGuiScale` 得到 GUI 坐标。传 0 会让所有坐标退化到原点。
     pub fn hud_batches(&self, width: i32, height: i32) -> Vec<crate::hud_render::HudBatch> {
+        // 源 StartGame 之前无 level/player（窗口仍在 ProgressScreen）；联机未同步时不显示占位玩家 HUD（PORT-NET-132）。
+        if self.game.remote.is_some() && !self.game.is_remote_synced() {
+            return Vec::new();
+        }
         let game = &self.game;
         let p = game.player();
         let inv = &p.inventory;
@@ -1774,6 +1798,47 @@ mod remote_mesh_tests {
             game.level.time, 1,
             "联机 tick 走客户端 MultiPlayerLevel::tick"
         );
+    }
+
+    #[test]
+    fn remote_miss_time_set_and_decrements() {
+        use mc_net::net_event_callback::NetEventCallback;
+        use mc_net::packet::StartGamePacket;
+
+        let session = MultiplayerSession::connect("127.0.0.1", 1, 2002, "Steve")
+            .expect("connection attempt should start");
+        let mut game = Game::new_remote(session);
+        assert!(!game.is_remote_synced(), "StartGame 前未同步");
+        // Survival StartGame ↓ 使 game_mode.creative=false（非创造未命中才置 missTime）。
+        let pkt = StartGamePacket {
+            level_seed: 1234,
+            level_generator_version: 0,
+            game_type: 1,
+            entity_id: 50,
+            x: 4.0,
+            y: 66.0,
+            z: 5.0,
+        };
+        game.remote
+            .as_mut()
+            .unwrap()
+            .client
+            .handle_start_game(0, &pkt);
+        game.tick_network();
+        assert!(game.is_remote_synced(), "StartGame 后已同步");
+        assert!(game.hit.is_none());
+        game.handle_input(&mc_platform::window::InputEvent::MouseButton {
+            button: 0,
+            pressed: true,
+        });
+        assert_eq!(game.miss_time, 10, "未命中且非创造 → missTime=10");
+        game.handle_input(&mc_platform::window::InputEvent::MouseButton {
+            button: 0,
+            pressed: true,
+        });
+        assert_eq!(game.miss_time, 10, "missTime>0 时左键直接返回");
+        game.tick();
+        assert_eq!(game.miss_time, 9, "每 tick missTime--");
     }
 
     #[test]

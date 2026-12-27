@@ -532,3 +532,13 @@ cullStep 节流（`section_linear_index` 环索引 + `!visible || ((i+cull_step)
 - `python tools/golden/verify.py`（files=203）通过。
 
 剩余差异：遮挡查询（occlusion_visible/occlusionCheck）未建模；`updateDirtyChunks` 的 `toAdd` 插入/清除算法近似；cull 仅 `level_generated` 调用；Slab 其他 aux/TilePlanter 纹理；时间预算 Instant 近似；`getTimeMs()` 基准（见 PORT-NET-151 卡）。
+
+### 阶段 4c 后续-35 验证（PORT-NET-152）
+
+`updateDirtyChunks` 快速路径的选择/重建精确复刻：`toAdd[3]` 插入（源 `index--`/`index>0` 边界）、near 按 DirtyChunkSorter 排序逆序重建、压缩顺序、`!visible && i != count-1` 提前退出（清空项挂起）、时间预算 break 语义。
+
+- `cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿：`mc-client --lib` **98/98**（`dirty_selection_matches_source_toadd_insertion_and_compaction`）；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client -p mc-world -p mc-net --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+剩余差异：DirtyChunkSorter 的 id 平局以 dirty 下标近似；`chunkWatch` 用 Instant 近似（源 getTimeMs 毫秒）；`visible` 取现有 mesh（遮挡查询/occlusionCheck 未建模）；`getTimeMs()` 基准（见 PORT-NET-152 卡）。

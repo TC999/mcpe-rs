@@ -2837,3 +2837,16 @@
 | 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
 | 差异 | 遮挡查询（occlusion_visible/occlusionCheck）未建模；`toAdd` 插入与 NULL 清除范围近似；cull 仅 level_generated 调用；Slab 其他 aux/TilePlanter 纹理；时间预算 Instant 近似；getTimeMs 基准 |
 | 后续 | 遮挡查询/occlusionCheck（可选渲染特性）、`toAdd` 精确复刻、其他 TileItem aux 映射、时间预算精确计时（可选） |
+
+---
+
+## M5 证据（PORT-NET-152 · ADR-002 阶段 4c 后续-35：updateDirtyChunks 选择/重建精确复刻）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 阶段 4c 后续-35：`updateDirtyChunks` 快速路径 `toAdd[3]` 插入算法（含源 `index--`/`index>0` 边界）、near 排序、压缩顺序、重建顺序（near 逆序 + toAdd 2→0）、`!visible && i != count-1` 提前退出（清空项挂起）、时间预算 break 语义 |
+| 实现 | `play.rs`：`DirtyChunkSelection`、`select_dirty_chunks_source`、`PlayApp::update` 重建段重写、测试替换 |
+| 测试 | `mc-client --lib` **98/98**（`dirty_selection_matches_source_toadd_insertion_and_compaction`）；`cargo test -j 2 -p mc-client -p mc-world -p mc-net` 全绿 |
+| 构建 | `cargo fmt --all -- --check`、`cargo clippy` 通过；`python tools/golden/verify.py`（files=203）通过 |
+| 差异 | DirtyChunkSorter id 平局以 dirty 下标近似；chunkWatch Instant 近似；visible 取现有 mesh（无遮挡查询）；getTimeMs 基准；TilePlanter icon=27 已核对（无代码）；Slab aux 仅 0 |
+| 后续 | 遮挡查询/occlusionCheck（可选渲染特性）、id 平局精确化（若需要）、其余既有登记 |

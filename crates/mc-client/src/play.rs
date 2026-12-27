@@ -2866,33 +2866,43 @@ impl PlayApp {
         } else {
             self.pending_dirty_chunks.extend(dirty_chunks);
             if !self.pending_dirty_chunks.is_empty() {
-                // 源 `LevelRenderer::updateDirtyChunks` 快速路径（PORT-NET-143/145）：16³ 子块粒度；
-                // 近子块全重建；远子块最近 3 个且受 `chunkWatch` 1/100s 时间预算限制，其余挂起。
+                // 源 `LevelRenderer::updateDirtyChunks` 快速路径（LevelRenderer.cpp:593-749；PORT-NET-143/145/152）：
+                // 选择段源等价（toAdd[3] 插入 + near 排序 + 压缩）；重建段：nearChunks 逆序全部；toAdd 索引 2→0，
+                // 时间预算（chunkWatch 1/100s）与 visible 提前退出（!visible && i != count-1 → 清除 toAdd[i]/toAdd[0]）。
                 let e = &self.game.player().mob.entity;
                 let (px, py, pz) = (e.x, e.y, e.z);
-                let (near, far, mut pending) =
-                    select_dirty_chunk_rebuilds(&self.pending_dirty_chunks, pcx, pcz, px, py, pz);
+                let sel =
+                    select_dirty_chunks_source(&self.pending_dirty_chunks, pcx, pcz, px, py, pz);
+                let mut pending = sel.remaining;
                 // 源 `Stopwatch chunkWatch; chunkWatch.start();` 在 near 重建之前（LevelRenderer.cpp:675-677）。
                 let start = Instant::now();
-                for (cx, cy, cz) in near {
+                for &(cx, cy, cz) in sel.near.iter().rev() {
                     self.rebuild_dirty_section(cx, cy, cz);
                 }
-                for (i, &(cx, cy, cz)) in far.iter().enumerate() {
+                for i in (0..3).rev() {
+                    let Some((cx, cy, cz)) = sel.to_add[i] else {
+                        continue;
+                    };
                     if start.elapsed() >= std::time::Duration::from_millis(10) {
-                        // 源 `ttt >= MaxFrameTime` → break（未重建的远子块留在 dirtyChunks）。
-                        pending.extend(far[i..].iter().copied());
+                        // 源 `ttt >= MaxFrameTime` → break；非空 toAdd 在压缩中已被移除 → 未重建项不再保留（源行为，差异登记）。
                         break;
                     }
-                    // 源 `updateDirtyChunks`：`if (!chunk->visible && i != count-1) { ... break; }`；
-                    // Rust：首个远任务允许不可见，其后遇到不可见子块终止本轮远重建（剩余留待后续帧）；可见性取现有 mesh（默认 true）。
                     let visible = self
                         .meshes
                         .iter()
                         .find(|m| m.cx == cx && m.cy == cy && m.cz == cz)
                         .map(|m| m.visible)
                         .unwrap_or(true);
-                    if !visible && i > 0 {
-                        pending.extend(far[i..].iter().copied());
+                    if !visible && i != 2 {
+                        // 源 `toAdd[i] = NULL; toAdd[0] = NULL; break;`：被清空项留在 dirtyChunks（挂起）。
+                        pending.push((cx, cy, cz));
+                        if i != 0 {
+                            if let Some(t) = sel.to_add[0] {
+                                if sel.to_add[i] != Some(t) {
+                                    pending.push(t);
+                                }
+                            }
+                        }
                         break;
                     }
                     self.rebuild_dirty_section(cx, cy, cz);
@@ -3072,57 +3082,102 @@ pub fn section_distance_sqr(cx: i32, cy: i32, cz: i32, px: f32, py: f32, pz: f32
     dx * dx + dy * dy + dz * dz
 }
 
-/// 源 `LevelRenderer::updateDirtyChunks`（LevelRenderer.cpp:593-749，`slow=false` 快速路径；PORT-NET-143/145）：
-/// - 视野外（`|cx-pcx|>VIEW_CHUNKS || |cz-pcz|>VIEW_CHUNKS`）或非法 cy 丢弃；
-/// - `distanceToSqr <= 32²` 的近脏子块全部本轮重建（按距离排序后逆序，源 :680-688）；
-/// - 远的按距离取最近 3 个（`count=3`，源 :623-671），其余留在 `pending` 待后续帧；
-///
-/// 返回 `(nearest_all, far_selected, pending)`。
-///
-/// 差异登记：`visible` 字段（遮挡/视锥剔除）未建模（源 `!chunk->visible && i != count-1` 提前退出不可达）；
-/// DirtyChunkSorter 的 id 平局项以稳定距离排序近似；源 `chunkWatch` 1/100s 时间预算由 `PlayApp::update` 施加。
-pub type DirtyRebuildSelection = (
-    Vec<ChunkSectionKey>,
-    Vec<ChunkSectionKey>,
-    Vec<ChunkSectionKey>,
-);
-pub fn select_dirty_chunk_rebuilds(
+/// 源 `LevelRenderer::updateDirtyChunks` 快速路径的选择段（LevelRenderer.cpp:623-671、:717-745；PORT-NET-152）：
+/// - 视野外（`|cx-pcx|>VIEW_CHUNKS || |cz-pcz|>VIEW_CHUNKS`）或非法 cy 丢弃（既有 Rust 行为）；
+/// - `distanceToSqr > 32²` 的远子块按源 `toAdd[3]` 插入算法（含源 `index--`/`index > 0` 边界；未插入者留在 remaining）；
+/// - `distanceToSqr <= 32²` 的近子块进 `near`（源 nearChunks），按 `DirtyChunkSorter`（`dirty_less`；visible 恒 true，id 取 dirty 原下标）排序；
+/// - 非空 `toAdd` 项从 remaining 移除（源 :721-741 压缩），其余保持原顺序。
+pub struct DirtyChunkSelection {
+    pub near: Vec<ChunkSectionKey>,
+    pub to_add: [Option<ChunkSectionKey>; 3],
+    pub remaining: Vec<ChunkSectionKey>,
+}
+pub fn select_dirty_chunks_source(
     dirty: &[ChunkSectionKey],
     pcx: i32,
     pcz: i32,
     px: f32,
     py: f32,
     pz: f32,
-) -> DirtyRebuildSelection {
-    let mut near: Vec<(f32, ChunkSectionKey)> = Vec::new();
-    let mut far: Vec<(f32, ChunkSectionKey)> = Vec::new();
-    for &s @ (cx, cy, cz) in dirty {
-        if (cx - pcx).abs() > VIEW_CHUNKS
-            || (cz - pcz).abs() > VIEW_CHUNKS
-            || !(0..CHUNK_SECTIONS).contains(&cy)
+) -> DirtyChunkSelection {
+    use crate::chunk_sorter::{dirty_less, SortChunk};
+    let count = 3usize;
+    let key = |s: ChunkSectionKey, id: i32| -> SortChunk {
+        SortChunk {
+            id,
+            visible: true,
+            y: s.1 * 16,
+            distance_sqr: section_distance_sqr(s.0, s.1, s.2, px, py, pz),
+        }
+    };
+    let mut near: Vec<(ChunkSectionKey, i32)> = Vec::new();
+    let mut to_add: [Option<(ChunkSectionKey, i32)>; 3] = [None; 3];
+    let mut dropped = vec![false; dirty.len()];
+    for (i, &chunk) in dirty.iter().enumerate() {
+        if (chunk.0 - pcx).abs() > VIEW_CHUNKS
+            || (chunk.2 - pcz).abs() > VIEW_CHUNKS
+            || !(0..CHUNK_SECTIONS).contains(&chunk.1)
         {
+            dropped[i] = true;
             continue;
         }
-        let d = section_distance_sqr(cx, cy, cz, px, py, pz);
+        let d = section_distance_sqr(chunk.0, chunk.1, chunk.2, px, py, pz);
         if d > 1024.0 {
-            far.push((d, s));
-        } else {
-            near.push((d, s));
+            // 源 `toAdd` 插入（LevelRenderer.cpp:635-656）
+            let mut index = 0usize;
+            while index < count {
+                if let Some((t, tid)) = to_add[index] {
+                    if !dirty_less(&key(t, tid), &key(chunk, i as i32)) {
+                        break;
+                    }
+                }
+                index += 1;
+            }
+            let index = index as i32 - 1;
+            if index > 0 {
+                let mut x = index;
+                loop {
+                    x -= 1;
+                    if x == 0 {
+                        break;
+                    }
+                    to_add[(x - 1) as usize] = to_add[x as usize];
+                }
+                to_add[index as usize] = Some((chunk, i as i32));
+            }
+            continue;
         }
+        dropped[i] = true;
+        near.push((chunk, i as i32));
     }
-    near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    far.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let near_sel: Vec<ChunkSectionKey> = near.into_iter().rev().map(|(_, s)| s).collect();
-    let mut far_sel: Vec<ChunkSectionKey> = Vec::new();
-    let mut pending: Vec<ChunkSectionKey> = Vec::new();
-    for (i, (_, s)) in far.into_iter().enumerate() {
-        if i < 3 {
-            far_sel.push(s);
+    near.sort_by(|a, b| {
+        if dirty_less(&key(a.0, a.1), &key(b.0, b.1)) {
+            std::cmp::Ordering::Less
         } else {
-            pending.push(s);
+            std::cmp::Ordering::Greater
         }
+    });
+    let near: Vec<ChunkSectionKey> = near.into_iter().map(|(s, _)| s).collect();
+    let to_add_keys: [Option<ChunkSectionKey>; 3] = [
+        to_add[0].map(|(s, _)| s),
+        to_add[1].map(|(s, _)| s),
+        to_add[2].map(|(s, _)| s),
+    ];
+    let mut remaining = Vec::new();
+    for (i, &chunk) in dirty.iter().enumerate() {
+        if dropped[i] {
+            continue;
+        }
+        if to_add_keys.iter().flatten().any(|&t| t == chunk) {
+            continue;
+        }
+        remaining.push(chunk);
     }
-    (near_sel, far_sel, pending)
+    DirtyChunkSelection {
+        near,
+        to_add: to_add_keys,
+        remaining,
+    }
 }
 
 /// 源 `LevelRenderer::render` 的 `resortChunks` + `DistanceChunkSorter`（16³ 子块粒度；PORT-NET-144）：
@@ -4018,7 +4073,7 @@ mod remote_mesh_tests {
     }
 
     #[test]
-    fn dirty_section_rebuild_budget_selects_near_and_three_far() {
+    fn dirty_selection_matches_source_toadd_insertion_and_compaction() {
         // 玩家 (40,70,8)，pcx=2,pcz=0；cy=4 中心 y=72 → dy=-2
         let dirty = vec![
             (0, 4, 0),
@@ -4029,17 +4084,19 @@ mod remote_mesh_tests {
             (8, 4, 0),
             (0, 0, 0),
         ];
-        let (near, far, pending) = select_dirty_chunk_rebuilds(&dirty, 2, 0, 40.0, 70.0, 8.0);
-        assert_eq!(near, vec![(2, 4, 0)], "近子块 d=4 <= 1024");
+        let sel = select_dirty_chunks_source(&dirty, 2, 0, 40.0, 70.0, 8.0);
+        assert_eq!(sel.near, vec![(2, 4, 0)], "近子块 d=4 <= 1024");
+        // 源 toAdd[3] 插入算法（LevelRenderer.cpp:635-656）：
+        // (0,4,0) d1028 → toAdd[2]；(4,4,0) d1028 → toAdd[1]；(5,4,0)/(6,4,0)/(0,0,0) 因 dirty_less 阻断未插入
         assert_eq!(
-            far,
-            vec![(0, 4, 0), (4, 4, 0), (5, 4, 0)],
-            "最近 3 个远子块（d=1028,1028,2308）；视野外 (8,4,0) 丢弃"
+            sel.to_add,
+            [None, Some((4, 4, 0)), Some((0, 4, 0))],
+            "源 toAdd 插入边界（index--/index>0）逐行复刻"
         );
         assert_eq!(
-            pending,
-            vec![(6, 4, 0), (0, 0, 0)],
-            "超出每帧 3 个预算 → 挂起（d=4100, 4868）"
+            sel.remaining,
+            vec![(5, 4, 0), (6, 4, 0), (0, 0, 0)],
+            "未插入 toAdd 的远子块保留原顺序（源压缩 :721-741）；视野外 (8,4,0) 丢弃"
         );
         assert!(section_distance_sqr(2, 4, 0, 40.0, 70.0, 8.0) <= 1024.0);
         assert!(section_distance_sqr(6, 4, 0, 40.0, 70.0, 8.0) > 1024.0);

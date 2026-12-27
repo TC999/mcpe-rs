@@ -42,8 +42,10 @@ pub struct ClientState {
     pub event_random: Random,
     pub unable_to_connect: bool,
     pub disconnected: bool,
-    /// 世界数据有变化（StartGame/ChunkData/UpdateBlock/Explode 等），窗口网格需重建（PORT-NET-122）。
+    /// 世界数据有变化（StartGame 等全量重建），窗口网格需重建（PORT-NET-122）。
     pub level_dirty: bool,
+    /// 需重建网格的具体区块（源 `LevelRenderer` 的 tileChanged → RenderChunk 脏标记，PORT-NET-130）。
+    pub dirty_chunks: Vec<(i32, i32)>,
 }
 
 impl ClientState {
@@ -60,6 +62,24 @@ impl ClientState {
             unable_to_connect: false,
             disconnected: false,
             level_dirty: false,
+            dirty_chunks: Vec::new(),
+        }
+    }
+
+    /// 标记区块脏（去重）供窗口增量重建网格。
+    fn mark_chunk_dirty(&mut self, cx: i32, cz: i32) {
+        if !self.dirty_chunks.contains(&(cx, cz)) {
+            self.dirty_chunks.push((cx, cz));
+        }
+    }
+
+    /// 源 `LevelRenderer::tileChanged(x,y,z)`（LevelRenderer.cpp:871-874）：`setDirty(x-1, y-1, z-1, x+1, y+1, z+1)`，
+    /// 方块边界上的变更会覆盖相邻区块的网格重建。
+    fn mark_block_dirty(&mut self, x: i32, _y: i32, z: i32) {
+        for cx in ((x - 1) >> 4)..=((x + 1) >> 4) {
+            for cz in ((z - 1) >> 4)..=((z + 1) >> 4) {
+                self.mark_chunk_dirty(cx, cz);
+            }
         }
     }
 }
@@ -124,7 +144,13 @@ impl NetEventCallback for ClientState {
         };
         self.handler
             .handle_chunk_data(packet, level, &mut self.sink);
-        self.level_dirty = true;
+        // 源 `handle(ChunkDataPacket*)` 末尾 `level->setTilesDirty(x0..x1, y0..y1, z0..z1)`（ClientSideNetworkHandler.cpp:557-561）
+        // → `LevelRenderer::setDirty(x0-1..x1+1)`（LevelRenderer.cpp:877-880）：用 3×3 邻域覆盖（边界列更新会脏到相邻区块）。
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                self.mark_chunk_dirty(packet.x + dx, packet.z + dz);
+            }
+        }
     }
 
     /// 源 `handle(UpdateBlockPacket*)`（:403-428）：已加载直接 setTileAndData，否则缓冲。
@@ -132,8 +158,14 @@ impl NetEventCallback for ClientState {
         let Some(level) = self.level.as_mut() else {
             return;
         };
+        let loaded = self.handler.is_chunk_loaded(packet.x >> 4, packet.z >> 4);
         self.handler.handle_update_block(packet, level);
-        self.level_dirty = true;
+        if loaded {
+            self.mark_block_dirty(packet.x, packet.y as i32, packet.z);
+        } else {
+            // 未加载区块的更新进入 bufferedBlockUpdates，全部加载后回放（可能跨区块）→ 全量重建。
+            self.level_dirty = true;
+        }
     }
 
     /// 源 `handle(SetTimePacket*)`（:179-186）。
@@ -264,7 +296,10 @@ impl NetEventCallback for ClientState {
             return;
         };
         self.handler.handle_explode(Some(level), packet);
-        self.level_dirty = true;
+        self.mark_block_dirty(packet.x as i32, packet.y as i32, packet.z as i32);
+        for tp in &packet.to_blow {
+            self.mark_block_dirty(tp.x, tp.y, tp.z);
+        }
     }
 
     /// 源 `handle(TileEventPacket*)`（:447-450）。

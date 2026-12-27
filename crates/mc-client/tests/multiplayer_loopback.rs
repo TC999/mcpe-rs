@@ -672,6 +672,10 @@ fn remote_game_sends_move_equipment_remove_and_use_item_packets() {
     }
     assert_eq!(game.level.seed, 1234);
     assert_eq!(game.level.chunks.len(), 256);
+    // ChunkData 逐块标记脏区块（源 LevelRenderer tileChanged → RenderChunk，PORT-NET-130）。
+    let dirty = game.take_dirty_chunks();
+    assert!(dirty.contains(&(0, 0)), "ChunkData 标记 chunk (0,0) 脏");
+    assert!(dirty.contains(&(15, 15)), "ChunkData 标记 chunk (15,15) 脏");
     assert!(!server.state.move_players.is_empty(), "MovePlayer sent");
     // 位置/旋转变化 → MovePlayer（y - heightOffset；实体 id=50）
     for _ in 0..10 {

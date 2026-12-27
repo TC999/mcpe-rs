@@ -262,6 +262,8 @@ pub struct Game {
     remote_gui_messages: Vec<(String, i32)>,
     /// 上次同步时的 handler.messages 快照（用于检测新消息）。
     remote_last_handler_messages: Vec<String>,
+    /// 待重建网格的具体区块（PORT-NET-130：源 LevelRenderer 脏区块）。
+    remote_dirty_chunks: Vec<(i32, i32)>,
 }
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
@@ -340,6 +342,7 @@ impl Game {
             remote_sent_item_data: 0,
             remote_gui_messages: Vec::new(),
             remote_last_handler_messages: Vec::new(),
+            remote_dirty_chunks: Vec::new(),
         }
     }
 
@@ -391,6 +394,7 @@ impl Game {
             remote_sent_item_data: 0,
             remote_gui_messages: Vec::new(),
             remote_last_handler_messages: Vec::new(),
+            remote_dirty_chunks: Vec::new(),
         }
     }
 
@@ -476,7 +480,20 @@ impl Game {
         if session.client.level_dirty {
             session.client.level_dirty = false;
             self.geometry_dirty = true;
+            session.client.dirty_chunks.clear();
+            self.remote_dirty_chunks.clear();
+        } else {
+            for c in session.client.dirty_chunks.drain(..) {
+                if !self.remote_dirty_chunks.contains(&c) {
+                    self.remote_dirty_chunks.push(c);
+                }
+            }
         }
+    }
+
+    /// 取走待重建网格的脏区块（源 LevelRenderer 的脏 RenderChunk 消费，PORT-NET-130）。
+    pub fn take_dirty_chunks(&mut self) -> Vec<(i32, i32)> {
+        std::mem::take(&mut self.remote_dirty_chunks)
     }
 
     /// 窗口联机的一个 20Hz tick：本地输入/预测 + 会话世界 tick（`tickEntities` + `MultiPlayerLevel::tick`）。
@@ -1065,21 +1082,28 @@ impl Game {
 
 /// 联机窗口的区块网格构建（PORT-NET-121）：按玩家所在区块构建视距内已加载区块
 /// （源 `LevelRenderer` 只对已加载区块重建网格；`WorldRender` 复用共享渲染适配）。
+/// 单个已加载区块的网格构建（源 `LevelRenderer` 的单个脏 RenderChunk 重建，PORT-NET-130）。
+pub fn build_chunk_mesh(level: &Level, cx: i32, cz: i32) -> Option<ChunkMeshEntry> {
+    if !level.has_chunk(cx, cz) {
+        return None;
+    }
+    let render = WorldRender { level };
+    let mesh = rebuild_chunk(&render, (cx * 16, 0, cz * 16), (16, 128, 16));
+    Some(ChunkMeshEntry {
+        cx,
+        cz,
+        mesh,
+        buffers: None,
+    })
+}
+
 pub fn build_remote_meshes(level: &Level, pcx: i32, pcz: i32) -> Vec<ChunkMeshEntry> {
     let mut out = Vec::new();
-    let render = WorldRender { level };
     for cx in (pcx - VIEW_CHUNKS)..=(pcx + VIEW_CHUNKS) {
         for cz in (pcz - VIEW_CHUNKS)..=(pcz + VIEW_CHUNKS) {
-            if !level.has_chunk(cx, cz) {
-                continue;
+            if let Some(entry) = build_chunk_mesh(level, cx, cz) {
+                out.push(entry);
             }
-            let mesh = rebuild_chunk(&render, (cx * 16, 0, cz * 16), (16, 128, 16));
-            out.push(ChunkMeshEntry {
-                cx,
-                cz,
-                mesh,
-                buffers: None,
-            });
         }
     }
     out
@@ -1454,11 +1478,32 @@ impl PlayApp {
         let pcx = mc_core::mth::floor(p.mob.entity.x) >> 4;
         let pcz = mc_core::mth::floor(p.mob.entity.z) >> 4;
         let moved_chunk = self.last_chunk != Some((pcx, pcz));
+        let dirty_chunks = self.game.take_dirty_chunks();
         if self.dirty || self.game.geometry_dirty || moved_chunk {
             self.game.geometry_dirty = false;
             self.dirty = false;
             self.last_chunk = Some((pcx, pcz));
             self.meshes = self.game.build_chunk_meshes(pcx, pcz);
+            self.rebuilt = true;
+        } else if !dirty_chunks.is_empty() {
+            // 源 `LevelRenderer`：`tileChanged` 只把对应 RenderChunk 标脏并重建（PORT-NET-130）。
+            for (cx, cz) in dirty_chunks {
+                if (cx - pcx).abs() > VIEW_CHUNKS || (cz - pcz).abs() > VIEW_CHUNKS {
+                    continue;
+                }
+                match build_chunk_mesh(&self.game.level, cx, cz) {
+                    Some(entry) => {
+                        if let Some(slot) =
+                            self.meshes.iter_mut().find(|m| m.cx == cx && m.cz == cz)
+                        {
+                            *slot = entry;
+                        } else {
+                            self.meshes.push(entry);
+                        }
+                    }
+                    None => self.meshes.retain(|m| !(m.cx == cx && m.cz == cz)),
+                }
+            }
             self.rebuilt = true;
         }
     }
@@ -1656,6 +1701,15 @@ mod remote_mesh_tests {
         assert!(meshes[0].buffers.is_none());
     }
 
+    #[test]
+    fn build_chunk_mesh_returns_only_loaded_chunk() {
+        let mut level = Level::new();
+        assert!(build_chunk_mesh(&level, 0, 0).is_none());
+        level.ensure_chunk(0, 0);
+        let entry = build_chunk_mesh(&level, 0, 0).expect("loaded chunk mesh");
+        assert_eq!((entry.cx, entry.cz), (0, 0));
+        assert!(entry.buffers.is_none());
+    }
     #[test]
     fn remote_game_syncs_level_and_ticks_after_start_game() {
         use mc_net::net_event_callback::NetEventCallback;

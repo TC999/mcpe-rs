@@ -4,7 +4,7 @@
 //! 本模块负责 GPU 与窗口的生命周期；游戏逻辑全在 play::PlayApp。
 
 use crate::multiplayer::MultiplayerSession;
-use crate::play::{ortho_matrix, Camera, ChunkMeshEntry, PlayApp, Renderer};
+use crate::play::{ortho_matrix, Camera, PlayApp, Renderer};
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
 use mc_render::transform::mul;
@@ -105,17 +105,29 @@ impl WindowApp {
         }
     }
 
+    /// 上传/更新 GPU 区块缓冲（PORT-NET-133）：全量重建时清空重传；否则只重传 `rebuilt_chunks`。
     fn upload_meshes(&mut self) {
         let Some(ctx) = &self.ctx else {
             return;
         };
-        self.uploaded.clear();
-        let entries: Vec<ChunkMeshEntry> = std::mem::take(&mut self.app.meshes);
-        for e in &entries {
-            let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
-            self.uploaded.push((e.cx, e.cz, buffers));
+        if self.app.full_rebuild {
+            self.app.full_rebuild = false;
+            self.app.rebuilt_chunks.clear();
+            self.uploaded.clear();
+            for e in &self.app.meshes {
+                let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+                self.uploaded.push((e.cx, e.cz, buffers));
+            }
+            return;
         }
-        self.app.meshes = entries;
+        let changed = std::mem::take(&mut self.app.rebuilt_chunks);
+        for (cx, cz) in changed {
+            self.uploaded.retain(|(x, z, _)| !(*x == cx && *z == cz));
+            if let Some(e) = self.app.meshes.iter().find(|m| m.cx == cx && m.cz == cz) {
+                let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+                self.uploaded.push((cx, cz, buffers));
+            }
+        }
     }
 
     fn render_frame(&mut self, window: &Arc<Window>) {

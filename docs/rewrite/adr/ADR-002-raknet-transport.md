@@ -116,6 +116,7 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
      - **4c-follow-13（PORT-NET-130，已完成）**：网格按脏区块增量重建（`ClientState.dirty_chunks` 3×3/±1 邻域标记；`PlayApp::update` 仅重建脏区块；`build_chunk_mesh`）；
      - **4c-follow-14（PORT-NET-131，已完成）**：本地预测方块变更按区块脏粒度（`Level.client_tile_changes` 队列；`Game::mark_local_geometry_dirty`/`drain_local_tile_changes`；单机仍 geometry_dirty 全量）；
      - **4c-follow-15（PORT-NET-132，已完成）**：`missTime` 冷却（未命中非创造置 10、冷却期左键拦截、逐 tick 递减）+ StartGame 前占位 HUD 隐藏（`is_remote_synced`）；
+     - **4c-follow-16（PORT-NET-133，已完成）**：窗口 GPU 区块缓冲增量上传（`PlayApp.rebuilt_chunks/full_rebuild`；`WindowApp::upload_meshes` 全量/局部替换/移除）；
 
 ## 后果
 
@@ -359,6 +360,13 @@ M5 前 10 张卡（PORT-NET-001..010）已完成：
 ### 阶段 4c 后续-15 验证（PORT-NET-132）
 
 - `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **63/63**（+1 `remote_miss_time_set_and_decrements`）、
+  `multiplayer_loopback` 12/12；
+- `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
+- `python tools/golden/verify.py`（files=203）通过。
+
+### 阶段 4c 后续-16 验证（PORT-NET-133）
+
+- `cargo test -j 2 -p mc-client` 全绿：`mc-client --lib` **64/64**（+1 `playapp_full_rebuild_sets_upload_plan`）、
   `multiplayer_loopback` 12/12；
 - `cargo fmt --all -- --check`、`cargo clippy -p mc-client --all-targets --all-features -- -D warnings` 通过；
 - `python tools/golden/verify.py`（files=203）通过。

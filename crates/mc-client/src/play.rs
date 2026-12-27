@@ -1361,6 +1361,10 @@ pub struct PlayApp {
     pub i18n: crate::i18n::I18n,
     /// 粒子渲染的相机基向量（每帧按插值位置重算）。
     pub particle_cam: crate::particle_render::ParticleCamera,
+    /// 本帧增量重建的区块（PORT-NET-133：窗口只重新上传这些区块的 GPU 缓冲）。
+    pub rebuilt_chunks: Vec<(i32, i32)>,
+    /// 本帧是否为全量重建（清空 GPU 上传缓存后全量上传）。
+    pub full_rebuild: bool,
 }
 
 impl PlayApp {
@@ -1399,6 +1403,8 @@ impl PlayApp {
             font,
             i18n,
             particle_cam: crate::particle_render::ParticleCamera::new(0.0, 0.0, 0.0, 0.0, 0.0),
+            rebuilt_chunks: Vec::new(),
+            full_rebuild: false,
         }
     }
 
@@ -1535,6 +1541,8 @@ impl PlayApp {
             self.last_chunk = Some((pcx, pcz));
             self.meshes = self.game.build_chunk_meshes(pcx, pcz);
             self.rebuilt = true;
+            self.full_rebuild = true;
+            self.rebuilt_chunks.clear();
         } else if !dirty_chunks.is_empty() {
             // 源 `LevelRenderer`：`tileChanged` 只把对应 RenderChunk 标脏并重建（PORT-NET-130）。
             for (cx, cz) in dirty_chunks {
@@ -1552,6 +1560,9 @@ impl PlayApp {
                         }
                     }
                     None => self.meshes.retain(|m| !(m.cx == cx && m.cz == cz)),
+                }
+                if !self.rebuilt_chunks.contains(&(cx, cz)) {
+                    self.rebuilt_chunks.push((cx, cz));
                 }
             }
             self.rebuilt = true;
@@ -1929,5 +1940,15 @@ mod remote_mesh_tests {
             dirty.contains(&(0, 0)),
             "local set_tile should mark chunk dirty: {dirty:?}"
         );
+    }
+
+    #[test]
+    fn playapp_full_rebuild_sets_upload_plan() {
+        let session = MultiplayerSession::connect("127.0.0.1", 1, 2002, "Steve")
+            .expect("connection attempt should start");
+        let mut app = PlayApp::new_remote(session);
+        app.update();
+        assert!(app.full_rebuild, "首帧全量重建 → 窗口全量上传");
+        assert!(app.rebuilt_chunks.is_empty());
     }
 }

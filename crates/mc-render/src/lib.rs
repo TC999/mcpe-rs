@@ -8,6 +8,7 @@ pub mod frustum;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod model;
+pub mod model_bake;
 pub mod occlusion;
 pub mod sky_clouds;
 pub mod tesselator;

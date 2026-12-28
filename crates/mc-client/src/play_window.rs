@@ -569,6 +569,12 @@ impl WindowApp {
         } else {
             Vec::new()
         };
+        // 源 `LevelRenderer::renderEntities`（`LevelRenderer.cpp:911-963`）：地形之后画实体。
+        let entity_batches = if level_generated {
+            self.app.entity_batches()
+        } else {
+            Vec::new()
+        };
         let mvp = if level_generated {
             let cam: Camera = self.app.camera();
             let aspect =
@@ -689,6 +695,18 @@ impl WindowApp {
                             pass.draw(0..buffers.layer_vertices[layer] as u32, 0..1);
                         }
                     }
+                }
+                // 源 `GameRenderer.cpp:314-315`：地形之后 `renderEntities`（ALPHA_TEST 开）。
+                // 实体顶点已烘焙到世界空间，直接复用同一 MVP 与深度缓冲。
+                for batch in &entity_batches {
+                    if batch.verts.is_empty() {
+                        continue;
+                    }
+                    let (buf, len) = ctx.gpu.upload_vertices(&batch.verts);
+                    pass.set_pipeline(&renderer.pipeline.alpha_test);
+                    pass.set_bind_group(0, renderer.world_bind_group_for(batch.texture), &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..(len / 24) as u32, 0..1);
                 }
             }
         }

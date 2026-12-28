@@ -40,6 +40,18 @@ pub mod name {
     pub const DEFAULT_WORLD: &str = "gui/default_world.png";
     /// 纯色填充用的 1x1 白纹理（源关闭 GL_TEXTURE_2D 的 `fill`/纯色 quad 的等价物，PORT-NET-134）。
     pub const WHITE: &str = "white";
+    // ---- 生物贴图（源 `Mob::getTexture()` 的 `mob/*.png`；PORT-CLIENT-127）----
+    pub const MOB_CHAR: &str = "mob/char.png";
+    pub const MOB_CHICKEN: &str = "mob/chicken.png";
+    pub const MOB_COW: &str = "mob/cow.png";
+    pub const MOB_CREEPER: &str = "mob/creeper.png";
+    pub const MOB_PIG: &str = "mob/pig.png";
+    pub const MOB_PIGZOMBIE: &str = "mob/pigzombie.png";
+    pub const MOB_SHEEP: &str = "mob/sheep.png";
+    pub const MOB_SHEEP_FUR: &str = "mob/sheep_fur.png";
+    pub const MOB_SKELETON: &str = "mob/skeleton.png";
+    pub const MOB_SPIDER: &str = "mob/spider.png";
+    pub const MOB_ZOMBIE: &str = "mob/zombie.png";
 }
 
 /// 源 `blit` 的像素→UV 换算（`GuiComponent.cpp:31-32`）：固定 1/256。
@@ -88,6 +100,24 @@ impl Textures {
             ("images/gui/default_world.png", name::DEFAULT_WORLD, 64),
         ] {
             let atlas = load_png(rel).unwrap_or_else(|| transparent(size, size));
+            t.insert(key, atlas);
+        }
+        // 生物贴图（源 `Mob::getTexture()`；实体渲染按名字绑定）。
+        // 缺图回退 64×32 全透明：模型 UV 是 64/32 表空间，尺寸需保持比例。
+        for (rel, key) in [
+            ("images/mob/char.png", name::MOB_CHAR),
+            ("images/mob/chicken.png", name::MOB_CHICKEN),
+            ("images/mob/cow.png", name::MOB_COW),
+            ("images/mob/creeper.png", name::MOB_CREEPER),
+            ("images/mob/pig.png", name::MOB_PIG),
+            ("images/mob/pigzombie.png", name::MOB_PIGZOMBIE),
+            ("images/mob/sheep.png", name::MOB_SHEEP),
+            ("images/mob/sheep_fur.png", name::MOB_SHEEP_FUR),
+            ("images/mob/skeleton.png", name::MOB_SKELETON),
+            ("images/mob/spider.png", name::MOB_SPIDER),
+            ("images/mob/zombie.png", name::MOB_ZOMBIE),
+        ] {
+            let atlas = load_png(rel).unwrap_or_else(|| transparent(64, 32));
             t.insert(key, atlas);
         }
         // 1x1 白纹理：屏幕 UI 的无纹理纯色填充（源 `glDisable(GL_TEXTURE_2D)`）
@@ -191,11 +221,24 @@ mod tests {
             name::TITLE,
             // 选世界屏列表预览图（`WorldSelectionList::commit` 的 `gui/default_world.png`；PORT-CLIENT-126）。
             name::DEFAULT_WORLD,
+            // 生物贴图（源 `Mob::getTexture()`；PORT-CLIENT-127）。
+            name::MOB_CHAR,
+            name::MOB_CHICKEN,
+            name::MOB_COW,
+            name::MOB_CREEPER,
+            name::MOB_PIG,
+            name::MOB_PIGZOMBIE,
+            name::MOB_SHEEP,
+            name::MOB_SHEEP_FUR,
+            name::MOB_SKELETON,
+            name::MOB_SPIDER,
+            name::MOB_ZOMBIE,
         ] {
             assert!(t.get(key).is_some(), "缺少纹理 {key}");
         }
         assert!(t.get(name::WHITE).is_some());
-        assert_eq!(t.len(), 11);
+        // 10 张运行期 + 1 张白纹理 + 11 张生物贴图
+        assert_eq!(t.len(), 22);
     }
 
     #[test]

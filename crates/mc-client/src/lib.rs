@@ -30,6 +30,7 @@ pub mod day_cycle;
 pub mod death_screen;
 pub mod door_item;
 pub mod door_render;
+pub mod entity_batch;
 pub mod entity_collect;
 pub mod entity_env;
 pub mod entity_flags;

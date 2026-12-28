@@ -2861,6 +2861,11 @@ impl PlayApp {
             .render(&self.particle_cam, self.clock.alpha(), &world)
     }
 
+    /// 实体渲染批次（源 `LevelRenderer::renderEntities`）：mob → 世界空间顶点，按纹理分组。
+    pub fn entity_batches(&self) -> Vec<crate::entity_batch::EntityBatch> {
+        crate::entity_batch::build_mob_batches(&self.game.level, self.clock.alpha())
+    }
+
     /// 每帧推进：tick + 按需重建网格。
     ///
     /// 源 LevelRenderer 只在区块脏（方块变化）或玩家跨区块时才重建网格；
@@ -3354,6 +3359,17 @@ fn texture_name_static(name: &str) -> &'static str {
         crate::textures::name::FONT,
         crate::textures::name::TITLE,
         crate::textures::name::WHITE,
+        crate::textures::name::MOB_CHAR,
+        crate::textures::name::MOB_CHICKEN,
+        crate::textures::name::MOB_COW,
+        crate::textures::name::MOB_CREEPER,
+        crate::textures::name::MOB_PIG,
+        crate::textures::name::MOB_PIGZOMBIE,
+        crate::textures::name::MOB_SHEEP,
+        crate::textures::name::MOB_SHEEP_FUR,
+        crate::textures::name::MOB_SKELETON,
+        crate::textures::name::MOB_SPIDER,
+        crate::textures::name::MOB_ZOMBIE,
     ] {
         if cand == name {
             return cand;
@@ -3420,6 +3436,8 @@ pub struct Renderer {
     pub height: u32,
     /// HUD/粒子批次用的每纹理绑定组（源 `loadAndBindTexture` 的 GPU 等价物）。
     pub hud_bind_groups: Vec<(&'static str, wgpu::BindGroup)>,
+    /// 3D 通道（实体批次）用的每纹理绑定组：与地形共用同一管线，只换纹理。
+    pub world_bind_groups: Vec<(&'static str, wgpu::BindGroup)>,
 }
 
 impl Renderer {
@@ -3465,6 +3483,16 @@ impl Renderer {
                 )
             })
             .collect();
+        // 3D 通道（实体）绑定组：源 `MobRenderer::bindTexture(mob->getTexture())`。
+        let world_bind_groups: Vec<(&'static str, wgpu::BindGroup)> = textures
+            .iter()
+            .map(|(name, atlas)| {
+                (
+                    texture_name_static(name),
+                    ctx.create_bind_group_with_atlas(&pipeline, atlas),
+                )
+            })
+            .collect();
         let depth = create_depth(ctx, width, height);
         let bind_group =
             ctx.create_bind_group(&pipeline, &pipeline.texture_view, &pipeline.sampler);
@@ -3482,6 +3510,7 @@ impl Renderer {
             width,
             height,
             hud_bind_groups,
+            world_bind_groups,
         }
     }
 
@@ -3492,6 +3521,15 @@ impl Renderer {
             .find(|(n, _)| *n == name)
             .map(|(_, g)| g)
             .unwrap_or(&self.hud_bind_group)
+    }
+
+    /// 按纹理名取 3D 通道绑定组（实体批次的 `bindTexture`）；未知名字回退地形。
+    pub fn world_bind_group_for(&self, name: &str) -> &wgpu::BindGroup {
+        self.world_bind_groups
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, g)| g)
+            .unwrap_or(&self.bind_group)
     }
 
     pub fn resize(&mut self, ctx: &GpuContext, width: u32, height: u32) {

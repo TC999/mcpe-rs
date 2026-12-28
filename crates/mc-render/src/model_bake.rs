@@ -52,3 +52,19 @@ pub fn bake_parts(
         bake_part(part, id, scale, stack, out);
     }
 }
+
+/// 顶点色调色：源固定管线里 `glColor4f` 与顶点色数组相乘（GL_MODULATE）。
+///
+/// 顶点色为 ABGR 打包，分通道乘 `tint`（0..1 浮点）后 clamp 到 `[0,255]` 再截断，
+/// 口径与 `Tesselator::color(float)`（`Tesselator.cpp:177-185`）一致。
+pub fn modulate_color(tint: [f32; 4], c: u32) -> u32 {
+    let ch = |shift: u32, t: f32| -> u32 {
+        let v = ((c >> shift) & 0xff) as f32 * t;
+        v.clamp(0.0, 255.0) as u32
+    };
+    let r = ch(0, tint[0]);
+    let g = ch(8, tint[1]);
+    let b = ch(16, tint[2]);
+    let a = ch(24, tint[3]);
+    (a << 24) | (b << 16) | (g << 8) | r
+}

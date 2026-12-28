@@ -56,6 +56,7 @@ fn main() {
         "images/gui/items.png",
         "images/gui/gui_blocks.png",
         "images/gui/background.png",
+        "images/gui/title.png",
         "images/gui/touchgui.png",
         "font/default.png",
         "lang/en_US.lang",

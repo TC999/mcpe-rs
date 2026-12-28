@@ -138,6 +138,49 @@ impl GpuContext {
             layer_vertices: vertices,
         }
     }
+
+    /// 源 `Chunk::render`（`Chunk.cpp:66`）的 `glTranslatef(x, y, z)`：
+    /// `Chunk::rebuild` 已用 `offset(-x,-y,-z)` 把顶点归一化为区块**局部坐标**
+    /// （`chunk_mesh.rs` 的对拍语义），而渲染管线共用一套世界 MVP，
+    /// 所以上传 GPU 前必须把区块原点加回顶点。`upload_chunk_mesh` 保留局部语义。
+    pub fn upload_chunk_mesh_at(
+        &self,
+        mesh: &crate::chunk_mesh::ChunkMesh,
+        origin: (f32, f32, f32),
+    ) -> MeshBuffers {
+        use crate::chunk_mesh::MeshLayer;
+        let mut buffers = [None, None, None];
+        let mut vertices = [0u64; 3];
+        for (i, layer) in [MeshLayer::Opaque, MeshLayer::AlphaTest, MeshLayer::Blend]
+            .iter()
+            .enumerate()
+        {
+            let layer_verts = translate_vertices(mesh.layer(*layer), origin);
+            let (buf, len) = self.upload_vertices(&layer_verts);
+            vertices[i] = len / 24;
+            buffers[i] = Some((buf, len));
+        }
+        MeshBuffers {
+            layers: buffers,
+            layer_vertices: vertices,
+        }
+    }
+}
+
+/// 把区块局部坐标顶点平移到世界坐标（源 `Chunk::render` 的 `glTranslatef`）。
+pub fn translate_vertices(
+    verts: &[crate::tesselator::Vertex],
+    origin: (f32, f32, f32),
+) -> Vec<crate::tesselator::Vertex> {
+    verts
+        .iter()
+        .map(|v| crate::tesselator::Vertex {
+            x: v.x + origin.0,
+            y: v.y + origin.1,
+            z: v.z + origin.2,
+            ..*v
+        })
+        .collect()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

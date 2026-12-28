@@ -108,11 +108,17 @@ pub struct WindowApp {
     prepare: Option<LevelPrepare>,
     /// 存档目录（源 `ExternalFileLevelStorage` 的世界目录；`--world <dir>`；PORT-NET-138）。
     save_dir: Option<String>,
+    /// 单机世界种子（Start Game 后启动 prepareLevel 用）。
+    seed: i64,
+    /// 当前无世界（源 `level == NULL`）：标题/加入菜单期间只跑屏幕 tick，不 tick 占位 Level。
+    no_level: bool,
 }
 
 impl WindowApp {
     pub fn new(seed: i64) -> Self {
-        Self::from_play_app(PlayApp::new(seed))
+        let mut app = Self::from_play_app(PlayApp::new(seed));
+        app.seed = seed;
+        app
     }
 
     /// 以已构造的 `PlayApp`（单机或联机 `PlayApp::new_remote`）创建窗口应用。
@@ -132,6 +138,8 @@ impl WindowApp {
             cursor: (0.0, 0.0),
             prepare: None,
             save_dir: None,
+            seed: 12345,
+            no_level: false,
         }
     }
 
@@ -151,6 +159,19 @@ impl WindowApp {
         progress.progress = 0;
         app.screen = Some(WindowScreen::Progress(progress));
         app.prepare = Some(LevelPrepare::start(seed, crate::play::VIEW_CHUNKS));
+        app
+    }
+
+    /// 启动标题界面（源 `NinecraftApp.cpp:112`：`screenChooser.setScreen(SCREEN_STARTMENU)`）。
+    ///
+    /// 无世界（源 `level == NULL`）→ 只渲染 StartMenuScreen；点击 Start Game 后才线程化生成世界。
+    pub fn new_title(seed: i64) -> Self {
+        let mut app = Self::from_play_app(PlayApp::new_placeholder());
+        app.seed = seed;
+        app.no_level = true;
+        let (w, h) = app.mc_size();
+        let ui = StartMenuUi::new(w, h, &app.app.font);
+        app.screen = Some(WindowScreen::StartMenu(ui));
         app
     }
 
@@ -207,6 +228,7 @@ impl WindowApp {
                 self.prepare = None;
                 // 源 `_levelGenerated`（Minecraft.cpp:1337-1384）+ ProgressScreen::render 的 isLevelGenerated→setScreen(NULL)
                 self.app = PlayApp::new_prepared(level, seed);
+                self.no_level = false;
                 self.uploaded.clear();
                 self.screen = None;
                 self.app.dirty = true;
@@ -214,6 +236,23 @@ impl WindowApp {
                 if let Some(dir) = &self.save_dir {
                     let _ = self.app.game_ref().save_world(dir);
                 }
+            }
+            return;
+        }
+        if self.no_level {
+            // 源 `Minecraft::tick` 在 `level == NULL` 时只 tick 屏幕（不 tick 关卡/粒子）：
+            // 标题/加入菜单期间不推进占位 Level（Minecraft.cpp:550-573）。
+            let now_ms = self.now_ms();
+            let ticks = self.app.clock.poll_ticks();
+            let mut action = ScreenAction::None;
+            if let Some(screen) = &mut self.screen {
+                for _ in 0..ticks {
+                    screen.tick(now_ms);
+                }
+                action = screen.frame(now_ms);
+            }
+            if action != ScreenAction::None {
+                self.apply_screen_action(action);
             }
             return;
         }
@@ -301,6 +340,7 @@ impl WindowApp {
                     let mut remote_app = PlayApp::new_remote(session);
                     remote_app.textures = std::mem::take(&mut self.app.textures);
                     self.app = remote_app;
+                    self.no_level = false;
                     self.uploaded.clear();
                     let (w, h) = self.mc_size();
                     self.screen = Some(WindowScreen::Progress(ProgressUi::new(w, h)));
@@ -316,8 +356,14 @@ impl WindowApp {
             }
             ScreenAction::StartSinglePlayer => {
                 // 源 StartMenuScreen::buttonClicked bHost → `screenChooser.setScreen(SCREEN_SELECTWORLD)`；
-                // 窗口 SelectWorld 屏未移植 → 近似关闭屏幕进入单机世界（差异登记）。
-                self.screen = None;
+                // 窗口 SelectWorld 屏未移植 → 近似直接进入 Building terrain 准备屏（差异登记）；
+                // 源 `Minecraft::setLevel`（threadedLevelCreation）：ProgressScreen + 后台 prepareLevel。
+                let (w, h) = self.mc_size();
+                let mut progress = ProgressUi::new(w, h);
+                progress.status_id = 1; // "Building terrain"
+                progress.progress = 0;
+                self.screen = Some(WindowScreen::Progress(progress));
+                self.prepare = Some(LevelPrepare::start(self.seed, crate::play::VIEW_CHUNKS));
                 self.app.dirty = true;
             }
             ScreenAction::CloseScreen => {
@@ -376,7 +422,10 @@ impl WindowApp {
                 if e.mesh.all_empty() {
                     continue;
                 }
-                let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+                let buffers = ctx.gpu.upload_chunk_mesh_at(
+                    &e.mesh,
+                    ((e.cx * 16) as f32, (e.cy * 16) as f32, (e.cz * 16) as f32),
+                );
                 self.uploaded.push((e.cx, e.cy, e.cz, buffers));
             }
             return;
@@ -393,7 +442,10 @@ impl WindowApp {
                 .find(|m| m.cx == cx && m.cy == cy && m.cz == cz)
             {
                 if !e.mesh.all_empty() {
-                    let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+                    let buffers = ctx.gpu.upload_chunk_mesh_at(
+                        &e.mesh,
+                        ((e.cx * 16) as f32, (e.cy * 16) as f32, (e.cz * 16) as f32),
+                    );
                     self.uploaded.push((e.cx, e.cy, e.cz, buffers));
                 }
             }
@@ -412,7 +464,10 @@ impl WindowApp {
             {
                 ordered.push(self.uploaded.remove(pos));
             } else {
-                let buffers = ctx.gpu.upload_chunk_mesh(&e.mesh);
+                let buffers = ctx.gpu.upload_chunk_mesh_at(
+                    &e.mesh,
+                    ((e.cx * 16) as f32, (e.cy * 16) as f32, (e.cz * 16) as f32),
+                );
                 ordered.push((e.cx, e.cy, e.cz, buffers));
             }
         }
@@ -476,7 +531,6 @@ impl WindowApp {
         } else {
             Vec::new()
         };
-
         let Some(ctx) = &mut self.ctx else {
             return;
         };
@@ -795,6 +849,65 @@ pub fn run_world(dir: &str, seed: Option<i64>) -> Result<(), winit::error::Event
 /// 程序入口（源 main.cpp / `Minecraft::selectLevel` → 线程化 `setLevel`）。PORT-NET-138：
 /// 先显示 ProgressScreen（Building terrain + 进度），后台 `prepareLevel` 线程生成世界。
 pub fn run(seed: Option<i64>) -> Result<(), winit::error::EventLoopError> {
-    let app = WindowApp::new_prepared(seed.unwrap_or(12345));
+    // 源 `NinecraftApp` 构造末尾 `screenChooser.setScreen(SCREEN_STARTMENU)`（NinecraftApp.cpp:112）：
+    // 启动先进入标题界面，而不是直接生成世界。
+    let app = WindowApp::new_title(seed.unwrap_or(12345));
     mc_platform::window::WindowRunner::new(app).run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_opens_title_screen_without_level() {
+        let app = WindowApp::new_title(7);
+        assert!(matches!(app.screen, Some(WindowScreen::StartMenu(_))));
+        assert!(app.prepare.is_none());
+        assert!(app.no_level);
+        assert_eq!(app.seed, 7);
+    }
+
+    #[test]
+    fn start_game_shows_building_terrain_and_starts_prepare() {
+        let mut app = WindowApp::new_title(7);
+        app.apply_screen_action(ScreenAction::StartSinglePlayer);
+        match &app.screen {
+            Some(WindowScreen::Progress(ui)) => {
+                assert_eq!(ui.status_id, 1);
+                assert_eq!(ui.progress, 0);
+            }
+            _ => panic!("开始游戏后应进入 Building terrain 准备屏"),
+        }
+        assert_eq!(app.prepare.as_ref().map(|p| p.seed), Some(7));
+    }
+
+    #[test]
+    fn section_vertices_translate_to_world_coordinates() {
+        use mc_render::tesselator::Vertex;
+        let local = Vertex {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            u: 0.25,
+            v: 0.75,
+            color: 0xff00_0000,
+        };
+        let world = mc_render::gpu::translate_vertices(&[local], (16.0, 64.0, 32.0));
+        assert_eq!((world[0].x, world[0].y, world[0].z), (17.0, 66.0, 35.0));
+        assert_eq!((world[0].u, world[0].v), (0.25, 0.75));
+        assert_eq!(world[0].color, 0xff00_0000);
+    }
+
+    #[test]
+    fn title_screen_texture_is_packaged_non_empty() {
+        let textures = crate::textures::Textures::load_default();
+        let title = textures
+            .get(crate::textures::name::TITLE)
+            .expect("title texture");
+        assert!(
+            title.rgba.iter().any(|&b| b != 0),
+            "标题纹理不应为全透明（build.rs 需复制 gui/title.png）"
+        );
+    }
 }

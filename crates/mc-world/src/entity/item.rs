@@ -2,7 +2,7 @@
 //!
 //! 行为规格见 docs/rewrite/tasks/PORT-WORLD-046.md。
 
-use super::Entity;
+use super::{Entity, EntityIdCounter};
 use crate::collision::CollisionLevel;
 use crate::entity_move::{entity_move, EntityState};
 use crate::item_instance::ItemInstance;
@@ -30,6 +30,29 @@ pub struct ItemEntity {
 }
 
 impl ItemEntity {
+    /// 源 `ItemEntity(Level* level)` 默认构造（ItemEntity.cpp:36-49）：存档重建用（`EntityFactory`）。
+    /// 不置坐标（由随后的 `Entity::load` 覆盖）。
+    ///
+    /// 差异登记（PORT-NET-153）：源 `bobOffs = Mth::random() * PI * 2`（全局随机，不入存档、纯视觉）
+    /// → Rust 置 0.0，避免消耗调用方 `Random` 序列。
+    pub fn new_default(counter: &EntityIdCounter) -> Self {
+        let mut entity = Entity::new(counter);
+        entity.entity_type = ITEM_ENTITY_TYPE;
+        entity.set_size(0.25, 0.25);
+        entity.height_offset = entity.bb_height / 2.0;
+        entity.make_step_sound = false;
+        ItemEntity {
+            entity,
+            item: ItemInstance::null(),
+            age: 0,
+            throw_time: 0,
+            bob_offs: 0.0,
+            tick_count: 0,
+            health: 5,
+            life_time: ITEM_LIFETIME,
+        }
+    }
+
     /// 源 ItemEntity(x, y, z, item) 构造（:12-34）。
     pub fn new_at(
         entity: Entity,

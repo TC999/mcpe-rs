@@ -11,10 +11,12 @@ use std::collections::BTreeMap;
 
 use mc_core::consts::STORAGE_VERSION;
 use mc_core::nbt::Tag;
+use mc_core::random::Random;
+use mc_world::entity::entity_factory::{load_entity, LoadedEntity};
 use mc_world::entity::mob::player::Player;
-use mc_world::level::Level;
+use mc_world::level::{EntityKind, Level};
 use mc_world::level_data::{GameType, LevelData};
-use mc_world::storage::entities_dat::write_entities_dat;
+use mc_world::storage::entities_dat::{read_entities_dat, write_entities_dat, StoredTileEntity};
 use mc_world::storage::level_dat::{
     load_chunk_from_region, read_level_data, save_chunk_to_region, save_level_data,
     write_player_data, FN_PLAYER_DAT,
@@ -84,11 +86,114 @@ pub fn apply_player_tag(player: &mut Player, tag: &BTreeMap<String, Tag>) {
     }
 }
 
-/// 源 `Level::saveLevelData` + `ExternalFileLevelStorage::save` + `saveGame`（PORT-NET-138）。
+/// 源 `Entity::save`（Entity.cpp:823-845）+ 子类 `addAdditonalSaveData`。
+/// `removed` / `id == 0` → `None`（源返回 false，调用方丢弃该标签）。
+fn entity_tag(
+    entity: &mc_world::entity::Entity,
+    extra: impl FnOnce(&mut BTreeMap<String, Tag>),
+) -> Option<BTreeMap<String, Tag>> {
+    let mut tag = BTreeMap::new();
+    if !entity.save(&mut tag) {
+        return None;
+    }
+    extra(&mut tag);
+    Some(tag)
+}
+
+/// 源 `ExternalFileLevelStorage::saveEntities` 的 `Entities` 段（:461-474）：按 `level->entities`
+/// 单表插入序逐实体 `save(tag)`，失败（`removed` / `id == 0`）则跳过。
+///
+/// 差异登记（PORT-NET-153）：源 `Entities` 亦含玩家（`MobFactory` 不识别玩家 id → 重载时丢弃）；
+/// Rust `Player` 的 `entity_type == 0` 使 `Entity::save` 恒 false，此处显式跳过（玩家状态走
+/// `level.dat` 的 `Player` compound）。
+fn collect_entity_tags(level: &Level) -> Vec<BTreeMap<String, Tag>> {
+    let mut out = Vec::new();
+    for (kind, id) in &level.entity_order {
+        let tag = match kind {
+            EntityKind::Player => None,
+            EntityKind::Item => level
+                .item_entities
+                .iter()
+                .find(|it| it.entity.entity_id == *id)
+                .and_then(|it| entity_tag(&it.entity, |t| it.add_additional_save_data(t))),
+            EntityKind::Mob => level
+                .mobs
+                .iter()
+                .find(|m| m.entity.entity_id == *id)
+                .and_then(|m| {
+                    let mut t = BTreeMap::new();
+                    m.save(&mut t).then_some(t)
+                }),
+            EntityKind::PrimedTnt => level
+                .primed_tnts
+                .iter()
+                .find(|x| x.entity.entity_id == *id)
+                .and_then(|x| entity_tag(&x.entity, |t| x.add_additional_save_data(t))),
+            EntityKind::FallingTile => level
+                .falling_tiles
+                .iter()
+                .find(|x| x.entity.entity_id == *id)
+                .and_then(|x| entity_tag(&x.entity, |t| x.add_additional_save_data(t))),
+        };
+        if let Some(t) = tag {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// 源 `saveEntities` 的 `TileEntities` 段（:476-496）：遍历全局 `level->tileEntities`，
+/// `shouldSave()` 后 `save(tag)`。
+///
+/// 差异登记（PORT-NET-153）：Rust 无全局 TE 表 → 按 `level.chunks`（`BTreeMap` 键序）+ 区块内
+/// 局部坐标键序汇总；集合等价、遍历次序不同。
+fn collect_tile_entity_tags(level: &Level) -> Vec<BTreeMap<String, Tag>> {
+    let mut out = Vec::new();
+    for chunk in level.chunks.values() {
+        out.extend(chunk.entities.tile_entity_tags());
+    }
+    out
+}
+
+/// 源 `ExternalFileLevelStorage::loadEntities`（:519-595）的回放：`Entities` 逐条
+/// `EntityFactory::loadEntity` → `level->addEntity`；`TileEntities` 逐条 `TileEntity::loadStatic`
+/// → `getChunkAt(x, z)` 存在时 `chunk->addTileEntity`（同坐标已有 TE 则丢弃）。
+///
+/// 差异登记：源用全局 `Mth::random()`，这里用 `level.random`（载入后写回）——仅影响 Mob 构造的
+/// 初始 `yRot` 等，随后被 `load` 覆盖。
+fn replay_entities(dir: &str, level: &mut Level) {
+    let Some((entities, tile_entities)) = read_entities_dat(dir) else {
+        return;
+    };
+    let mut random: Random = level.random.clone();
+    for tag in &entities {
+        match load_entity(tag, &level.counter, &mut random) {
+            Some(LoadedEntity::Mob(m)) => level.add_mob(*m),
+            Some(LoadedEntity::Item(it)) => {
+                level.add_item_entity(it);
+            }
+            Some(LoadedEntity::PrimedTnt(t)) => level.add_primed_tnt(t),
+            Some(LoadedEntity::FallingTile(f)) => level.add_falling_tile(f),
+            None => {}
+        }
+    }
+    level.random = random;
+    for tag in &tile_entities {
+        let Some(te) = StoredTileEntity::load_static(tag) else {
+            continue;
+        };
+        let (x, _, z) = te.pos();
+        if let Some(chunk) = level.chunks.get_mut(&(x >> 4, z >> 4)) {
+            chunk.entities.add_tile_entity(te);
+        }
+    }
+}
+
+/// 源 `Level::saveLevelData` + `ExternalFileLevelStorage::save` + `saveGame`（PORT-NET-153）。
 ///
 /// 写入：`chunks.dat`（所有已加载区块；RegionFile 索引 `cx & 31, cz & 31`）、
-/// `level.dat`（LevelData + `Player` compound → loadedPlayerTag）、`player.dat`、`entities.dat`（mobs）。
-/// 差异登记：mobs 的加载回放（loadEntities → addEntity）未实现；item entities/falling tiles/tile entities 未写。
+/// `level.dat`（LevelData + `Player` compound → loadedPlayerTag）、`player.dat`、
+/// `entities.dat`（`Entities`：mobs / 掉落物 / TNT / 下落方块；`TileEntities`：全部区块 `shouldSave` 的 TE）。
 /// `level_name` 为源 `LevelData::levelName`（选世界屏新建世界时来自输入框；PORT-CLIENT-126）。
 pub fn save_world(
     dir: &str,
@@ -146,15 +251,12 @@ pub fn save_world(
     save_level_data(dir, &mut ld, Some(&pt), STORAGE_VERSION, epoch);
     // 源 `writePlayerData`（player.dat，格式同 level.dat）
     write_player_data(&format!("{}/{}", dir, FN_PLAYER_DAT), &pt, STORAGE_VERSION);
-    // 源 `saveGame → saveEntities(level, NULL)`：mobs 列表（item/tile entities 未写；差异登记）
-    let mut mob_tags = Vec::new();
-    for m in &level.mobs {
-        let mut t = BTreeMap::new();
-        if m.save(&mut t) {
-            mob_tags.push(t);
-        }
-    }
-    write_entities_dat(dir, &mob_tags, &[]);
+    // 源 `saveGame → saveEntities(level, NULL)`（:455-517）：`Entities` + `TileEntities`
+    write_entities_dat(
+        dir,
+        &collect_entity_tags(level),
+        &collect_tile_entity_tags(level),
+    );
     true
 }
 
@@ -193,6 +295,8 @@ pub fn load_world_data(dir: &str) -> Option<LoadedWorld> {
             level.recalc_heightmap_chunk(cx, cz);
         }
     }
+    // 源 `Level::loadEntities`（Level.cpp:2194-2197）→ `loadEntities(level, NULL)`（PORT-NET-153）
+    replay_entities(dir, &mut level);
     Some(LoadedWorld {
         level,
         level_data: ld,
@@ -328,5 +432,74 @@ mod tests {
             p.ends_with("games/com.mojang/minecraftWorlds")
                 || p.ends_with(r"games\com.mojang\minecraftWorlds")
         );
+    }
+
+    /// PORT-NET-153：`entities.dat` 的 Entities（mobs/掉落物/TNT/下落方块）与 TileEntities
+    /// 经 `replay_entities` 回放到 Level。
+    #[test]
+    fn save_and_load_replays_entities_and_tile_entities() {
+        use mc_world::entity::falling_tile::FallingTile;
+        use mc_world::entity::mob::kinds;
+        use mc_world::entity::primed_tnt::PrimedTnt;
+        use mc_world::item_instance::ItemInstance;
+        use mc_world::tile_entity::chest::ChestTileEntity;
+
+        let root = tmp_root("replay");
+        let dir = root.join("w").to_string_lossy().to_string();
+        let counter = mc_world::entity::EntityIdCounter::new();
+        let mut random = Random::new(7);
+        let mut level = Level::new();
+        level.add_player(Player::new(&counter, &mut random, false, (8, 64, 8)));
+        level.ensure_chunk(0, 0);
+        // Mob（源 EntityTypes::Zombie = 32）
+        let mut zombie = kinds::spawn_zombie(&counter, &mut random);
+        zombie.health = 9;
+        zombie.entity.set_pos(11.5, 70.0, 11.5);
+        level.add_mob(zombie);
+        // 掉落物
+        level.spawn_item(12.5, 70.0, 12.5, 4, 3, 0, &mut random);
+        // 点亮的 TNT
+        let mut tnt = PrimedTnt::new_at(&counter, 13.5, 70.0, 13.5, &mut random);
+        tnt.life = 42;
+        level.add_primed_tnt(tnt);
+        // 下落方块（tile=12 sand）
+        let mut ft = FallingTile::new_at(&counter, 14.5, 70.0, 14.5, 12, 0);
+        ft.time = 7;
+        level.add_falling_tile(ft);
+        // 方块实体（箱子，内含物品才 shouldSave）
+        assert!(level.set_tile_and_data(4, 70, 4, 54, 0));
+        let mut chest = ChestTileEntity::new();
+        chest.container.add_item(ItemInstance::new(4, 1, 0));
+        assert!(level.set_tile_entity(4, 70, 4, StoredTileEntity::Chest(Box::new(chest))));
+
+        assert!(save_world(
+            &dir,
+            &level,
+            &level.entities[0],
+            false,
+            "Replay"
+        ));
+        let loaded = load_world_data(&dir).expect("load_world_data");
+        let level = loaded.level;
+        assert_eq!(level.mobs.len(), 1, "Mob 回放");
+        assert_eq!(level.mobs[0].health, 9, "Health 经 readAdditionalSaveData");
+        assert_eq!(level.mobs[0].entity.entity_type, 32, "entity id = Zombie");
+        assert!((level.mobs[0].entity.x - 11.5).abs() < 1e-3, "Pos.x");
+        assert_eq!(level.item_entities.len(), 1, "掉落物回放");
+        assert_eq!(level.item_entities[0].item.id, 4);
+        assert_eq!(level.item_entities[0].item.count, 3);
+        assert_eq!(level.primed_tnts.len(), 1, "TNT 回放");
+        assert_eq!(level.primed_tnts[0].life, 42, "Fuse");
+        assert_eq!(level.falling_tiles.len(), 1, "下落方块回放");
+        assert_eq!(level.falling_tiles[0].time, 7, "Time");
+        assert_eq!(level.falling_tiles[0].tile, 12);
+        assert!(
+            matches!(
+                level.get_tile_entity(4, 70, 4),
+                Some(StoredTileEntity::Chest(_))
+            ),
+            "方块实体回放"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

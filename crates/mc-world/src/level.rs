@@ -1924,6 +1924,15 @@ impl Level {
         self.mobs = mobs;
     }
 
+    /// 源 `Level::addEntity(ItemEntity)`（Level.cpp:1004-1030 的世界侧子集；PORT-NET-153）。
+    pub fn add_item_entity(&mut self, item: crate::entity::item::ItemEntity) -> usize {
+        let id = item.entity.entity_id;
+        self.item_entities.push(item);
+        self.notify_entity_added(id);
+        self.order_push(EntityKind::Item, id);
+        self.item_entities.len() - 1
+    }
+
     /// 源 Level::addEntity(Mob)。
     pub fn add_mob(&mut self, mob: crate::entity::mob::Mob) {
         let id = mob.entity.entity_id;
@@ -2236,18 +2245,8 @@ impl Level {
     ) -> usize {
         let entity = crate::entity::Entity::new(&self.counter);
         let item = crate::item_instance::ItemInstance::new(item_id, count, aux);
-        self.item_entities
-            .push(crate::entity::item::ItemEntity::new_at(
-                entity, x, y, z, item, random,
-            ));
-        let id = self
-            .item_entities
-            .last()
-            .map(|it| it.entity.entity_id)
-            .unwrap_or(0);
-        self.notify_entity_added(id);
-        self.order_push(EntityKind::Item, id);
-        self.item_entities.len() - 1
+        let spawned = crate::entity::item::ItemEntity::new_at(entity, x, y, z, item, random);
+        self.add_item_entity(spawned)
     }
 
     /// 源 Level::getNearestPlayer(x, y, z, maxDist)（:167-181）。

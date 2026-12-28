@@ -2882,3 +2882,16 @@
 | 关键发现 | 区块网格一直上传**局部坐标**而没有 `Chunk::render` 的 `glTranslatef` 等价物；M4 的整列 16×128 网格恰好覆盖相机高度，NET-144 拆成 16³ 后所有子块落到 y=0..16，进入世界只见天空——本次在 GPU 上传前补区块原点平移 |
 | 差异 | SelectWorldScreen 未移植 → Start Game 近似直达 Building terrain；区块平移用顶点预平移替代 GL 模型矩阵（像素等价） |
 | 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-125.md` |
+
+---
+
+## M4 证据（PORT-CLIENT-126 · 选世界屏 SelectWorldScreen / SimpleChooseLevelScreen / ConfirmScreen 窗口层）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | Start Game → SelectWorld 屏（列表/选中/进入/删除确认/Back）；WIN32 Create new → SimpleChooseLevelScreen → 新建世界；存档扫描 + 删除目录 |
+| 实现 | `window_ui.rs`：`SelectWorldUi`（`SelectWorldScreen` 逻辑层 + `WorldList` + 按钮）、`ChooseModeUi`、`ConfirmUi`/`ConfirmParent`；`WindowScreen::{SelectWorld, ChooseMode, Confirm}` 分派；`ScreenAction` 新增 `OpenSelectWorld`/`LoadWorld`/`OpenCreateWorld`/`CreateWorld`/`OpenDeleteWorld`/`ConfirmDeleteWorld`/`ReloadSelectWorld`；`play_window.rs` 动作分发与 `open_select_world`；`world_storage.rs` 的 `list_worlds`/`WorldSummary`/`delete_world`/`TEMP_LEVEL_ID`/`default_worlds_root`；`Game.level_name` 与 `save_world(level_name)`；`textures` 的 `default_world.png`；`Game::apply_level_settings`（名称/模式/spawnMobs/abilities）与 `ChooseModeUi.has_chosen` |
+| 测试 | `cargo test -p mc-client --lib` **114/114**（+9：选世界布局/动作、reload 过滤与行描述、Create/Delete 动作、渲染批次、删除确认布局与结果、选择模式布局与动作、存档扫描/删除/根目录、选择模式防重入、新建世界 Survival 模式记录）；`cargo test --workspace` 全绿 |
+| 门禁 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`python tools/golden/verify.py`（files=203）全绿 |
+| 差异 | 桌面 `bWorldView` 预览/TAB 焦点未实现；`_mouseHasBeenUp` 恒处理每帧鼠标；非 WIN32 输入框路径未实现（本平台走 WIN32 SimpleChooseLevelScreen）；已有世界加载为同步（无 Progress 帧）；世界根取 exe 同目录；详情见任务卡差异表 |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-126.md` |

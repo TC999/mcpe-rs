@@ -7,8 +7,8 @@ use crate::hud_render::HudBatch;
 use crate::multiplayer::MultiplayerSession;
 use crate::play::{ortho_matrix, Camera, LevelPrepare, PlayApp, Renderer};
 use crate::window_ui::{
-    runtime_guid, ContainerUi, InBedUi, JoinGameUi, ProgressUi, ScreenAction, StartMenuUi,
-    WindowScreen,
+    runtime_guid, ChooseModeUi, ConfirmParent, ConfirmUi, ContainerUi, InBedUi, JoinGameUi,
+    ProgressUi, ScreenAction, SelectWorldUi, StartMenuUi, WindowScreen,
 };
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
@@ -112,6 +112,10 @@ pub struct WindowApp {
     seed: i64,
     /// 当前无世界（源 `level == NULL`）：标题/加入菜单期间只跑屏幕 tick，不 tick 占位 Level。
     no_level: bool,
+    /// 存档根（源 `ExternalFileLevelStorageSource` 的 `external/games/com.mojang/minecraftWorlds`）。
+    worlds_root: String,
+    /// 新建世界的显示名与模式（源 `LevelSettings`，准备完成后写入 `Game`；PORT-CLIENT-126）。
+    pending_world: Option<(String, bool)>,
 }
 
 impl WindowApp {
@@ -140,6 +144,8 @@ impl WindowApp {
             save_dir: None,
             seed: 12345,
             no_level: false,
+            worlds_root: crate::world_storage::default_worlds_root(),
+            pending_world: None,
         }
     }
 
@@ -228,6 +234,12 @@ impl WindowApp {
                 self.prepare = None;
                 // 源 `_levelGenerated`（Minecraft.cpp:1337-1384）+ ProgressScreen::render 的 isLevelGenerated→setScreen(NULL)
                 self.app = PlayApp::new_prepared(level, seed);
+                // 源 `LevelSettings`（name + gameType）在 `selectLevel` 时传入（PORT-CLIENT-126）。
+                if let Some((name, creative)) = self.pending_world.take() {
+                    // 源 `Minecraft::selectLevel`（:265）`setIsCreativeMode` → `initAbilities`：
+                    // 名称/模式/spawnMobs/abilities 一并落地（`Game::apply_level_settings`）。
+                    self.app.game_mut().apply_level_settings(name, creative);
+                }
                 self.no_level = false;
                 self.uploaded.clear();
                 self.screen = None;
@@ -308,6 +320,15 @@ impl WindowApp {
         self.app.dirty = true;
     }
 
+    /// 源 `screenChooser.setScreen(SCREEN_SELECTWORLD)`（`SelectWorldScreen.cpp:383-399`）：扫描存档并建屏。
+    fn open_select_world(&mut self) {
+        let (w, h) = self.mc_size();
+        let mut ui = SelectWorldUi::new(w, h);
+        ui.reload(crate::world_storage::list_worlds(&self.worlds_root));
+        self.screen = Some(WindowScreen::SelectWorld(Box::new(ui)));
+        self.app.dirty = true;
+    }
+
     /// 源 `LocalPlayer::closeContainer`（LocalPlayer.cpp:220-227）：发 ContainerClosePacket + setScreen(NULL)。
     fn close_container_screen(&mut self) {
         let id = match &self.screen {
@@ -354,18 +375,71 @@ impl WindowApp {
                 }
                 self.open_start_menu();
             }
-            ScreenAction::StartSinglePlayer => {
-                // 源 StartMenuScreen::buttonClicked bHost → `screenChooser.setScreen(SCREEN_SELECTWORLD)`；
-                // 窗口 SelectWorld 屏未移植 → 近似直接进入 Building terrain 准备屏（差异登记）；
-                // 源 `Minecraft::setLevel`（threadedLevelCreation）：ProgressScreen + 后台 prepareLevel。
+            ScreenAction::OpenSelectWorld => self.open_select_world(),
+            ScreenAction::LoadWorld { dir } => {
+                // 源 `SelectWorldScreen::tick`：`hasPickedLevel` → `selectLevel(id, name, LevelSettings::None())`
+                // → `hostMultiplayer()` → ProgressScreen；`_levelGenerated` 后进入世界（已有存档直接加载）。
+                match crate::play::Game::load_world(&dir) {
+                    Some(game) => {
+                        // 复用既有运行期纹理（Renderer 的 HUD 绑定组按名字建自旧 PlayApp.textures）。
+                        let mut loaded = PlayApp::from_game(game);
+                        loaded.textures = std::mem::take(&mut self.app.textures);
+                        self.app = loaded;
+                        self.save_dir = Some(dir);
+                        self.no_level = false;
+                        self.uploaded.clear();
+                        self.screen = None;
+                        self.app.dirty = true;
+                    }
+                    None => self.open_select_world(),
+                }
+            }
+            ScreenAction::OpenCreateWorld { level_id } => {
+                // 源 WIN32 分支：`setScreen(new SimpleChooseLevelScreen(getUniqueLevelName("perf")))`。
+                let (w, h) = self.mc_size();
+                let mut ui = ChooseModeUi::new(w, h, level_id);
+                ui.setup_positions();
+                self.screen = Some(WindowScreen::ChooseMode(Box::new(ui)));
+                self.app.dirty = true;
+            }
+            ScreenAction::CreateWorld {
+                level_id,
+                game_type,
+            } => {
+                // 源 `SimpleChooseLevelScreen::buttonClicked`：`LevelSettings(getEpochTimeS(), gameType)`
+                // → `selectLevel(levelId, levelId, settings)` + `hostMultiplayer()` + ProgressScreen。
+                let seed = epoch_seconds();
+                let dir = format!("{}/{}", self.worlds_root, level_id);
+                self.save_dir = Some(dir);
+                self.pending_world = Some((level_id, game_type == 2));
+                self.seed = seed;
                 let (w, h) = self.mc_size();
                 let mut progress = ProgressUi::new(w, h);
                 progress.status_id = 1; // "Building terrain"
                 progress.progress = 0;
                 self.screen = Some(WindowScreen::Progress(progress));
-                self.prepare = Some(LevelPrepare::start(self.seed, crate::play::VIEW_CHUNKS));
+                self.prepare = Some(LevelPrepare::start(seed, crate::play::VIEW_CHUNKS));
                 self.app.dirty = true;
             }
+            ScreenAction::OpenDeleteWorld { dir, name } => {
+                // 源 `DeleteWorldScreen`（SelectWorldScreen.cpp:491-507）：ConfirmScreen 子类。
+                let (w, h) = self.mc_size();
+                let ui = ConfirmUi::new(
+                    w,
+                    h,
+                    "Are you sure you want to delete this world?",
+                    &format!("'{}' will be lost forever!", name),
+                    ConfirmParent::DeleteWorld { dir },
+                );
+                self.screen = Some(WindowScreen::Confirm(Box::new(ui)));
+                self.app.dirty = true;
+            }
+            ScreenAction::ConfirmDeleteWorld { dir } => {
+                // 源 `DeleteWorldScreen::postResult(true)`：`storageSource->deleteLevel(id)` → SCREEN_SELECTWORLD。
+                crate::world_storage::delete_world(&dir);
+                self.open_select_world();
+            }
+            ScreenAction::ReloadSelectWorld => self.open_select_world(),
             ScreenAction::CloseScreen => {
                 // 源 `Screen::keyPressed(ESC)` → `setScreen(NULL)`；level == NULL → StartMenu。
                 // Progress 屏（联机会话进行中）暂不处理 ESC（差异登记）。
@@ -811,6 +885,14 @@ impl PlatformApp for WindowApp {
     }
 }
 
+/// 源 `getEpochTimeS()`（`platform/time.h`）：Unix 秒。
+fn epoch_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// 程序入口（联机窗口模式，PORT-NET-121/122）：`mcpe-rs --connect <host:port> [--name NAME] [--guid N]`。
 /// 复用 `PlayApp`/`WindowApp` 的 HUD/粒子/音效/输入/渲染（源 `Minecraft` 主循环）。
 /// 源点击 Join 后显示 `ProgressScreen`，StartGame → `isLevelGenerated()` → setScreen(NULL)（PORT-NET-134）。
@@ -869,17 +951,59 @@ mod tests {
     }
 
     #[test]
-    fn start_game_shows_building_terrain_and_starts_prepare() {
+    fn start_game_opens_select_world_then_create_prepares() {
         let mut app = WindowApp::new_title(7);
-        app.apply_screen_action(ScreenAction::StartSinglePlayer);
+        // 源 StartMenuScreen bHost → `screenChooser.setScreen(SCREEN_SELECTWORLD)`（PORT-CLIENT-126）。
+        app.apply_screen_action(ScreenAction::OpenSelectWorld);
+        assert!(
+            matches!(app.screen, Some(WindowScreen::SelectWorld(_))),
+            "Start Game 应进入选世界屏"
+        );
+        assert!(app.prepare.is_none());
+        // Create new → SimpleChooseLevelScreen（WIN32 分支）。
+        app.apply_screen_action(ScreenAction::OpenCreateWorld {
+            level_id: "perf".to_string(),
+        });
+        assert!(matches!(app.screen, Some(WindowScreen::ChooseMode(_))));
+        // Creative → LevelSettings(epoch, Creative) + 后台 prepareLevel。
+        app.apply_screen_action(ScreenAction::CreateWorld {
+            level_id: "perf".to_string(),
+            game_type: 2,
+        });
         match &app.screen {
             Some(WindowScreen::Progress(ui)) => {
                 assert_eq!(ui.status_id, 1);
                 assert_eq!(ui.progress, 0);
             }
-            _ => panic!("开始游戏后应进入 Building terrain 准备屏"),
+            _ => panic!("新建世界后应进入 Building terrain 准备屏"),
         }
-        assert_eq!(app.prepare.as_ref().map(|p| p.seed), Some(7));
+        assert!(app.prepare.is_some());
+        assert_eq!(
+            app.save_dir.as_deref().map(|s| s.ends_with("/perf")),
+            Some(true)
+        );
+        assert_eq!(app.pending_world, Some(("perf".to_string(), true)));
+    }
+
+    #[test]
+    fn create_world_survival_records_mode() {
+        let mut app = WindowApp::new_title(7);
+        app.apply_screen_action(ScreenAction::OpenSelectWorld);
+        app.apply_screen_action(ScreenAction::OpenCreateWorld {
+            level_id: "perf".to_string(),
+        });
+        // Survival(2) → `LevelSettings(epoch, GameType::Survival)`。
+        app.apply_screen_action(ScreenAction::CreateWorld {
+            level_id: "perf".to_string(),
+            game_type: 1,
+        });
+        assert!(matches!(app.screen, Some(WindowScreen::Progress(_))));
+        assert!(app.prepare.is_some());
+        assert_eq!(app.pending_world, Some(("perf".to_string(), false)));
+        assert!(app
+            .save_dir
+            .as_deref()
+            .is_some_and(|s| s.ends_with("/perf")));
     }
 
     #[test]

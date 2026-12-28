@@ -89,7 +89,14 @@ pub fn apply_player_tag(player: &mut Player, tag: &BTreeMap<String, Tag>) {
 /// 写入：`chunks.dat`（所有已加载区块；RegionFile 索引 `cx & 31, cz & 31`）、
 /// `level.dat`（LevelData + `Player` compound → loadedPlayerTag）、`player.dat`、`entities.dat`（mobs）。
 /// 差异登记：mobs 的加载回放（loadEntities → addEntity）未实现；item entities/falling tiles/tile entities 未写。
-pub fn save_world(dir: &str, level: &Level, player: &Player, creative: bool) -> bool {
+/// `level_name` 为源 `LevelData::levelName`（选世界屏新建世界时来自输入框；PORT-CLIENT-126）。
+pub fn save_world(
+    dir: &str,
+    level: &Level,
+    player: &Player,
+    creative: bool,
+    level_name: &str,
+) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
@@ -119,7 +126,7 @@ pub fn save_world(dir: &str, level: &Level, player: &Player, creative: bool) -> 
     } else {
         GameType::Survival
     };
-    ld.level_name = "World".to_string();
+    ld.level_name = level_name.to_string();
     ld.storage_version = STORAGE_VERSION;
     ld.spawn_mobs = level.spawn_mobs;
     let e = &player.mob.entity;
@@ -190,4 +197,136 @@ pub fn load_world_data(dir: &str) -> Option<LoadedWorld> {
         level,
         level_data: ld,
     })
+}
+
+/// 源 `ExternalFileLevelStorageSource` 的世界根：`<external>/games/com.mojang/minecraftWorlds`
+/// （`ExternalFileLevelStorageSource.cpp:24-38`）。窗口默认用可执行文件同目录。
+pub fn default_worlds_root() -> String {
+    crate::asset_paths::exe_dir()
+        .join("games")
+        .join("com.mojang")
+        .join("minecraftWorlds")
+        .to_string_lossy()
+        .to_string()
+}
+
+/// 选世界屏列出的一条存档摘要（源 `LevelSummary`，`LevelStorageSource.h:13-24`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldSummary {
+    /// 存档目录（源 `ExternalFileLevelStorage` 的 levelPath）。
+    pub dir: String,
+    pub id: String,
+    pub name: String,
+    pub last_played: i32,
+    /// 源 `GameType` 的 int 值（0=Default / 1=Survival / 2=Creative）。
+    pub game_type: i32,
+}
+
+/// 源 `LevelStorageSource::TempLevelId`（`LevelStorageSource.cpp:3`）。
+/// 选世界屏 `loadLevelSource` 用它过滤（`SelectWorldScreen.cpp:455-458`）。
+pub const TEMP_LEVEL_ID: &str = "_LastJoinedServer";
+
+/// 源 `ExternalFileLevelStorageSource::getLevelList`（:67-105）+ `addLevelSummaryIfExists`（:46-65）：
+/// 遍历 `root` 下每个目录读 `level.dat`，读不到的目录跳过；按 `lastPlayed` 降序（源 `operator<`）。
+pub fn list_worlds(root: &str) -> Vec<WorldSummary> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(id) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
+            continue;
+        };
+        let dir = path.to_string_lossy().to_string();
+        let mut ld = LevelData::new(mc_core::consts::GENERATOR_VERSION);
+        if !read_level_data(&dir, &mut ld) {
+            continue;
+        }
+        out.push(WorldSummary {
+            dir,
+            id,
+            name: ld.level_name.clone(),
+            last_played: ld.last_played,
+            game_type: ld.game_type.as_int(),
+        });
+    }
+    out.sort_by_key(|w| std::cmp::Reverse(w.last_played));
+    out
+}
+
+/// 源 `LevelStorageSource::deleteLevel`（`ExternalFileLevelStorage.cpp`）的目录删除。
+pub fn delete_world(dir: &str) -> bool {
+    std::fs::remove_dir_all(dir).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("mcpe-list-worlds-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// 写一个最小 level.dat（`save_level_data` 的三层轮转），供扫描测试用。
+    fn write_level(dir: &str, name: &str, last_played: i64, game: GameType) {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut ld = LevelData::new(mc_core::consts::GENERATOR_VERSION);
+        ld.level_name = name.to_string();
+        ld.game_type = game;
+        save_level_data(dir, &mut ld, None, STORAGE_VERSION, last_played);
+    }
+
+    #[test]
+    fn list_worlds_reads_summaries_and_sorts_desc() {
+        let root = tmp_root("list");
+        let root_s = root.to_string_lossy().to_string();
+        write_level(&format!("{root_s}/a"), "Alpha", 100, GameType::Survival);
+        write_level(&format!("{root_s}/b"), "Beta", 300, GameType::Creative);
+        // 没有 level.dat 的目录应被跳过（源 readLevelData 失败 → 不加入列表）。
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        let list = list_worlds(&root_s);
+        assert_eq!(list.len(), 2);
+        // 源 `operator<` 按 lastPlayed 降序。
+        assert_eq!(list[0].id, "b");
+        assert_eq!(list[0].name, "Beta");
+        assert_eq!(list[0].last_played, 300);
+        assert_eq!(list[0].game_type, 2);
+        assert_eq!(list[1].id, "a");
+        assert_eq!(list[1].game_type, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_worlds_missing_root_is_empty() {
+        let root = std::env::temp_dir().join("mcpe-no-such-worlds-root");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(list_worlds(&root.to_string_lossy()).is_empty());
+    }
+
+    #[test]
+    fn delete_world_removes_directory() {
+        let root = tmp_root("delete");
+        let dir = root.join("w1");
+        write_level(&dir.to_string_lossy(), "W1", 1, GameType::Survival);
+        assert!(delete_world(&dir.to_string_lossy()));
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_worlds_root_matches_source_layout() {
+        let p = default_worlds_root();
+        assert!(
+            p.ends_with("games/com.mojang/minecraftWorlds")
+                || p.ends_with(r"games\com.mojang\minecraftWorlds")
+        );
+    }
 }

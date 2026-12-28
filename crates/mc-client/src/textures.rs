@@ -36,6 +36,8 @@ pub mod name {
     pub const FONT: &str = "font/default.png";
     /// 开始菜单标题（源 `StartMenuScreen::render` 的 `gui/title.png`）。
     pub const TITLE: &str = "gui/title.png";
+    /// 选世界屏的存档预览图（源 `WorldSelectionList::commit` 的 `gui/default_world.png`）。
+    pub const DEFAULT_WORLD: &str = "gui/default_world.png";
     /// 纯色填充用的 1x1 白纹理（源关闭 GL_TEXTURE_2D 的 `fill`/纯色 quad 的等价物，PORT-NET-134）。
     pub const WHITE: &str = "white";
 }
@@ -83,6 +85,7 @@ impl Textures {
             ("images/gui/background.png", name::DIRT, 16),
             ("font/default.png", name::FONT, 128),
             ("images/gui/title.png", name::TITLE, 64),
+            ("images/gui/default_world.png", name::DEFAULT_WORLD, 64),
         ] {
             let atlas = load_png(rel).unwrap_or_else(|| transparent(size, size));
             t.insert(key, atlas);
@@ -186,11 +189,13 @@ mod tests {
             name::DIRT,
             name::FONT,
             name::TITLE,
+            // 选世界屏列表预览图（`WorldSelectionList::commit` 的 `gui/default_world.png`；PORT-CLIENT-126）。
+            name::DEFAULT_WORLD,
         ] {
             assert!(t.get(key).is_some(), "缺少纹理 {key}");
         }
         assert!(t.get(name::WHITE).is_some());
-        assert_eq!(t.len(), 10);
+        assert_eq!(t.len(), 11);
     }
 
     #[test]

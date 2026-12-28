@@ -227,6 +227,8 @@ pub struct ChunkMeshEntry {
 pub struct Game {
     pub level: Level,
     pub player_index: usize,
+    /// 源 `LevelData::levelName`（存档显示名；选世界屏 PORT-CLIENT-126 读写）。
+    pub level_name: String,
     pub game_mode: GameMode,
     pub random: Random,
     /// 源 `Mth::_rand`（`Mth::random()` 的第二独立随机源；与 `random` 分别写回；PORT-NET-146）。
@@ -459,6 +461,7 @@ impl Game {
         let mut game = Game {
             level,
             player_index,
+            level_name: "World".to_string(),
             game_mode: GameMode {
                 creative: false,
                 immutable_world: false,
@@ -510,9 +513,32 @@ impl Game {
         game
     }
 
+    /// 源 `Minecraft::selectLevel`（Minecraft.cpp:250-267）在 `ServerLevel` 构造后落地 `LevelSettings`：
+    /// `levelName` + `LevelData` 的 gameType/spawnMobs（`LevelData.cpp:22-42`）+ `setIsCreativeMode`
+    /// → `gameMode->initAbilities(player->abilities)`（Minecraft.cpp:265、1496-1497）。
+    ///
+    /// 新建世界（WIN32 `SimpleChooseLevelScreen` → `selectLevel`）走此路径；读档走 `load_world`。
+    pub fn apply_level_settings(&mut self, level_name: String, creative: bool) {
+        self.level_name = level_name;
+        self.game_mode.creative = creative;
+        // 源 `LevelData::LevelData(const LevelSettings&, ...)`：`spawnMobs = (gameType == GameType::Survival)`。
+        self.level.spawn_mobs = !creative;
+        let gm = GameMode {
+            creative,
+            immutable_world: self.game_mode.immutable_world,
+        };
+        gm.init_abilities(&mut self.player_mut().abilities);
+    }
+
     /// 源 `Level::saveLevelData` + `Level::saveGame` + `ExternalFileLevelStorage::save`（PORT-NET-138）。
     pub fn save_world(&self, dir: &str) -> bool {
-        crate::world_storage::save_world(dir, &self.level, self.player(), self.game_mode.creative)
+        crate::world_storage::save_world(
+            dir,
+            &self.level,
+            self.player(),
+            self.game_mode.creative,
+            &self.level_name,
+        )
     }
 
     /// 源 `Minecraft::selectLevel` → `setLevel` → `_levelGenerated`（`level->loadPlayer(player, true)`；PORT-NET-138）：
@@ -522,6 +548,7 @@ impl Game {
     pub fn load_world(dir: &str) -> Option<Self> {
         let loaded = crate::world_storage::load_world_data(dir)?;
         let mut game = Self::from_level(loaded.level, loaded.level_data.seed);
+        game.level_name = loaded.level_data.level_name.clone();
         let creative = loaded.level_data.game_type == mc_world::level_data::GameType::Creative;
         game.game_mode.creative = creative;
         let gm = mc_world::game_mode::GameMode {
@@ -584,6 +611,7 @@ impl Game {
         let mut game = Game {
             level,
             player_index,
+            level_name: "World".to_string(),
             game_mode: GameMode {
                 creative: false,
                 immutable_world: false,

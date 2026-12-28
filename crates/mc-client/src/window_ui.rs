@@ -15,11 +15,14 @@ use crate::font::Font;
 use crate::hud_render::HudBatch;
 use crate::join_game::{JoinGameAction, JoinGameScreen};
 use crate::play::ContainerOpenRequest;
+use crate::select_world::{LevelSummary, SelectWorldScreen, SwClick};
 use crate::selection_list::SelectionList;
 use crate::server_list::{address_host, ServerDiscovery, LOCATE_BASE_PORT};
 use crate::start_menu::{MenuClick, StartMenu};
 use crate::textures::name as tex_name;
 use crate::textures::Textures;
+use crate::world_list::{WorldEntry, WorldList};
+use crate::world_storage::WorldSummary;
 
 /// 源 `Gui::InvGuiScale` 的 Rust 窗口既有取值（1/3；HUD 渲染同值）。
 pub const INV_GUI_SCALE: f32 = 1.0 / 3.0;
@@ -88,8 +91,32 @@ pub enum ScreenAction {
     JoinServer(PingedCompatibleServer),
     /// JoinGameScreen 的 Back / ESC：`cancelLocateMultiplayer()` + StartMenu。
     BackToStartMenu,
-    /// StartMenu 的 Start Game（源进入 SelectWorldScreen；窗口 SelectWorld UI 未移植，近似进入单机世界）。
-    StartSinglePlayer,
+    /// StartMenu 的 Start Game：源 `screenChooser.setScreen(SCREEN_SELECTWORLD)`（StartMenuScreen.cpp:112-141）。
+    OpenSelectWorld,
+    /// SelectWorld 选中已有存档：源 `selectLevel(id, name, LevelSettings::None())` + ProgressScreen。
+    LoadWorld {
+        dir: String,
+    },
+    /// SelectWorld 的 Create new（WIN32 分支）：`setScreen(new SimpleChooseLevelScreen(getUniqueLevelName("perf")))`。
+    OpenCreateWorld {
+        level_id: String,
+    },
+    /// SimpleChooseLevelScreen 选定模式：`selectLevel(id, id, LevelSettings(getEpochTimeS(), gameType))` + ProgressScreen。
+    CreateWorld {
+        level_id: String,
+        game_type: i32,
+    },
+    /// SelectWorld 的 Delete：源 `setScreen(new DeleteWorldScreen(level))`（确认屏）。
+    OpenDeleteWorld {
+        dir: String,
+        name: String,
+    },
+    /// DeleteWorldScreen 的 `postResult(true)`：`storageSource->deleteLevel(id)` 后回 SelectWorld。
+    ConfirmDeleteWorld {
+        dir: String,
+    },
+    /// 删除确认 Cancel / 选择模式 Back / 删除完成后：重建 SelectWorld（源 `screenChooser.setScreen(SCREEN_SELECTWORLD)`）。
+    ReloadSelectWorld,
     /// ESC 的 `setScreen(NULL)`（`level == NULL` → StartMenu）。
     CloseScreen,
     /// InBedScreen 的 "Leave Bed" 按钮：`player->stopSleepInBed(true, true, true)` + `setScreen(NULL)`
@@ -241,6 +268,86 @@ impl UiPainter {
             let face = b.render_face(font, &mut self.t, false, xm, ym);
             self.push(face);
         }
+    }
+
+    /// 带 UV 的四边形（源 `Tesselator::vertexUV`；`rgb` 为 RGB，`alpha` 0-255）。
+    #[allow(clippy::too_many_arguments)]
+    fn quad(
+        &mut self,
+        tex: &'static str,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        rgb: u32,
+        alpha: u8,
+    ) {
+        self.bind(tex);
+        self.t.begin_quads();
+        self.t
+            .color_rgb_packed_alpha((rgb & 0xffffff) as i32, alpha as i32);
+        self.t.vertex_uv(x0, y1, 0.0, u0, v1);
+        self.t.vertex_uv(x1, y1, 0.0, u1, v1);
+        self.t.vertex_uv(x1, y0, 0.0, u1, v0);
+        self.t.vertex_uv(x0, y0, 0.0, u0, v0);
+        let v = self.t.end();
+        self.push(v);
+    }
+
+    /// 列表底色：源 `RolledSelectionListH::render` 的 `gui/background.png`（UV 随 `xo` 平移，:175-184）。
+    fn list_background(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, xo: f32, rgb: u32) {
+        let s = 32.0f32;
+        self.bind(tex_name::DIRT);
+        self.t.begin_quads();
+        self.t.color_rgb_packed_alpha((rgb & 0xffffff) as i32, 255);
+        self.t.vertex_uv(x0, y1, 0.0, (x0 + xo) / s, y1 / s);
+        self.t.vertex_uv(x1, y1, 0.0, (x1 + xo) / s, y1 / s);
+        self.t.vertex_uv(x1, y0, 0.0, (x1 + xo) / s, y0 / s);
+        self.t.vertex_uv(x0, y0, 0.0, (x0 + xo) / s, y0 / s);
+        let v = self.t.end();
+        self.push(v);
+    }
+
+    /// 源 `WorldSelectionList::renderItem`（`SelectWorldScreen.cpp:54-86`）：四行描述 + 预览图。
+    fn world_item(
+        &mut self,
+        font: &Font,
+        e: &WorldEntry,
+        x: f32,
+        y: f32,
+        item_w: i32,
+        screen_w: i32,
+    ) {
+        let center_x = x + item_w as f32 / 2.0;
+        // 源：`Max(1.1f - |width/2 - centerx| * 0.0055f, 0.2f)`，再夹到 1。
+        let a0 = (1.1 - (screen_w as f32 / 2.0 - center_x).abs() * 0.0055).clamp(0.2, 1.0);
+        let text_color = ((255.0 * a0) as i32) * 0x010101;
+        let text_color2 = ((140.0 * a0) as i32) * 0x010101;
+        let tx = (center_x - item_w as f32 / 2.0 + 5.0) as i32;
+        let ty = (y + 42.0) as i32;
+        self.draw_string(font, &e.name, tx, ty, text_color);
+        self.draw_string(font, &e.date, tx, ty + 10, text_color2);
+        self.draw_string(font, &e.id, tx, ty + 20, text_color2);
+        self.draw_string(font, &e.game_type, tx, ty + 30, text_color2);
+        // 预览图：源中纹理加载被禁用 → 恒为 `gui/default_world.png`（:116-122）。
+        let iy = y - 8.0;
+        self.quad(
+            tex_name::DEFAULT_WORLD,
+            center_x - 32.0,
+            iy,
+            center_x + 32.0,
+            iy + 48.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            (text_color as u32) & 0xffffff,
+            255,
+        );
     }
 
     fn finish(self) -> Vec<HudBatch> {
@@ -566,6 +673,18 @@ fn button_from_menu(b: &crate::start_menu::MenuButton) -> Button {
     out
 }
 
+/// 源 `SelectWorldScreen::init` 的三个按钮（Delete/Create new/Back，`SelectWorldScreen.cpp:228-230`、`:389-391`）。
+fn buttons_from_world(model: &SelectWorldScreen) -> Vec<Button> {
+    let mut out = Vec::new();
+    for b in [&model.delete, &model.create, &model.back] {
+        let mut btn = Button::new(b.id, b.x, b.y, b.width, b.height, b.msg);
+        btn.elem.active = b.active;
+        btn.selected = b.selected;
+        out.push(btn);
+    }
+    out
+}
+
 impl StartMenuUi {
     pub fn new(mc_width: i32, mc_height: i32, font: &Font) -> Self {
         let base = ScreenBase::new(mc_width, mc_height);
@@ -598,8 +717,8 @@ impl StartMenuUi {
     pub fn button_action(&self, id: i32) -> ScreenAction {
         match self.menu.button_clicked(id) {
             MenuClick::JoinGame => ScreenAction::OpenJoinGame,
-            // 源进入 SelectWorldScreen；窗口 SelectWorld UI 未移植 → 近似进入单机世界（差异登记）
-            MenuClick::SelectWorld => ScreenAction::StartSinglePlayer,
+            // 源 `screenChooser.setScreen(SCREEN_SELECTWORLD)`（PORT-CLIENT-126）
+            MenuClick::SelectWorld => ScreenAction::OpenSelectWorld,
             // 源 OptionsScreen / buyGame（Buy 按钮仅在 DEMO_MODE 加入）：窗口未移植 → 无动作
             _ => ScreenAction::None,
         }
@@ -835,6 +954,439 @@ impl ContainerUi {
     }
 }
 
+/// 选世界屏的窗口 UI（源 `SelectWorldScreen.cpp:227-486`）。
+///
+/// 差异登记：桌面版源的 `bWorldView`（进入/预览世界、TAB 切换）未实现；选中即回 `selectLevel`。
+pub struct SelectWorldUi {
+    pub base: ScreenBase,
+    pub model: SelectWorldScreen,
+    pub list: WorldList,
+    /// `WorldList::commit` 的条目（源 `worldsList->levels`）。
+    pub entries: Vec<WorldEntry>,
+    /// 源 `loadLevelSource` 过滤后的存档表（`_tmp` 已剔除；与 `entries` 一一对应）。
+    pub summaries: Vec<WorldSummary>,
+    /// 当前选中条目（源 `worldsList->levels[worldsList->selectedItem]`）。
+    pub selected: Option<WorldSummary>,
+}
+
+impl SelectWorldUi {
+    pub fn new(mc_width: i32, mc_height: i32) -> Self {
+        let base = ScreenBase::new(mc_width, mc_height);
+        let (w, h) = (base.width, base.height);
+        let mut model = SelectWorldScreen::new(w, h);
+        model.setup_positions();
+        let mut ui = SelectWorldUi {
+            base,
+            model,
+            list: WorldList::new(w, h),
+            entries: Vec::new(),
+            summaries: Vec::new(),
+            selected: None,
+        };
+        ui.sync_buttons();
+        ui
+    }
+
+    /// 源 `init` 的 `buttons.push_back(&bDelete/&bCreate/&bBack)` 与 `delete.active` 同步。
+    fn sync_buttons(&mut self) {
+        self.base.buttons = buttons_from_world(&self.model);
+    }
+
+    /// 源 `init` + `loadLevelSource` + `commit`（SelectWorldScreen.cpp:383-399、:449-459）。
+    pub fn reload(&mut self, summaries: Vec<WorldSummary>) {
+        // 源 `loadLevelSource`：过滤 TempLevelId（`_tmp`）后装入列表。
+        // 源 `loadLevelSource`（:455-458）：`if (levels[i].id != LevelStorageSource::TempLevelId)`。
+        self.summaries = summaries
+            .into_iter()
+            .filter(|s| s.id != crate::world_storage::TEMP_LEVEL_ID)
+            .collect();
+        self.list.base.num_items = self.summaries.len() as i32;
+        self.model.levels = self
+            .summaries
+            .iter()
+            .map(|s| LevelSummary {
+                id: s.id.clone(),
+                name: s.name.clone(),
+            })
+            .collect();
+        let entries: Vec<(String, String, String, String)> = self
+            .summaries
+            .iter()
+            .map(|s| {
+                // 源 `getDateString`（AppPlatform_win32.h:103-107）：`<s> s (UTC)`。
+                let date = format!("{} s (UTC)", s.last_played);
+                let game_type = match s.game_type {
+                    1 => "Survival",
+                    2 => "Creative",
+                    _ => "Undefined",
+                };
+                (s.name.clone(), date, s.id.clone(), game_type.to_string())
+            })
+            .collect();
+        self.entries = self.list.commit(&entries);
+        self.sync_selected();
+    }
+
+    fn sync_selected(&mut self) {
+        let idx = self.list.selected_item;
+        self.model.selected_item = idx;
+        self.selected = if idx >= 0 {
+            self.summaries.get(idx as usize).cloned()
+        } else {
+            None
+        };
+        // 源 `tick` 末尾：`bDelete.active = isIndexValid(worldsList->selectedItem)`。
+        self.model.update_delete_active();
+        self.sync_buttons();
+    }
+
+    /// 源 `SelectWorldScreen::buttonClicked`（:244-274）。
+    pub fn button_action(&mut self, id: i32) -> ScreenAction {
+        match self.model.button_clicked(id) {
+            SwClick::Back => ScreenAction::BackToStartMenu,
+            SwClick::Create => ScreenAction::OpenCreateWorld {
+                level_id: self.model.unique_level_name("perf"),
+            },
+            SwClick::Delete => match &self.selected {
+                Some(s) => ScreenAction::OpenDeleteWorld {
+                    dir: s.dir.clone(),
+                    name: s.name.clone(),
+                },
+                None => ScreenAction::None,
+            },
+            SwClick::WorldView | SwClick::None => ScreenAction::None,
+        }
+    }
+
+    pub fn mouse_moved(&mut self, physical_x: f32, physical_y: f32) {
+        self.base.set_mouse(physical_x, physical_y);
+    }
+
+    pub fn mouse_button(&mut self, pressed: bool) -> (Option<i32>, ScreenAction) {
+        let id = self.base.mouse_button(pressed);
+        let action = match id {
+            Some(id) => self.button_action(id),
+            None => ScreenAction::None,
+        };
+        (id, action)
+    }
+
+    /// 源 `WorldSelectionList::tick` + `Screen::tick`；`mouse_down` 供列表 tick 判据。
+    pub fn tick(&mut self, _now_ms: u64) -> bool {
+        // 源 `tick`：`if (Mouse::isButtonDown(LEFT) || dragState == 0) return;`
+        self.list.mouse_down = self.base.mouse_left;
+        let changed = self.list.tick();
+        self.sync_selected();
+        changed
+    }
+
+    /// 源 `render` 的鼠标状态机（`RolledSelectionListH.cpp:101-166`）+ `WorldSelectionList::selectItem`（`:39-48`）。
+    /// 返回 `take_picked_level` 的目录（源 `tick` 里 `hasPickedLevel` → `selectLevel`）。
+    pub fn frame(&mut self, now_ms: u64) -> Option<String> {
+        let xm = self.base.xm;
+        let ym = self.base.ym;
+        let is_down = self.base.mouse_left;
+        let (slot, _cancelled) = self
+            .list
+            .base
+            .handle_mouse(xm, ym, is_down, now_ms as i64, 0.0);
+        if let Some(slot) = slot {
+            // 源 `selectItem`：`selectedItem < 0 || selectedItem != item` 直接返回。
+            if self.list.selected_item >= 0 && self.list.selected_item == slot {
+                if let Some(s) = self.summaries.get(slot as usize) {
+                    return Some(s.dir.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// 源 `SelectWorldScreen::render`（:419-447）。
+    pub fn render(&self, font: &Font) -> Vec<HudBatch> {
+        let mut p = UiPainter::new();
+        let (w, h) = (self.base.width, self.base.height);
+        p.dirt_tile(0.0, 0.0, w as f32, h as f32, 0x404040, 255, 0.0);
+        // 列表区背景 + 条目 + 选中框。
+        self.render_list(&mut p, font);
+        p.render_buttons(&self.base, font);
+        p.draw_centered(font, "Select world", w / 2, 8, 0x00ff_ffff);
+        p.finish()
+    }
+
+    fn render_list(&self, p: &mut UiPainter, font: &Font) {
+        let (w, h) = (self.base.width, self.base.height);
+        let base = &self.list.base;
+        let xo = self.list.get_pos(1.0);
+        // 列表区：源构造 `RolledSelectionListH(width, height, 0, width, 26, height-32, 120)`。
+        let y0 = 26.0;
+        let y1 = (h - 32) as f32;
+        p.list_background(0.0, y0, w as f32, y1, xo, 0x202020);
+        let row_y = h / 2 - 48 + 8;
+        let row_base_x = 0.0 - xo;
+        for i in 0..base.num_items {
+            let x = row_base_x + i as f32 * base.item_width as f32;
+            if x > w as f32 || (x + base.item_width as f32) < 0.0 {
+                continue;
+            }
+            // 源 `render`（RolledSelectionListH.cpp:206-235）：选中项先画框，再 `renderItem`。
+            if base.render_selection && i == self.list.selected_item {
+                let sy0 = h as f32 / 2.0 - 48.0 - 4.0;
+                let sy1 = h as f32 / 2.0 + 48.0 - 4.0;
+                let color = if base.component_selected {
+                    0x7f89bf
+                } else {
+                    0x808080
+                };
+                p.quad(
+                    tex_name::WHITE,
+                    x - 1.0,
+                    sy0,
+                    x + base.item_width as f32 + 1.0,
+                    sy1,
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    color,
+                    255,
+                );
+                p.quad(
+                    tex_name::WHITE,
+                    x,
+                    sy0 + 1.0,
+                    x + base.item_width as f32,
+                    sy1 - 1.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    0x000000,
+                    255,
+                );
+            }
+            if let Some(e) = self.entries.get(i as usize) {
+                p.world_item(font, e, x, row_y as f32, base.item_width, w);
+            }
+        }
+        // 上下遮罩（源 `renderHoleBackground`，0x505050）：顶 26 / 底 height-32。
+        p.dirt_tile(0.0, 0.0, w as f32, y0, 0x505050, 255, 0.0);
+        p.dirt_tile(0.0, y1, w as f32, h as f32, 0x505050, 255, 0.0);
+    }
+
+    pub fn resize(&mut self, mc_width: i32, mc_height: i32) {
+        self.base.resize(mc_width, mc_height);
+        let (w, h) = (self.base.width, self.base.height);
+        self.model.width = w;
+        self.model.height = h;
+        self.model.setup_positions();
+        self.sync_buttons();
+        self.list.base.width = w;
+        self.list.base.height = h;
+        self.list.base.x0 = 0.0;
+        self.list.base.x1 = w as f32;
+        self.list.base.y0 = 26.0;
+        self.list.base.y1 = (h - 32) as f32;
+    }
+}
+
+/// 源 `ConfirmScreen` + `DeleteWorldScreen`（ConfirmScreen.cpp:32-84、SelectWorldScreen.cpp:491-507）。
+pub struct ConfirmUi {
+    pub base: ScreenBase,
+    pub title1: String,
+    pub title2: String,
+    pub parent: ConfirmParent,
+}
+
+/// 确认屏的父屏动作（源 `Screen::postResult` 的 parent->confirmResult）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmParent {
+    /// DeleteWorldScreen：`postResult(true)` → `deleteLevel`；false → 回 SelectWorld。
+    DeleteWorld { dir: String },
+}
+
+impl ConfirmUi {
+    pub fn new(
+        mc_width: i32,
+        mc_height: i32,
+        title1: &str,
+        title2: &str,
+        parent: ConfirmParent,
+    ) -> Self {
+        let mut base = ScreenBase::new(mc_width, mc_height);
+        // 源 `ConfirmScreen::setupPositions`：yes(0)=Delete / no(1)=Cancel，宽 120 高 24。
+        let bw = 120;
+        let bh = 24;
+        base.buttons.push(Button::new(0, 0, 0, bw, bh, "Delete"));
+        base.buttons.push(Button::new(1, 0, 0, bw, bh, "Cancel"));
+        let y = base.height / 6 + 72;
+        base.buttons[0].elem.x = base.width / 2 - bw - 4;
+        base.buttons[0].elem.y = y;
+        base.buttons[1].elem.x = base.width / 2 + 4;
+        base.buttons[1].elem.y = y;
+        ConfirmUi {
+            base,
+            title1: title1.to_string(),
+            title2: title2.to_string(),
+            parent,
+        }
+    }
+
+    pub fn mouse_moved(&mut self, physical_x: f32, physical_y: f32) {
+        self.base.set_mouse(physical_x, physical_y);
+    }
+
+    pub fn mouse_button(&mut self, pressed: bool) -> (Option<i32>, ScreenAction) {
+        let id = self.base.mouse_button(pressed);
+        let action = match id {
+            Some(0) => match &self.parent {
+                ConfirmParent::DeleteWorld { dir } => {
+                    ScreenAction::ConfirmDeleteWorld { dir: dir.clone() }
+                }
+            },
+            Some(_) => ScreenAction::ReloadSelectWorld,
+            None => ScreenAction::None,
+        };
+        (id, action)
+    }
+
+    pub fn key_pressed(&mut self, key: i32) -> Option<ScreenAction> {
+        // 源 `ConfirmScreen::handleBackEvent`（:60-64）：ESC（isDown 后）→ `postResult(false)`。
+        if key == mc_platform::window::key::ESCAPE {
+            return Some(ScreenAction::ReloadSelectWorld);
+        }
+        None
+    }
+
+    /// 源 `ConfirmScreen::render`（:66-74）：泥土背景 + 两行标题 + 按钮。
+    pub fn render(&self, font: &Font) -> Vec<HudBatch> {
+        let mut p = UiPainter::new();
+        let (w, h) = (self.base.width, self.base.height);
+        p.dirt_tile(0.0, 0.0, w as f32, h as f32, 0x404040, 255, 0.0);
+        p.draw_centered(font, &self.title1, w / 2, 50, 0x00ff_ffff);
+        p.draw_centered(font, &self.title2, w / 2, 70, 0x00ff_ffff);
+        p.render_buttons(&self.base, font);
+        p.finish()
+    }
+
+    /// 源 `ConfirmScreen::setSize` → `setupPositions`（:49-58）。
+    pub fn resize(&mut self, mc_width: i32, mc_height: i32) {
+        self.base.resize(mc_width, mc_height);
+        let bw = 120;
+        let y = self.base.height / 6 + 72;
+        if self.base.buttons.len() >= 2 {
+            self.base.buttons[0].elem.x = self.base.width / 2 - bw - 4;
+            self.base.buttons[0].elem.y = y;
+            self.base.buttons[1].elem.x = self.base.width / 2 + 4;
+            self.base.buttons[1].elem.y = y;
+        }
+    }
+}
+
+/// 选择模式屏（源 `SimpleChooseLevelScreen.cpp` WIN32 分支：Creative/Survival/Back）。
+pub struct ChooseModeUi {
+    pub base: ScreenBase,
+    pub level_id: String,
+    /// 源 `SimpleChooseLevelScreen::hasChosen`（:14、:74-75、:90）：选中一次后忽略后续模式点击。
+    pub has_chosen: bool,
+}
+
+impl ChooseModeUi {
+    pub fn new(mc_width: i32, mc_height: i32, level_id: String) -> Self {
+        let base = ScreenBase::new(mc_width, mc_height);
+        ChooseModeUi {
+            base,
+            level_id,
+            has_chosen: false,
+        }
+    }
+
+    /// 源 `SimpleChooseLevelScreen::setupPositions`（:45-54）。
+    pub fn setup_positions(&mut self) {
+        let w = self.base.width;
+        let h = self.base.height;
+        let ids = [1, 2, 3];
+        let labels = ["Creative mode", "Survival mode", "Back"];
+        self.base.buttons = ids
+            .iter()
+            .zip(labels.iter())
+            .map(|(id, label)| Button::new(*id, 0, 0, 120, 24, label))
+            .collect();
+        self.base.buttons[0].elem.x = (w - 120) / 2;
+        self.base.buttons[0].elem.y = h / 3 - 40;
+        self.base.buttons[1].elem.x = (w - 120) / 2;
+        self.base.buttons[1].elem.y = 2 * h / 3 - 40;
+        self.base.buttons[2].elem.x = self.base.buttons[1].elem.x + 120 - 120;
+        self.base.buttons[2].elem.y = h - 40;
+    }
+
+    pub fn mouse_moved(&mut self, physical_x: f32, physical_y: f32) {
+        self.base.set_mouse(physical_x, physical_y);
+    }
+
+    pub fn mouse_button(&mut self, pressed: bool) -> (Option<i32>, ScreenAction) {
+        let id = self.base.mouse_button(pressed);
+        // 源 `buttonClicked`（:68-91）：先判 bBack 直接回 StartMenu，再 `if (hasChosen) return;`
+        // 挡住重复模式点击，选中后置 `hasChosen = true` 再启动准备。
+        let action = match id {
+            Some(1) if !self.has_chosen => {
+                self.has_chosen = true;
+                ScreenAction::CreateWorld {
+                    level_id: self.level_id.clone(),
+                    game_type: 2, // Creative
+                }
+            }
+            Some(2) if !self.has_chosen => {
+                self.has_chosen = true;
+                ScreenAction::CreateWorld {
+                    level_id: self.level_id.clone(),
+                    game_type: 1, // Survival
+                }
+            }
+            Some(1) | Some(2) => ScreenAction::None,
+            // 源 `buttonClicked` bBack：`setScreen(SCREEN_STARTMENU)`（:70-73）。
+            Some(_) => ScreenAction::BackToStartMenu,
+            None => ScreenAction::None,
+        };
+        (id, action)
+    }
+
+    /// 源 `SimpleChooseLevelScreen::render`（:56-66）：两行模式说明。
+    pub fn render(&self, font: &Font) -> Vec<HudBatch> {
+        let mut p = UiPainter::new();
+        let (w, h) = (self.base.width, self.base.height);
+        p.dirt_tile(0.0, 0.0, w as f32, h as f32, 0x404040, 255, 0.0);
+        // 源 :61-62：
+        //   drawCenteredString("Mobs, health and gather resources", w/2, bSurvival.y + bSurvival.height + 4)
+        //   drawCenteredString("Unlimited resources and flying", w/2, bCreative.y + bCreative.height + 4)
+        let color = 0xffcc_ccccu32 as i32;
+        if let (Some(creative), Some(survival)) =
+            (self.base.buttons.first(), self.base.buttons.get(1))
+        {
+            p.draw_centered(
+                font,
+                "Unlimited resources and flying",
+                w / 2,
+                creative.elem.y + creative.elem.height + 4,
+                color,
+            );
+            p.draw_centered(
+                font,
+                "Mobs, health and gather resources",
+                w / 2,
+                survival.elem.y + survival.elem.height + 4,
+                color,
+            );
+        }
+        p.render_buttons(&self.base, font);
+        p.finish()
+    }
+
+    pub fn resize(&mut self, mc_width: i32, mc_height: i32) {
+        self.base.resize(mc_width, mc_height);
+        self.setup_positions();
+    }
+}
+
 /// 窗口当前屏幕（源 `Minecraft::screen`，`None` = 游戏内无屏幕）。
 #[allow(clippy::large_enum_variant)]
 pub enum WindowScreen {
@@ -845,6 +1397,12 @@ pub enum WindowScreen {
     InBed(InBedUi),
     /// 容器界面（源 ChestScreen/FurnaceScreen 的最小呈现；ESC → closeContainer）。
     Container(ContainerUi),
+    /// 选世界屏（源 `SelectWorldScreen`，PORT-CLIENT-126）。
+    SelectWorld(Box<SelectWorldUi>),
+    /// 选择模式屏（源 `SimpleChooseLevelScreen` WIN32 分支）。
+    ChooseMode(Box<ChooseModeUi>),
+    /// 确认屏（源 `ConfirmScreen` / `DeleteWorldScreen`）。
+    Confirm(Box<ConfirmUi>),
 }
 
 impl WindowScreen {
@@ -854,6 +1412,10 @@ impl WindowScreen {
             WindowScreen::StartMenu(ui) => ui.tick(),
             WindowScreen::JoinGame(ui) => ui.tick(now_ms),
             WindowScreen::Progress(ui) => ui.tick(),
+            WindowScreen::SelectWorld(ui) => {
+                ui.tick(now_ms);
+            }
+            WindowScreen::ChooseMode(_) | WindowScreen::Confirm(_) => {}
             WindowScreen::InBed(_) | WindowScreen::Container(_) => {}
         }
     }
@@ -868,6 +1430,10 @@ impl WindowScreen {
     pub fn frame(&mut self, now_ms: u64) -> ScreenAction {
         match self {
             WindowScreen::JoinGame(ui) => ui.frame(now_ms),
+            WindowScreen::SelectWorld(ui) => match ui.frame(now_ms) {
+                Some(dir) => ScreenAction::LoadWorld { dir },
+                None => ScreenAction::None,
+            },
             _ => ScreenAction::None,
         }
     }
@@ -879,6 +1445,9 @@ impl WindowScreen {
             WindowScreen::Progress(ui) => ui.mouse_moved(physical_x, physical_y),
             WindowScreen::InBed(ui) => ui.mouse_moved(physical_x, physical_y),
             WindowScreen::Container(ui) => ui.mouse_moved(physical_x, physical_y),
+            WindowScreen::SelectWorld(ui) => ui.mouse_moved(physical_x, physical_y),
+            WindowScreen::ChooseMode(ui) => ui.mouse_moved(physical_x, physical_y),
+            WindowScreen::Confirm(ui) => ui.mouse_moved(physical_x, physical_y),
         }
     }
 
@@ -890,6 +1459,9 @@ impl WindowScreen {
             WindowScreen::Progress(ui) => (ui.base.mouse_button(pressed), ScreenAction::None),
             WindowScreen::InBed(ui) => ui.mouse_button(pressed),
             WindowScreen::Container(ui) => (ui.base.mouse_button(pressed), ScreenAction::None),
+            WindowScreen::SelectWorld(ui) => ui.mouse_button(pressed),
+            WindowScreen::ChooseMode(ui) => ui.mouse_button(pressed),
+            WindowScreen::Confirm(ui) => ui.mouse_button(pressed),
         }
     }
 
@@ -907,6 +1479,11 @@ impl WindowScreen {
             WindowScreen::Container(ui) => {
                 Some(ScreenAction::CloseContainer(ui.request.container_id))
             }
+            // 源 `Screen::keyPressed(ESC)` → `setScreen(NULL)`；`level == NULL` → StartMenu。
+            WindowScreen::SelectWorld(_) | WindowScreen::ChooseMode(_) => {
+                Some(ScreenAction::BackToStartMenu)
+            }
+            WindowScreen::Confirm(ui) => ui.key_pressed(key),
         }
     }
 
@@ -917,6 +1494,9 @@ impl WindowScreen {
             WindowScreen::Progress(ui) => ui.render(font, now_ms),
             WindowScreen::InBed(ui) => ui.render(font),
             WindowScreen::Container(ui) => ui.render(font),
+            WindowScreen::SelectWorld(ui) => ui.render(font),
+            WindowScreen::ChooseMode(ui) => ui.render(font),
+            WindowScreen::Confirm(ui) => ui.render(font),
         }
     }
 
@@ -927,6 +1507,9 @@ impl WindowScreen {
             WindowScreen::Progress(ui) => ui.base.resize(mc_width, mc_height),
             WindowScreen::InBed(ui) => ui.resize(mc_width, mc_height),
             WindowScreen::Container(ui) => ui.base.resize(mc_width, mc_height),
+            WindowScreen::SelectWorld(ui) => ui.resize(mc_width, mc_height),
+            WindowScreen::ChooseMode(ui) => ui.resize(mc_width, mc_height),
+            WindowScreen::Confirm(ui) => ui.resize(mc_width, mc_height),
         }
     }
 }
@@ -1127,7 +1710,7 @@ mod tests {
         assert_eq!(ids, vec![2, 3, 4]);
         assert!(ui.base.buttons.iter().all(|b| b.elem.active));
         assert_eq!(ui.button_action(3), ScreenAction::OpenJoinGame);
-        assert_eq!(ui.button_action(2), ScreenAction::StartSinglePlayer);
+        assert_eq!(ui.button_action(2), ScreenAction::OpenSelectWorld);
         assert_eq!(ui.button_action(4), ScreenAction::None);
         // 源布局：yBase = height/2 + 25；host.y = yBase - 28；join.y = yBase；options.y = yBase + 30
         let y_base = 213 / 2 + 25;
@@ -1213,6 +1796,200 @@ mod tests {
             screen.key_pressed(mc_platform::window::key::ESCAPE),
             Some(ScreenAction::CloseInGameScreen)
         );
+    }
+
+    fn world_summary(id: &str, name: &str, last_played: i32, game_type: i32) -> WorldSummary {
+        WorldSummary {
+            dir: format!("root/{id}"),
+            id: id.to_string(),
+            name: name.to_string(),
+            last_played,
+            game_type,
+        }
+    }
+
+    #[test]
+    fn select_world_layout_and_actions() {
+        let mut ui = SelectWorldUi::new(1024, 640);
+        assert_eq!(ui.base.width, 341);
+        assert_eq!(ui.base.height, 213);
+        // 源 `init` 的按钮顺序：Delete(1) / Create new(2) / Back(3)。
+        let ids: Vec<i32> = ui.base.buttons.iter().map(|b| b.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert!(!ui.base.buttons[0].elem.active, "初始无选中 → Delete 禁用");
+        // 源 setupPositions（SelectWorldScreen.cpp:401-417）：yBase = height - 28，宽 84。
+        assert_eq!(ui.base.buttons[0].elem.y, 213 - 28);
+        assert_eq!(ui.base.buttons[1].elem.y, 213 - 28);
+        assert_eq!(ui.base.buttons[2].elem.y, 213 - 28);
+        assert_eq!(ui.base.buttons[0].elem.width, 84);
+        assert_eq!(ui.base.buttons[1].elem.width, 84);
+        assert_eq!(ui.base.buttons[2].elem.width, 84);
+        assert_eq!(ui.base.buttons[0].elem.x, 341 / 2 - 4 - 84 - 42);
+        assert_eq!(ui.base.buttons[1].elem.x, 341 / 2 - 42);
+        assert_eq!(ui.base.buttons[2].elem.x, 341 / 2 + 4 + 84 - 42);
+        // Back → StartMenu；无选中时 Delete 无动作。
+        assert_eq!(ui.button_action(3), ScreenAction::BackToStartMenu);
+        assert_eq!(ui.button_action(1), ScreenAction::None);
+    }
+
+    #[test]
+    fn select_world_reload_filters_temp_and_builds_rows() {
+        let mut ui = SelectWorldUi::new(1024, 640);
+        ui.reload(vec![
+            world_summary("w2", "Two", 300, 1),
+            world_summary("w1", "One", 100, 2),
+            world_summary("_LastJoinedServer", "Temp", 999, 1),
+        ]);
+        assert_eq!(ui.summaries.len(), 2, "源 loadLevelSource 过滤 TempLevelId");
+        assert_eq!(ui.list.base.num_items, 2);
+        assert_eq!(ui.entries.len(), 2);
+        // 源 commit：预览图名恒 gui/default_world.png；四行 = name/date/id/gameType。
+        assert_eq!(ui.entries[0].image_name, "gui/default_world.png");
+        assert_eq!(ui.entries[0].name, "Two");
+        assert_eq!(ui.entries[0].date, "300 s (UTC)");
+        assert_eq!(ui.entries[0].id, "w2");
+        assert_eq!(ui.entries[0].game_type, "Survival");
+        assert_eq!(ui.entries[1].game_type, "Creative");
+        assert_eq!(ui.entries[1].date, "100 s (UTC)");
+        assert!(ui.base.buttons[0].elem.active, "有选中 → Delete 启用");
+    }
+
+    #[test]
+    fn select_world_create_and_delete_actions() {
+        let mut ui = SelectWorldUi::new(1024, 640);
+        ui.reload(vec![world_summary("perf", "Existing", 1, 1)]);
+        // 源 `tick` WIN32：`getUniqueLevelName("perf")` → "perf-"。
+        assert_eq!(
+            ui.button_action(2),
+            ScreenAction::OpenCreateWorld {
+                level_id: "perf-".to_string()
+            }
+        );
+        // 源 `buttonClicked` bDelete → DeleteWorldScreen。
+        assert_eq!(
+            ui.button_action(1),
+            ScreenAction::OpenDeleteWorld {
+                dir: "root/perf".to_string(),
+                name: "Existing".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn select_world_render_batches_contain_dirt_preview_and_title() {
+        let font = test_font();
+        let mut ui = SelectWorldUi::new(1024, 640);
+        ui.reload(vec![world_summary("w1", "One", 100, 1)]);
+        let batches = ui.render(&font);
+        let names: Vec<&str> = batches.iter().map(|b| b.texture).collect();
+        assert_eq!(names.first(), Some(&tex_name::DIRT));
+        assert!(names.contains(&tex_name::DEFAULT_WORLD));
+        assert!(names.contains(&tex_name::FONT));
+        assert!(names.contains(&tex_name::GUI));
+    }
+
+    #[test]
+    fn delete_confirm_layout_and_results() {
+        let mut ui = ConfirmUi::new(
+            1024,
+            640,
+            "Are you sure you want to delete this world?",
+            "'W' will be lost forever!",
+            ConfirmParent::DeleteWorld {
+                dir: "root/w".to_string(),
+            },
+        );
+        // 源 ConfirmScreen::setupPositions（:49-58）：120×24，y = height/6 + 72。
+        assert_eq!(ui.base.buttons.len(), 2);
+        assert_eq!(ui.base.buttons[0].elem.width, 120);
+        assert_eq!(ui.base.buttons[0].elem.height, 24);
+        assert_eq!(ui.base.buttons[0].elem.x, 341 / 2 - 124);
+        assert_eq!(ui.base.buttons[1].elem.x, 341 / 2 + 4);
+        assert_eq!(ui.base.buttons[0].elem.y, 213 / 6 + 72);
+        assert_eq!(ui.base.buttons[0].id, 0);
+        assert_eq!(ui.base.buttons[1].id, 1);
+        // 源 `buttonClicked`：id==0 → postResult(true)。
+        let (id, action) = ui.mouse_button(false);
+        assert!(id.is_none());
+        assert_eq!(action, ScreenAction::None);
+        let b = ui.base.buttons[0].elem;
+        let px = (b.x + b.width / 2) as f32 * 1024.0 / 341.0;
+        let py = (b.y + b.height / 2 + 1) as f32 * 640.0 / 213.0;
+        ui.mouse_moved(px, py);
+        ui.mouse_button(true);
+        let (id, action) = ui.mouse_button(false);
+        assert_eq!(id, Some(0));
+        assert_eq!(
+            action,
+            ScreenAction::ConfirmDeleteWorld {
+                dir: "root/w".to_string()
+            }
+        );
+        // ESC → postResult(false)
+        assert_eq!(
+            ui.key_pressed(mc_platform::window::key::ESCAPE),
+            Some(ScreenAction::ReloadSelectWorld)
+        );
+    }
+
+    #[test]
+    fn choose_mode_layout_and_actions() {
+        let mut ui = ChooseModeUi::new(1024, 640, "perf".to_string());
+        ui.setup_positions();
+        assert_eq!(ui.base.buttons.len(), 3);
+        // 源 SimpleChooseLevelScreen::setupPositions（:45-54）：
+        //   creative.y = h/3 - 40; survival.y = 2h/3 - 40; back.x = survival.x; back.y = h - 40。
+        assert_eq!(ui.base.buttons[0].elem.x, (341 - 120) / 2);
+        assert_eq!(ui.base.buttons[0].elem.y, 213 / 3 - 40);
+        assert_eq!(ui.base.buttons[1].elem.y, 2 * 213 / 3 - 40);
+        assert_eq!(ui.base.buttons[2].elem.x, (341 - 120) / 2);
+        assert_eq!(ui.base.buttons[2].elem.y, 213 - 40);
+        assert_eq!(
+            ui.base.buttons.iter().map(|b| b.id).collect::<Vec<i32>>(),
+            vec![1, 2, 3]
+        );
+        // Creative(1) → CreateWorld(game_type=2)
+        let b = ui.base.buttons[0].elem;
+        let px = (b.x + b.width / 2) as f32 * 1024.0 / 341.0;
+        let py = (b.y + b.height / 2 + 1) as f32 * 640.0 / 213.0;
+        ui.mouse_moved(px, py);
+        ui.mouse_button(true);
+        let (id, action) = ui.mouse_button(false);
+        assert_eq!(id, Some(1));
+        assert_eq!(
+            action,
+            ScreenAction::CreateWorld {
+                level_id: "perf".to_string(),
+                game_type: 2
+            }
+        );
+    }
+
+    #[test]
+    fn choose_mode_ignores_repeat_choice_but_back_still_works() {
+        let mut ui = ChooseModeUi::new(1024, 640, "perf".to_string());
+        ui.setup_positions();
+        let click = |ui: &mut ChooseModeUi, idx: usize| {
+            let b = ui.base.buttons[idx].elem;
+            let px = (b.x + b.width / 2) as f32 * 1024.0 / 341.0;
+            let py = (b.y + b.height / 2 + 1) as f32 * 640.0 / 213.0;
+            ui.mouse_moved(px, py);
+            ui.mouse_button(true);
+            ui.mouse_button(false)
+        };
+        let (_, first) = click(&mut ui, 0);
+        assert!(matches!(
+            first,
+            ScreenAction::CreateWorld { game_type: 2, .. }
+        ));
+        assert!(ui.has_chosen);
+        // 源 `buttonClicked`（:74-75）：`if (hasChosen) return;` → 再次选模式不再触发。
+        let (id, second) = click(&mut ui, 1);
+        assert_eq!(id, Some(2));
+        assert_eq!(second, ScreenAction::None);
+        // bBack 判断在 hasChosen 之前（:70-73）→ 仍回 StartMenu。
+        let (_, back) = click(&mut ui, 2);
+        assert_eq!(back, ScreenAction::BackToStartMenu);
     }
 
     #[test]

@@ -58,6 +58,7 @@ fn main() {
         "images/gui/background.png",
         "images/gui/title.png",
         "images/gui/touchgui.png",
+        "images/gui/default_world.png",
         "font/default.png",
         "lang/en_US.lang",
     ];

@@ -5,7 +5,8 @@
 
 use mc_core::mth;
 use mc_render::entity_model::{
-    ChickenModel, CowModel, CreeperModel, PigModel, SheepModel, SkeletonModel, ZombieModel,
+    ChickenModel, CowModel, CreeperModel, PigModel, SheepFurModel, SheepModel, SkeletonModel,
+    ZombieModel,
 };
 use mc_render::entity_render::{Dispatcher, EntityView, RenderableModel};
 use mc_render::frustum::FrustumCuller;
@@ -226,6 +227,31 @@ pub fn build_mob_batches(
         } else {
             Dispatcher::default().bake(&view, a, humanoid, model.as_mut(), &mut st, &mut all);
             push_batch(&mut out, texture, all, false);
+        }
+        // PORT-CLIENT-131：羊皮毛层（源 `SheepRenderer::prepareArmor`：layer 0 且未剪毛）。
+        if mob.entity.entity_type == mob_types::SHEEP && !mob.sheep_is_sheared() {
+            let color = mob.sheep_color().clamp(0, 15) as usize;
+            let c = mc_world::entity::mob::kinds::SHEEP_COLORS[color];
+            let br = view.brightness;
+            let tint = [br * c[0], br * c[1], br * c[2], 1.0];
+            let mut fur = SheepFurModel::new();
+            let mut st_fur = TransformStack::new();
+            let mut fur_verts = Vec::new();
+            Dispatcher::default().bake_tinted(
+                &view,
+                a,
+                false,
+                &mut fur,
+                &mut st_fur,
+                tint,
+                &mut fur_verts,
+            );
+            push_batch(
+                &mut out,
+                crate::textures::name::MOB_SHEEP_FUR,
+                fur_verts,
+                false,
+            );
         }
     }
     out

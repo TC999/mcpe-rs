@@ -237,3 +237,34 @@ fn unhurt_mob_has_no_overlay_batch() {
         "未受伤不应有 overlay 批次"
     );
 }
+#[test]
+fn sheep_with_wool_gets_fur_batch() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let mut rnd = Random::new(1);
+    let mut mob = mc_world::entity::mob::kinds::spawn_sheep(&level.counter, &mut rnd);
+    mob.entity.set_pos(8.0, 64.0, 8.0);
+    level.add_mob(mob);
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
+    assert!(batches.iter().any(|b| b.texture == "mob/sheep.png"));
+    let fur = batches
+        .iter()
+        .find(|b| b.texture == "mob/sheep_fur.png")
+        .expect("未剪毛羊应有毛皮批次");
+    assert!(!fur.verts.is_empty());
+}
+
+#[test]
+fn sheared_sheep_has_no_fur_batch() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let mut rnd = Random::new(1);
+    let mut mob = mc_world::entity::mob::kinds::spawn_sheep(&level.counter, &mut rnd);
+    mob.entity.set_pos(8.0, 64.0, 8.0);
+    mob.sheep_set_sheared(true);
+    level.add_mob(mob);
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
+    assert!(batches.iter().all(|b| b.texture != "mob/sheep_fur.png"));
+}

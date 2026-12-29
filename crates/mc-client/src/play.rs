@@ -2872,12 +2872,19 @@ impl PlayApp {
         // 传入顺序交换即得本工程的 `P × V`（与区块 `mvp` 同一约定）。
         let frustum = mc_render::frustum::Frustum::calculate(&view_m, &proj);
         let culler = mc_render::frustum::FrustumCuller::new(frustum);
-        crate::entity_batch::build_mob_batches(
+        let mut batches = crate::entity_batch::build_mob_batches(
             &self.game.level,
             self.clock.alpha(),
             (cam.x, cam.y, cam.z),
             Some(&culler),
-        )
+        );
+        // PORT-CLIENT-129：掉落物 / 点燃 TNT / 下落方块。
+        batches.extend(crate::entity_batch::build_special_batches(
+            &self.game.level,
+            self.clock.alpha(),
+            cam.y_rot,
+        ));
+        batches
     }
 
     /// 每帧推进：tick + 按需重建网格。

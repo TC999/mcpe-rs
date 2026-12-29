@@ -1,6 +1,6 @@
 //! 实体渲染批次（PORT-CLIENT-127）。
 
-use mc_client::entity_batch::{build_mob_batches, mob_render_info};
+use mc_client::entity_batch::{build_mob_batches, build_special_batches, mob_render_info};
 use mc_core::random::Random;
 use mc_world::entity::mob::kinds::mob_types;
 use mc_world::entity::mob::Mob;
@@ -150,4 +150,58 @@ fn frustum_culls_entity_behind_camera() {
     let batches = build_mob_batches(&level, 0.0, (8.0, 64.0, 8.0), Some(&culler));
     // identity 视锥只包含 [-1,1]^3；实体在 (8,64,8) 之外 → 应被剔除。
     assert!(batches.is_empty(), "视锥外实体应被剔除");
+}
+#[test]
+fn item_entity_flat_batch_uses_items_texture() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let mut rnd = Random::new(1);
+    let e = mc_world::entity::Entity::new(&level.counter);
+    let item = mc_world::item_instance::ItemInstance::new(288, 1, 0);
+    level
+        .item_entities
+        .push(mc_world::entity::item::ItemEntity::new_at(
+            e, 8.0, 64.0, 8.0, item, &mut rnd,
+        ));
+    let batches = build_special_batches(&level, 0.0, 0.0);
+    let b = batches
+        .iter()
+        .find(|b| b.texture == "gui/items.png")
+        .expect("物品批次");
+    assert_eq!(b.verts.len(), 6, "单份平面图标 quad 应为 6 顶点");
+}
+
+#[test]
+fn primed_tnt_and_falling_tile_batches() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let mut rnd = Random::new(1);
+    level
+        .primed_tnts
+        .push(mc_world::entity::primed_tnt::PrimedTnt::new_at(
+            &level.counter,
+            8.0,
+            64.0,
+            8.0,
+            &mut rnd,
+        ));
+    level
+        .falling_tiles
+        .push(mc_world::entity::falling_tile::FallingTile::new_at(
+            &level.counter,
+            8.0,
+            64.0,
+            8.0,
+            12,
+            0,
+        ));
+    let batches = build_special_batches(&level, 0.0, 0.0);
+    let terrain = batches
+        .iter()
+        .find(|b| b.texture == "terrain.png")
+        .expect("地形批次");
+    // TNT 36 + 下落方块 36
+    assert_eq!(terrain.verts.len(), 72);
 }

@@ -217,3 +217,124 @@ pub fn build_mob_batches(
     }
     out
 }
+
+/// 物品图标索引（源 `ItemInstance::getIcon()`）：方块 id 走 tile 纹理，物品查 `item_table`。
+pub fn item_icon(id: i32, _aux: i32) -> i32 {
+    if id < 256 {
+        crate::tile_texture::tile_texture(id as u8)
+    } else {
+        mc_world::item_table::item(id).map(|d| d.icon).unwrap_or(-1)
+    }
+}
+
+/// 源 `Tile::getRenderShape()` 的常用 id 映射（未列出的按 `SHAPE_BLOCK`）。
+pub fn tile_render_shape(tile_id: i32) -> i32 {
+    use crate::render_shape::*;
+    match tile_id {
+        6 | 30 | 31 | 37 | 38 | 39 | 40 | 83 => SHAPE_CROSS_TEXTURE,
+        59 => SHAPE_ROWS,
+        50 => SHAPE_TORCH,
+        64 | 71 => SHAPE_DOOR,
+        65 => SHAPE_LADDER,
+        8..=11 => SHAPE_WATER,
+        51 => SHAPE_FIRE,
+        26 => SHAPE_BED,
+        53 | 67 | 108 | 109 | 114 | 128 | 156 => SHAPE_STAIRS,
+        85 => SHAPE_FENCE,
+        107 => SHAPE_FENCE_GATE,
+        102 => SHAPE_IRON_FENCE,
+        63 | 68 => SHAPE_INVISIBLE,
+        105 => SHAPE_STEM,
+        _ => SHAPE_BLOCK,
+    }
+}
+
+fn interp_entity(e: &mc_world::entity::Entity, a: f32) -> (f32, f32, f32) {
+    (
+        e.x_old + (e.x - e.x_old) * a,
+        e.y_old + (e.y - e.y_old) * a,
+        e.z_old + (e.z - e.z_old) * a,
+    )
+}
+
+fn push_batch(out: &mut Vec<EntityBatch>, texture: &'static str, verts: Vec<Vertex>) {
+    if verts.is_empty() {
+        return;
+    }
+    match out.iter_mut().find(|b| b.texture == texture) {
+        Some(b) => b.verts.extend(verts),
+        None => out.push(EntityBatch { texture, verts }),
+    }
+}
+
+/// 掉落物 / 点燃 TNT / 下落方块的渲染批次
+/// （源 `ItemRenderer` / `TntRenderer` / `FallingTileRenderer`）。
+pub fn build_special_batches(level: &Level, a: f32, player_rot_y: f32) -> Vec<EntityBatch> {
+    use mc_render::entity_special_render as spec;
+    use mc_render::tile_renderer::FaceParams;
+    let mut out: Vec<EntityBatch> = Vec::new();
+    for item in &level.item_entities {
+        let e = &item.entity;
+        let (x, y, z) = interp_entity(e, a);
+        let id = item.item.id;
+        let shape = tile_render_shape(id);
+        let is_3d = id < 256 && crate::render_shape::can_render_shape(shape);
+        let inp = spec::ItemRenderInput {
+            x,
+            y,
+            z,
+            a,
+            age: item.age,
+            bob_offs: item.bob_offs,
+            count: item.item.count,
+            item_id: id,
+            icon: item_icon(id, item.item.aux_value),
+            brightness: entity_brightness(level, e),
+            player_rot_y,
+            is_block_3d: is_3d,
+            block_shape: FaceParams::FULL,
+            block_tex: [crate::tile_texture::tile_texture(id as u8); 6],
+            cross_or_torch: shape == crate::render_shape::SHAPE_CROSS_TEXTURE
+                || shape == crate::render_shape::SHAPE_TORCH,
+            sand_or_sandstone: id == 12 || id == 24,
+        };
+        let verts = spec::render_item_entity(&inp);
+        let texture = if is_3d || id < 256 {
+            crate::textures::name::TERRAIN
+        } else {
+            crate::textures::name::GUI_ITEMS
+        };
+        push_batch(&mut out, texture, verts);
+    }
+    for tnt in &level.primed_tnts {
+        let e = &tnt.entity;
+        let (x, y, z) = interp_entity(e, a);
+        let verts = spec::render_tnt(
+            tnt.life,
+            a,
+            x,
+            y,
+            z,
+            entity_brightness(level, e),
+            &FaceParams::FULL,
+            [10, 9, 8, 8, 8, 8],
+        );
+        push_batch(&mut out, crate::textures::name::TERRAIN, verts);
+    }
+    for ft in &level.falling_tiles {
+        let e = &ft.entity;
+        let (x, y, z) = interp_entity(e, a);
+        let id = ft.tile.max(0) as u8;
+        let tex = [crate::tile_texture::tile_texture(id); 6];
+        let verts = spec::render_falling_tile(
+            &crate::play::WorldRender { level },
+            &FaceParams::FULL,
+            tex,
+            x,
+            y,
+            z,
+        );
+        push_batch(&mut out, crate::textures::name::TERRAIN, verts);
+    }
+    out
+}

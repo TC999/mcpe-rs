@@ -49,6 +49,7 @@
     {"fnv1a64": "4519458f6c8c0e55", "path": "render/sky_clouds.json"},
     {"fnv1a64": "5f6521bb24490489", "path": "render/held_item.json"},
     {"fnv1a64": "64963c5ad7ce825e", "path": "render/model_bake.json"},
+    {"fnv1a64": "106ac24dd2bc92c2", "path": "render/tile_block.json"},
     {"fnv1a64": "b2808571cbe585b5", "path": "gui/component.json"},
     {"fnv1a64": "63187e65e9b9c3fc", "path": "gui/font.json"},
     {"fnv1a64": "0b6320d9c29e65c0", "path": "gui/screen.json"},

@@ -6,7 +6,7 @@
 use mc_core::mth;
 use mc_render::entity_model::{
     ChickenModel, CowModel, CreeperModel, PigModel, SheepFurModel, SheepModel, SkeletonModel,
-    ZombieModel,
+    SpiderModel, ZombieModel,
 };
 use mc_render::entity_render::{Dispatcher, EntityView, RenderableModel};
 use mc_render::frustum::FrustumCuller;
@@ -42,7 +42,8 @@ pub fn mob_render_info(entity_type: i32) -> Option<(i32, &'static str, bool)> {
         mob_types::CREEPER => Some((14, "mob/creeper.png", false)),
         // 源 PigZombie extends Zombie：渲染器仍是 ER_ZOMBIE_RENDERER（Zombie.cpp:20）。
         mob_types::PIG_ZOMBIE => Some((11, "mob/pigzombie.png", true)),
-        // 源 Spider 用 ER_SPIDER_RENDERER（Spider.cpp:10），但 SpiderModel 未移植。
+        // 源 `Spider.cpp:10-11`：`entityRendererId = ER_SPIDER_RENDERER`、`textureName = "mob/spider.png"`。
+        mob_types::SPIDER => Some((13, "mob/spider.png", false)),
         _ => None,
     }
 }
@@ -57,6 +58,7 @@ pub fn mob_model(entity_type: i32) -> Option<(Box<dyn RenderableModel>, bool)> {
         mob_types::ZOMBIE | mob_types::PIG_ZOMBIE => Some((Box::new(ZombieModel::new()), true)),
         mob_types::SKELETON => Some((Box::new(SkeletonModel::new()), true)),
         mob_types::CREEPER => Some((Box::new(CreeperModel::new(0.0)), false)),
+        mob_types::SPIDER => Some((Box::new(SpiderModel::new()), false)),
         _ => None,
     }
 }

@@ -32,11 +32,26 @@ fn zombie_batch_uses_zombie_texture_and_full_model() {
 fn unsupported_mob_is_skipped() {
     mc_core::mth::init_mth();
     let mut level = Level::new();
-    add_mob(&mut level, mob_types::SPIDER, 0.0, 64.0, 0.0);
+    // 未知实体类型（SpiderModel 已移植；9999 无对应模型）。
+    add_mob(&mut level, 9999, 0.0, 64.0, 0.0);
     assert!(
         build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None).is_empty(),
-        "SpiderModel 未移植，应跳过"
+        "未知实体类型应跳过"
     );
+}
+
+#[test]
+fn spider_batch_uses_spider_texture_and_all_parts() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    add_mob(&mut level, mob_types::SPIDER, 8.0, 64.0, 8.0);
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
+    let b = batches
+        .iter()
+        .find(|b| b.texture == "mob/spider.png")
+        .expect("蜘蛛批次");
+    // 11 个部件 × 单 cube 36 顶点
+    assert_eq!(b.verts.len(), 11 * 36);
 }
 
 #[test]
@@ -107,7 +122,10 @@ fn mob_render_info_matches_source_tables() {
         mob_render_info(mob_types::PIG_ZOMBIE),
         Some((11, "mob/pigzombie.png", true))
     );
-    assert_eq!(mob_render_info(mob_types::SPIDER), None);
+    assert_eq!(
+        mob_render_info(mob_types::SPIDER),
+        Some((13, "mob/spider.png", false))
+    );
 }
 #[test]
 fn far_entity_is_culled() {

@@ -184,7 +184,7 @@ fn item_entity_flat_batch_uses_items_texture() {
         .push(mc_world::entity::item::ItemEntity::new_at(
             e, 8.0, 64.0, 8.0, item, &mut rnd,
         ));
-    let batches = build_special_batches(&level, 0.0, 0.0);
+    let batches = build_special_batches(&level, 0.0, 0.0, (4.0, 64.0, 4.0), None);
     let b = batches
         .iter()
         .find(|b| b.texture == "gui/items.png")
@@ -217,7 +217,7 @@ fn primed_tnt_and_falling_tile_batches() {
             12,
             0,
         ));
-    let batches = build_special_batches(&level, 0.0, 0.0);
+    let batches = build_special_batches(&level, 0.0, 0.0, (4.0, 64.0, 4.0), None);
     let terrain = batches
         .iter()
         .find(|b| b.texture == "terrain.png")
@@ -355,4 +355,102 @@ fn armor_layer_produces_armor_texture() {
             .any(|b| b.texture.starts_with("armor/") && b.texture.ends_with("_1.png")),
         "应产出头盔护甲批次"
     );
+}
+
+#[test]
+fn special_far_entity_is_culled() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let mut rnd = Random::new(1);
+    let e = mc_world::entity::Entity::new(&level.counter);
+    let item = mc_world::item_instance::ItemInstance::new(288, 1, 0);
+    level
+        .item_entities
+        .push(mc_world::entity::item::ItemEntity::new_at(
+            e, 8.0, 64.0, 8.0, item, &mut rnd,
+        ));
+    let batches = build_special_batches(&level, 0.0, 0.0, (500.0, 0.0, 500.0), None);
+    assert!(batches.is_empty(), "远处特殊实体应被剔除");
+}
+
+#[test]
+fn special_in_unloaded_chunk_is_culled() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    let mut rnd = Random::new(1);
+    let e = mc_world::entity::Entity::new(&level.counter);
+    let item = mc_world::item_instance::ItemInstance::new(288, 1, 0);
+    level
+        .item_entities
+        .push(mc_world::entity::item::ItemEntity::new_at(
+            e, 8.0, 64.0, 8.0, item, &mut rnd,
+        ));
+    let batches = build_special_batches(&level, 0.0, 0.0, (4.0, 64.0, 4.0), None);
+    assert!(batches.is_empty(), "未加载区块的特殊实体应被剔除");
+}
+
+#[test]
+fn special_frustum_culls_entity_behind_camera() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let mut rnd = Random::new(1);
+    level
+        .primed_tnts
+        .push(mc_world::entity::primed_tnt::PrimedTnt::new_at(
+            &level.counter,
+            8.0,
+            64.0,
+            8.0,
+            &mut rnd,
+        ));
+    let proj = [
+        1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let view = [
+        1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let frustum = mc_render::frustum::Frustum::calculate(&view, &proj);
+    let culler = mc_render::frustum::FrustumCuller::new(frustum);
+    let batches = build_special_batches(&level, 0.0, 0.0, (8.0, 64.0, 8.0), Some(&culler));
+    assert!(batches.is_empty(), "视锥外的特殊实体应被剔除");
+}
+
+#[test]
+fn special_batches_sorted_by_renderer_id() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    level.ensure_chunk(0, 0);
+    let mut rnd = Random::new(1);
+    let e = mc_world::entity::Entity::new(&level.counter);
+    let item = mc_world::item_instance::ItemInstance::new(288, 1, 0);
+    level
+        .item_entities
+        .push(mc_world::entity::item::ItemEntity::new_at(
+            e, 9.0, 64.0, 9.0, item, &mut rnd,
+        ));
+    level
+        .primed_tnts
+        .push(mc_world::entity::primed_tnt::PrimedTnt::new_at(
+            &level.counter,
+            8.0,
+            64.0,
+            8.0,
+            &mut rnd,
+        ));
+    level
+        .falling_tiles
+        .push(mc_world::entity::falling_tile::FallingTile::new_at(
+            &level.counter,
+            8.0,
+            64.0,
+            8.0,
+            12,
+            0,
+        ));
+    let batches = build_special_batches(&level, 0.0, 0.0, (4.0, 64.0, 4.0), None);
+    // renderer_id：TNT=2 → item=4 → falling=20；首次出现的纹理顺序即批次的首次出现顺序
+    assert_eq!(batches[0].texture, "terrain.png", "TNT 应在最前");
+    assert_eq!(batches[1].texture, "gui/items.png", "item 在 TNT 之后");
 }

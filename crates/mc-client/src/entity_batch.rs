@@ -321,78 +321,163 @@ fn push_batch(
     }
 }
 
+/// 源 `EntityRendererId`（`EntityRendererId.h:5-25`）：特殊实体的渲染器 id。
+pub const RENDERER_TNT: i32 = 2;
+pub const RENDERER_ITEM: i32 = 4;
+pub const RENDERER_FALLING_TILE: i32 = 20;
+
+/// 特殊实体引用的种类（下标指向对应集合）。
+#[derive(Debug, Clone, Copy)]
+enum SpecialRef {
+    Item(usize),
+    Tnt(usize),
+    FallingTile(usize),
+}
+
+/// 特殊实体的剔除视图（源 `Entity` 的剔除字段）。
+fn special_cull_view(
+    e: &mc_world::entity::Entity,
+    renderer_id: i32,
+) -> crate::level_cull::EntityView {
+    let bb = e.bb;
+    crate::level_cull::EntityView {
+        x: e.x,
+        y: e.y,
+        z: e.z,
+        x_old: e.x_old,
+        y_old: e.y_old,
+        z_old: e.z_old,
+        bb: (bb.x0, bb.y0, bb.z0, bb.x1, bb.y1, bb.z1),
+        view_scale: e.view_scale,
+        renderer_id,
+        is_player: false,
+        sleeping: false,
+    }
+}
+
 /// 掉落物 / 点燃 TNT / 下落方块的渲染批次
 /// （源 `ItemRenderer` / `TntRenderer` / `FallingTileRenderer`）。
-pub fn build_special_batches(level: &Level, a: f32, player_rot_y: f32) -> Vec<EntityBatch> {
+///
+/// PORT-CLIENT-134：按 `LevelRenderer::renderEntities`（`LevelRenderer.cpp:911-963`）
+/// 接入 `shouldRender` + 视锥 + `hasChunkAt` + `rendererId` 升序排序。
+pub fn build_special_batches(
+    level: &Level,
+    a: f32,
+    player_rot_y: f32,
+    cam: (f32, f32, f32),
+    culler: Option<&FrustumCuller>,
+) -> Vec<EntityBatch> {
     use mc_render::entity_special_render as spec;
     use mc_render::tile_renderer::FaceParams;
     let mut out: Vec<EntityBatch> = Vec::new();
-    for item in &level.item_entities {
-        let e = &item.entity;
-        let (x, y, z) = interp_entity(e, a);
-        let id = item.item.id;
-        let shape = tile_render_shape(id);
-        let is_3d = id < 256 && crate::render_shape::can_render_shape(shape);
-        let inp = spec::ItemRenderInput {
-            x,
-            y,
-            z,
-            a,
-            age: item.age,
-            bob_offs: item.bob_offs,
-            count: item.item.count,
-            item_id: id,
-            icon: item_icon(id, item.item.aux_value),
-            brightness: entity_brightness(level, e),
-            player_rot_y,
-            is_block_3d: is_3d,
-            block_shape: FaceParams::FULL,
-            block_tex: [crate::tile_texture::tile_texture(id as u8); 6],
-            cross_or_torch: shape == crate::render_shape::SHAPE_CROSS_TEXTURE
-                || shape == crate::render_shape::SHAPE_TORCH,
-            sand_or_sandstone: id == 12 || id == 24,
-        };
-        let verts = spec::render_item_entity(&inp);
-        let texture = if is_3d || id < 256 {
-            crate::textures::name::TERRAIN
-        } else {
-            crate::textures::name::GUI_ITEMS
-        };
-        push_batch(&mut out, texture, verts, false);
+
+    // 源 `LevelRenderer::renderEntities`：统一 shouldRender → 视锥 → hasChunkAt → renderSort。
+    let (cmap, cmap_w) = chunk_map(level);
+    let mut views: Vec<crate::level_cull::EntityView> = Vec::new();
+    let mut refs: Vec<SpecialRef> = Vec::new();
+    for (i, item) in level.item_entities.iter().enumerate() {
+        views.push(special_cull_view(&item.entity, RENDERER_ITEM));
+        refs.push(SpecialRef::Item(i));
     }
-    for tnt in &level.primed_tnts {
-        let e = &tnt.entity;
-        let (x, y, z) = interp_entity(e, a);
-        let verts = spec::render_tnt(
-            tnt.life,
-            a,
-            x,
-            y,
-            z,
-            entity_brightness(level, e),
-            &FaceParams::FULL,
-            [10, 9, 8, 8, 8, 8],
-        );
-        push_batch(&mut out, crate::textures::name::TERRAIN, verts, false);
+    for (i, tnt) in level.primed_tnts.iter().enumerate() {
+        views.push(special_cull_view(&tnt.entity, RENDERER_TNT));
+        refs.push(SpecialRef::Tnt(i));
     }
-    for ft in &level.falling_tiles {
-        let e = &ft.entity;
-        let (x, y, z) = interp_entity(e, a);
-        let id = ft.tile.max(0) as u8;
-        let tex = [crate::tile_texture::tile_texture(id); 6];
-        let verts = spec::render_falling_tile(
-            &crate::play::WorldRender { level },
-            &FaceParams::FULL,
-            tex,
-            x,
-            y,
-            z,
-        );
-        push_batch(&mut out, crate::textures::name::TERRAIN, verts, false);
+    for (i, ft) in level.falling_tiles.iter().enumerate() {
+        views.push(special_cull_view(&ft.entity, RENDERER_FALLING_TILE));
+        refs.push(SpecialRef::FallingTile(i));
+    }
+    let visible = vec![true; views.len()];
+    let mut sel = crate::level_cull::select_render_entities(
+        &views, cam.0, cam.1, cam.2, &visible,
+        true, // third_person：特殊实体表中无相机玩家
+        None, &cmap, cmap_w,
+    );
+    crate::level_cull::render_sort(&views, &mut sel);
+
+    for i in sel {
+        let kind = refs[i];
+        let entity = match kind {
+            SpecialRef::Item(idx) => &level.item_entities[idx].entity,
+            SpecialRef::Tnt(idx) => &level.primed_tnts[idx].entity,
+            SpecialRef::FallingTile(idx) => &level.falling_tiles[idx].entity,
+        };
+        if let Some(c) = culler {
+            if !c.is_visible(&entity.bb) {
+                continue;
+            }
+        }
+        match kind {
+            SpecialRef::Item(idx) => {
+                let item = &level.item_entities[idx];
+                let e = &item.entity;
+                let (x, y, z) = interp_entity(e, a);
+                let id = item.item.id;
+                let shape = tile_render_shape(id);
+                let is_3d = id < 256 && crate::render_shape::can_render_shape(shape);
+                let inp = spec::ItemRenderInput {
+                    x,
+                    y,
+                    z,
+                    a,
+                    age: item.age,
+                    bob_offs: item.bob_offs,
+                    count: item.item.count,
+                    item_id: id,
+                    icon: item_icon(id, item.item.aux_value),
+                    brightness: entity_brightness(level, e),
+                    player_rot_y,
+                    is_block_3d: is_3d,
+                    block_shape: FaceParams::FULL,
+                    block_tex: [crate::tile_texture::tile_texture(id as u8); 6],
+                    cross_or_torch: shape == crate::render_shape::SHAPE_CROSS_TEXTURE
+                        || shape == crate::render_shape::SHAPE_TORCH,
+                    sand_or_sandstone: id == 12 || id == 24,
+                };
+                let verts = spec::render_item_entity(&inp);
+                let texture = if is_3d || id < 256 {
+                    crate::textures::name::TERRAIN
+                } else {
+                    crate::textures::name::GUI_ITEMS
+                };
+                push_batch(&mut out, texture, verts, false);
+            }
+            SpecialRef::Tnt(idx) => {
+                let tnt = &level.primed_tnts[idx];
+                let e = &tnt.entity;
+                let (x, y, z) = interp_entity(e, a);
+                let verts = spec::render_tnt(
+                    tnt.life,
+                    a,
+                    x,
+                    y,
+                    z,
+                    entity_brightness(level, e),
+                    &FaceParams::FULL,
+                    [10, 9, 8, 8, 8, 8],
+                );
+                push_batch(&mut out, crate::textures::name::TERRAIN, verts, false);
+            }
+            SpecialRef::FallingTile(idx) => {
+                let ft = &level.falling_tiles[idx];
+                let e = &ft.entity;
+                let (x, y, z) = interp_entity(e, a);
+                let id = ft.tile.max(0) as u8;
+                let tex = [crate::tile_texture::tile_texture(id); 6];
+                let verts = spec::render_falling_tile(
+                    &crate::play::WorldRender { level },
+                    &FaceParams::FULL,
+                    tex,
+                    x,
+                    y,
+                    z,
+                );
+                push_batch(&mut out, crate::textures::name::TERRAIN, verts, false);
+            }
+        }
     }
     out
 }
-
 /// 源 `EntityRendererId::ER_PLAYER_RENDERER`（`EntityRendererId.h:21`）。
 pub const RENDERER_PLAYER: i32 = 16;
 

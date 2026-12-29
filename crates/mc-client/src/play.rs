@@ -2883,6 +2883,8 @@ impl PlayApp {
             &self.game.level,
             self.clock.alpha(),
             cam.y_rot,
+            (cam.x, cam.y, cam.z),
+            Some(&culler),
         );
         // PORT-CLIENT-130：正常批次在前，受伤/死亡 overlay 批次在末尾
         // （源 `MobRenderer` 在每个实体画完后画 overlay；overlay 需 `GL_EQUAL` 深度）。

@@ -35,7 +35,7 @@
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🔵 | PORT-RENDER-023 | - | 23/23 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
+| 渲染管线 | mc-render | 🔵 | PORT-RENDER-024 | - | 24/24 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
 | GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-128 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；平台窗口已由 PORT-WORLD-044 / PORT-CLIENT-119 打通（winit + wgpu 实机截图）；启动链路（标题界面 → Building terrain → 世界）见 PORT-CLIENT-125；触摸事件泵归 M6 |
@@ -2943,6 +2943,19 @@
 | 后续 | `ItemRenderer` / `TntRenderer` / `FallingTileRenderer`（掉落物/点燃 TNT/下落方块）；受伤 overlay 与羊皮毛层 |
 ---
 
+---
+
+## M3 证据（PORT-RENDER-024 · ItemRenderer / TntRenderer / FallingTileRenderer 烘焙）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 源 `ItemRenderer::render`（`ItemRenderer.cpp:33-123`，平面图标 + 3D 方块两路径 + `random.setSeed(187)` + count 1..4 + bob/spin）、`TntRenderer::render`（`TntRenderer.cpp:12-46` 主通道 + 引信 <10 的 `g^4` 放大）、`FallingTileRenderer::render`（`:16-31`，`render_block` + 平移） |
+| 实现 | 新模块 `mc-render/src/entity_special_render.rs`：`ItemRenderInput` + `render_item_entity`（3D 路径复用 `render_tile_block`，平面路径 quad + 图标 UV）、`render_tnt`、`render_falling_tile`；复用 `model_bake::transform_vertex` 与 `TransformStack`；**无新依赖/unsafe** |
+| 单测 | `crates/mc-render/tests/entity_special_render.rs` **6/6**（count 阈值 1/2/6/21 → 6/12/18/24 顶点；图标 UV；3D 单份 36 顶点；TNT `g^4` 缩放 s=1.00768 与不缩放边界；下落方块平移；bob=0.1 → y=64.225） |
+| 门禁 | fmt / clippy -D warnings / `cargo test --workspace -- --skip offscreen_`（266 套全绿）/ `golden verify`（files=205）全绿 |
+| 差异 | TNT 白闪叠加（关纹理 + `SRC_ALPHA/DST_ALPHA`）未烘焙；图标/纹理索引由调用方传入（Item/Tile 运行时对象未移植）；`random` 每次新建 MT19937(187) 等价全局 setSeed |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-RENDER-024.md` |
+| 后续 | `PORT-CLIENT-129`：掉落物/TNT/下落方块接入 `entity_batch` 并绘制（需 `item_icon` 查表 + `Mob` 外的实体表） |
 ## M3 证据（PORT-RENDER-023 · TileRenderer::renderTile(SHAPE_BLOCK) + renderBlock）
 
 | 项 | 结果 |

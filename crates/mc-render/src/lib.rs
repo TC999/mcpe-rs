@@ -4,6 +4,7 @@
 pub mod chunk_mesh;
 pub mod entity_model;
 pub mod entity_render;
+pub mod entity_special_render;
 pub mod frustum;
 #[cfg(feature = "gpu")]
 pub mod gpu;

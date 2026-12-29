@@ -408,6 +408,19 @@ impl Dispatcher {
 type ModelPass<'a> =
     dyn FnMut(&mut dyn RenderableModel, f32, f32, f32, f32, f32, f32, &mut TransformStack) + 'a;
 
+/// 源 `EntityRendererId::ER_SPIDER_RENDERER`（`EntityRendererId.h:18`）。
+pub const RENDERER_SPIDER: i32 = 13;
+
+/// 源 `MobRenderer::getFlipDegrees`（`MobRenderer.cpp:178-180`）与 `SpiderRenderer` 覆写
+/// （`SpiderRenderer.h:23-25`）：死亡翻转角度（默认 90，Spider 180）。
+pub fn flip_degrees(e: &EntityView) -> f32 {
+    if e.renderer_id == RENDERER_SPIDER {
+        180.0
+    } else {
+        90.0
+    }
+}
+
 /// 源 `MobRenderer::render`（`MobRenderer.cpp:29-140`）的**公共变换序列**。
 ///
 /// `pass` 负责「一轮模型绘制」：轨迹版走 `render_model_pass`（记录 draw），
@@ -453,7 +466,9 @@ fn render_mob_body(
         if fall > 1.0 {
             fall = 1.0;
         }
-        stack.rotate(fall * 90.0, 0.0, 0.0, 1.0);
+        // 源 `MobRenderer::setupRotations`（MobRenderer.cpp:146-156）：`fall * getFlipDegrees(mob)`。
+        // 基类 90（:178-180），`SpiderRenderer` 覆写 180（SpiderRenderer.h:23-25）。
+        stack.rotate(fall * flip_degrees(e), 0.0, 0.0, 1.0);
     }
 
     let ascale = 1.0f32 / 16.0f32;

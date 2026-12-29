@@ -138,6 +138,49 @@ impl GpuContext {
             layer_vertices: vertices,
         }
     }
+
+    /// 源 `Chunk::render`（`Chunk.cpp:66`）的 `glTranslatef(x, y, z)`：
+    /// `Chunk::rebuild` 已用 `offset(-x,-y,-z)` 把顶点归一化为区块**局部坐标**
+    /// （`chunk_mesh.rs` 的对拍语义），而渲染管线共用一套世界 MVP，
+    /// 所以上传 GPU 前必须把区块原点加回顶点。`upload_chunk_mesh` 保留局部语义。
+    pub fn upload_chunk_mesh_at(
+        &self,
+        mesh: &crate::chunk_mesh::ChunkMesh,
+        origin: (f32, f32, f32),
+    ) -> MeshBuffers {
+        use crate::chunk_mesh::MeshLayer;
+        let mut buffers = [None, None, None];
+        let mut vertices = [0u64; 3];
+        for (i, layer) in [MeshLayer::Opaque, MeshLayer::AlphaTest, MeshLayer::Blend]
+            .iter()
+            .enumerate()
+        {
+            let layer_verts = translate_vertices(mesh.layer(*layer), origin);
+            let (buf, len) = self.upload_vertices(&layer_verts);
+            vertices[i] = len / 24;
+            buffers[i] = Some((buf, len));
+        }
+        MeshBuffers {
+            layers: buffers,
+            layer_vertices: vertices,
+        }
+    }
+}
+
+/// 把区块局部坐标顶点平移到世界坐标（源 `Chunk::render` 的 `glTranslatef`）。
+pub fn translate_vertices(
+    verts: &[crate::tesselator::Vertex],
+    origin: (f32, f32, f32),
+) -> Vec<crate::tesselator::Vertex> {
+    verts
+        .iter()
+        .map(|v| crate::tesselator::Vertex {
+            x: v.x + origin.0,
+            y: v.y + origin.1,
+            z: v.z + origin.2,
+            ..*v
+        })
+        .collect()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -158,6 +201,8 @@ pub struct RenderPipeline {
     pub opaque: wgpu::RenderPipeline,
     pub alpha_test: wgpu::RenderPipeline,
     pub blend: wgpu::RenderPipeline,
+    /// 受伤/死亡红色 overlay（`GL_EQUAL` 深度 + `SRC_ALPHA/ONE_MINUS` 混合，PORT-RENDER-025）。
+    pub overlay: wgpu::RenderPipeline,
     pub mvp_buffer: MvpBuffer,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub texture_view: wgpu::TextureView,
@@ -165,12 +210,34 @@ pub struct RenderPipeline {
 }
 
 impl GpuContext {
-    /// 创建渲染管线（含测试图集纹理与 sampler）。sampler 用 NEAREST。
+    /// 创建渲染管线（离屏默认格式：Rgba8Unorm + Depth24Plus）。
+    /// 窗口交换链必须用 [`Self::create_pipeline_for`] 指定实际格式。
     pub fn create_pipeline(
         &self,
         atlas_pixels: &[u8],
         atlas_width: u32,
         atlas_height: u32,
+    ) -> RenderPipeline {
+        self.create_pipeline_for(
+            atlas_pixels,
+            atlas_width,
+            atlas_height,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Depth24Plus,
+        )
+    }
+
+    /// 创建渲染管线（显式指定颜色/深度附件格式）。
+    ///
+    /// 窗口路径必须与 `SurfaceConfiguration.format` 一致，否则 RenderPass 与
+    /// pipeline 的附件格式不兼容（wgpu 校验失败，PORT-WORLD-044 实机验收发现）。
+    pub fn create_pipeline_for(
+        &self,
+        atlas_pixels: &[u8],
+        atlas_width: u32,
+        atlas_height: u32,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
     ) -> RenderPipeline {
         let shader = self
             .device
@@ -225,6 +292,10 @@ impl GpuContext {
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             mipmap_filter: wgpu::FilterMode::Nearest,
+            // 源 Textures::assignTexture 默认 clamp=false → GL_REPEAT（Textures.cpp:99-105）；
+            // 屏幕/列表的 gui/background.png 平铺 UV（width/32、height/32）依赖重复采样（PORT-NET-134）。
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
 
@@ -293,14 +364,17 @@ impl GpuContext {
             });
 
         #[allow(clippy::redundant_clone)]
-        let make_pipeline = |alpha_mode: wgpu::Face,
+        // alpha_mode: cull 面；blend：混合状态；depth_cmp：深度比较；depth_write：是否写深度；entry：片元入口。
+        let make_pipeline = |cull_mode: Option<wgpu::Face>,
                              blend: Option<wgpu::BlendState>,
+                             depth_cmp: wgpu::CompareFunction,
+                             depth_write: bool,
                              shader_entry: &'static str| {
             let fragment = wgpu::FragmentState {
                 module: &shader,
                 entry_point: shader_entry,
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format: color_format,
                     blend,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -319,13 +393,13 @@ impl GpuContext {
                     fragment: Some(fragment),
                     primitive: wgpu::PrimitiveState {
                         topology: wgpu::PrimitiveTopology::TriangleList,
-                        cull_mode: Some(alpha_mode),
+                        cull_mode,
                         ..Default::default()
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth24Plus,
-                        depth_write_enabled: blend.is_none(),
-                        depth_compare: wgpu::CompareFunction::Less,
+                        format: depth_format,
+                        depth_write_enabled: depth_write,
+                        depth_compare: depth_cmp,
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -335,10 +409,22 @@ impl GpuContext {
                 })
         };
 
-        let opaque = make_pipeline(wgpu::Face::Back, None, "fs_main");
-        let alpha_test = make_pipeline(wgpu::Face::Back, None, "fs_main_alpha_test");
+        let opaque = make_pipeline(
+            Some(wgpu::Face::Back),
+            None,
+            wgpu::CompareFunction::Less,
+            true,
+            "fs_main",
+        );
+        let alpha_test = make_pipeline(
+            Some(wgpu::Face::Back),
+            None,
+            wgpu::CompareFunction::Less,
+            true,
+            "fs_main_alpha_test",
+        );
         let blend = make_pipeline(
-            wgpu::Face::Back,
+            Some(wgpu::Face::Back),
             Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -351,13 +437,36 @@ impl GpuContext {
                     operation: wgpu::BlendOperation::Add,
                 },
             }),
+            wgpu::CompareFunction::Less,
+            false,
             "fs_main",
+        );
+        // 受伤/死亡红色 overlay：`GL_EQUAL` 深度 + `SRC_ALPHA/ONE_MINUS_SRC_ALPHA` 混合，
+        // 关 cull、不写深度；片元纯色（`fs_overlay`，源 `MobRenderer.cpp:92-131`）。
+        let overlay = make_pipeline(
+            None,
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+            wgpu::CompareFunction::Equal,
+            false,
+            "fs_overlay",
         );
 
         RenderPipeline {
             opaque,
             alpha_test,
             blend,
+            overlay,
             mvp_buffer: MvpBuffer(mvp_buffer),
             bind_group_layout,
             texture_view,
@@ -365,10 +474,146 @@ impl GpuContext {
         }
     }
 
+    /// 创建 **2D 覆盖层**（HUD / GUI / 粒子）专用管线。
+    ///
+    /// 与 3D 管线的差别，逐条对应源 `GameRenderer::setupGuiScreen` + `Gui::render`：
+    ///
+    /// - `depth_compare: Always` + `depth_write: false`：源 GUI 阶段 `glDisable(GL_DEPTH_TEST)`
+    ///   且 `glDepthMask(false)`，2D 元素按绘制顺序覆盖，不参与深度竞争；
+    /// - `cull_mode: None`：源 GUI 关闭 `GL_CULL_FACE`（四边形两个方向都可见）；
+    /// - 混合固定为 SRC_ALPHA / ONE_MINUS_SRC_ALPHA（源 `glBlendFunc` 的默认）。
+    ///
+    /// 若复用 3D 管线，HUD 的 `blitOffset = -90` 会与透视 MVP 的深度范围冲突，
+    /// 且同 z 的多个批次会被 `Less` 拒绝（S1 实机验收发现）。
+    pub fn create_hud_pipeline_for(
+        &self,
+        atlas_pixels: &[u8],
+        atlas_width: u32,
+        atlas_height: u32,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        let base = self.create_pipeline_for(
+            atlas_pixels,
+            atlas_width,
+            atlas_height,
+            color_format,
+            depth_format,
+        );
+        // 复用已建好的纹理/绑定布局，只重建管线对象。
+        let shader = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mc-hud-shader"),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER_WGSL)),
+            });
+        let pipeline_layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mc-hud-pl"),
+                bind_group_layouts: &[&base.bind_group_layout],
+                push_constant_ranges: &[],
+            });
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: 24,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 12,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Uint32,
+                    offset: 20,
+                    shader_location: 2,
+                },
+            ],
+        };
+        let make = |entry: &'static str| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: "vs_main",
+                        compilation_options: Default::default(),
+                        buffers: std::slice::from_ref(&vertex_layout),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: entry,
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: color_format,
+                            blend: Some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                            }),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: false,
+                        depth_compare: wgpu::CompareFunction::Always,
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                })
+        };
+        RenderPipeline {
+            opaque: make("fs_main"),
+            alpha_test: make("fs_main_alpha_test"),
+            blend: make("fs_main"),
+            // HUD 不使用 overlay；填一个同构管线满足结构体字段。
+            overlay: make("fs_overlay"),
+            mvp_buffer: base.mvp_buffer,
+            bind_group_layout: base.bind_group_layout,
+            texture_view: base.texture_view,
+            sampler: base.sampler,
+        }
+    }
+
     /// 更新 MVP uniform。
     pub fn set_mvp(&self, mvp: &[f32; 16], pipeline: &RenderPipeline) {
         self.queue
             .write_buffer(&pipeline.mvp_buffer.0, 0, bytemuck_bytes(mvp));
+    }
+
+    /// 用给定纹理图集创建绑定组（源 `loadAndBindTexture` 的 GPU 等价物）。
+    ///
+    /// 管线持有自己的 MVP uniform 与采样器，这里只换纹理视图，
+    /// 因此同一管线的不同批次可以各自绑定不同的 `assets/images/*.png`。
+    pub fn create_bind_group_with_atlas(
+        &self,
+        pipeline: &RenderPipeline,
+        atlas: &crate::texture::TextureAtlas,
+    ) -> wgpu::BindGroup {
+        let view = self.load_texture(atlas);
+        self.create_bind_group(pipeline, &view, &pipeline.sampler)
     }
 
     /// 创建绑定组。

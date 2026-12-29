@@ -6,6 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+winit = "0.30"
+kira = { workspace = true }
 
 [lints]
 workspace = true

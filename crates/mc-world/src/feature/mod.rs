@@ -81,6 +81,6 @@ pub use dungeon::DungeonFeature;
 pub use lake::LakeFeature;
 pub use large_cave::{BlockArray, LargeCaveFeature};
 pub use ore::OreFeature;
-pub use plant::{CactusFeature, FlowerFeature};
+pub use plant::{CactusFeature, FlowerFeature, ReedsFeature, TallgrassFeature};
 pub use spring::SpringFeature;
 pub use tree::{BirchFeature, TreeFeature};

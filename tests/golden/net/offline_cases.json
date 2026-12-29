@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {"args": "01010203040506070800ffff00fefefefefdfdfdfd12345678|1", "case": "detect", "i": 0, "op": "state"},
+    {"args": "01000000000000000700ffff00fefefefefdfdfdfd12345687|0", "case": "detect", "i": 1, "op": "state"},
+    {"args": "01000000000000000700ffff00fefefefefdfdfdfd123456|0", "case": "detect", "i": 2, "op": "state"},
+    {"args": "02000000000000000900ffff00fefefefefdfdfdfd12345678|1", "case": "detect", "i": 3, "op": "state"},
+    {"args": "1c0102030405060708000000000000000200ffff00fefefefefdfdfdfd123456784d434350503b44656d6f3b58|1", "case": "detect", "i": 4, "op": "state"},
+    {"args": "1c0000000000000007000000000000000200fffffffefefefefdfdfdfd1234567878|0", "case": "detect", "i": 5, "op": "state"},
+    {"args": "1c0000000000000007000000000000000200ffff00fefefefefdfdfd|0", "case": "detect", "i": 6, "op": "state"},
+    {"args": "0d000000000000000000ffff00fefefefefdfdfdfd12345678|1", "case": "detect", "i": 7, "op": "state"},
+    {"args": "0500ffff00fefefefefdfdfdfd123456780000000000000000|1", "case": "detect", "i": 8, "op": "state"},
+    {"args": "1700ffff00fefefefefdfdfdfd123456780000000000000000|1", "case": "detect", "i": 9, "op": "state"},
+    {"args": "191900ffff00fefefefefdfdfdfd123456780000000000000000|1", "case": "detect", "i": 10, "op": "state"},
+    {"args": "|1", "case": "detect", "i": 11, "op": "state"},
+    {"args": "090909|0", "case": "detect", "i": 12, "op": "state"},
+    {"args": "01112233445566778800ffff00fefefefefdfdfdfd12345678|99aabbccddeeff00|0|000e4d434350503b44656d6f3b537276|1c112233445566778899aabbccddeeff0000ffff00fefefefefdfdfdfd12345678000e4d434350503b44656d6f3b537276|1", "case": "ping_pong", "i": 0, "op": "state"},
+    {"args": "02112233445566778800ffff00fefefefefdfdfdfd12345678|99aabbccddeeff00|0|000e4d434350503b44656d6f3b537276|-|-", "case": "ping_pong", "i": 1, "op": "state"},
+    {"args": "02112233445566778800ffff00fefefefefdfdfdfd12345678|99aabbccddeeff00|1|000e4d434350503b44656d6f3b537276|1c112233445566778899aabbccddeeff0000ffff00fefefefefdfdfdfd12345678000e4d434350503b44656d6f3b537276|2", "case": "ping_pong", "i": 2, "op": "state"},
+    {"args": "1c000000010000002a010203040506070800ffff00fefefefefdfdfdfd123456784d434350503b44656d6f3b58|0102030405060708|1c0000002a4d434350503b44656d6f3b58", "case": "pong_deliver", "i": 0, "op": "state"},
+    {"args": "1c0000000000000007aabbccddeeff001100ffff00fefefefefdfdfdfd12345678|aabbccddeeff0011|1c00000007", "case": "pong_deliver", "i": 1, "op": "state"}
+  ]
+}

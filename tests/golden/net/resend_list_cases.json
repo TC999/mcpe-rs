@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"args": "p:160,24;p:80,16;p:8,8;tail:1,1;tail:2,1;tail:3,1;s;empty;pop:1;s;pop:1;s;pop:1;s;empty|h=1;u=37;o=1,2,3|0|h=2;u=14;o=2,3|h=3;u=2;o=3|h=-;u=0;o=-|1", "case": "resend_list", "i": 0, "op": "state"},
+    {"args": "p:160,24;p:80,16;p:8,8;tail:1,1;tail:2,1;tail:3,1;head:3;s;head:1;s;head:2;s;head:2;s|h=3;u=37;o=3,1,2|h=1;u=37;o=1,3,2|h=2;u=37;o=2,1,3|h=2;u=37;o=2,1,3", "case": "resend_list", "i": 1, "op": "state"},
+    {"args": "p:160,24;p:80,16;p:8,8;tail:1,1;tail:2,1;tail:3,1;rm:2,1;s;rm:1,1;s;rm:3,1;s;empty|h=1;u=25;o=1,3|h=3;u=2;o=3|h=-;u=0;o=-|1", "case": "resend_list", "i": 2, "op": "state"},
+    {"args": "p:160,24;empty;s;head:1;s;rm:1,0;s;empty|1|h=-;u=0;o=-|h=1;u=0;o=1|h=-;u=0;o=-|1", "case": "resend_list", "i": 3, "op": "state"},
+    {"args": "p:160,24;p:80,16;tail:1,1;tail:2,1;rm:1,1;s;pop:1;s;empty|h=2;u=12;o=2|h=-;u=0;o=-|1", "case": "resend_list", "i": 4, "op": "state"},
+    {"args": "p:64,16;p:128,32;ins:1,500,1,1;ins:2,0,0,0;s;empty|h=1;u=10;o=1,2|0", "case": "resend_list", "i": 5, "op": "state"},
+    {"args": "p:8,8;tail:1,1;s;pop:1;s;empty|h=1;u=2;o=1|h=-;u=0;o=-|1", "case": "resend_list", "i": 6, "op": "state"},
+    {"args": "p:160,24;p:80,16;p:8,8;tail:1,1;tail:2,1;tail:3,1;rm:2,0;s;head:3;rm:3,1;s;head:2;s|h=1;u=37;o=1,3|h=1;u=35;o=1|h=2;u=35;o=2,1", "case": "resend_list", "i": 7, "op": "state"}
+  ]
+}

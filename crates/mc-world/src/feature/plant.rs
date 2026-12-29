@@ -110,6 +110,122 @@ impl FlowerFeature {
     }
 }
 
+/// 源 `ReedTile::mayPlace`（ReedTile.h:41-55）。
+pub fn reed_may_place<W: BlockWorld>(world: &W, x: i32, y: i32, z: i32) -> bool {
+    use crate::material::materials;
+    let id = 83u8; // Tile::reeds
+    let below = world.get_tile(x, y - 1, z);
+    if below == id {
+        return true;
+    }
+    if below != GRASS && below != DIRT && below != SAND {
+        return false;
+    }
+    if world.get_material(x - 1, y - 1, z) == materials::WATER {
+        return true;
+    }
+    if world.get_material(x + 1, y - 1, z) == materials::WATER {
+        return true;
+    }
+    if world.get_material(x, y - 1, z - 1) == materials::WATER {
+        return true;
+    }
+    if world.get_material(x, y - 1, z + 1) == materials::WATER {
+        return true;
+    }
+    false
+}
+
+/// 源 `ReedsFeature`（ReedsFeature.h:12-38）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReedsFeature;
+
+impl ReedsFeature {
+    /// 源 `ReedsFeature::place`（ReedsFeature.h:15-37）。恒返回 true。
+    #[allow(clippy::too_many_arguments)]
+    pub fn place<W: BlockWorld>(
+        &self,
+        world: &mut W,
+        random: &mut Random,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> bool {
+        use crate::material::materials;
+        for _ in 0..20 {
+            let x2 = x + random.next_int_bounded(4) - random.next_int_bounded(4);
+            let y2 = y;
+            let z2 = z + random.next_int_bounded(4) - random.next_int_bounded(4);
+            if world.is_empty_tile(x2, y2, z2) {
+                let water_adjacent = world.get_material(x2 - 1, y2 - 1, z2) == materials::WATER
+                    || world.get_material(x2 + 1, y2 - 1, z2) == materials::WATER
+                    || world.get_material(x2, y2 - 1, z2 - 1) == materials::WATER
+                    || world.get_material(x2, y2 - 1, z2 + 1) == materials::WATER;
+                if water_adjacent {
+                    let inner = random.next_int_bounded(3) + 1;
+                    let h = 2 + random.next_int_bounded(inner);
+                    for yy in 0..h {
+                        if reed_may_place(world, x2, y2 + yy, z2) {
+                            world.set_tile_no_update(x2, y2 + yy, z2, 83);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// 源 `Bush::canSurvive` 的通用判定（Tallgrass 与 Flower 共用）。
+pub fn plant_can_survive<W: BlockWorld>(world: &W, x: i32, y: i32, z: i32) -> bool {
+    (world.get_raw_brightness(x, y, z) >= 8 || world.can_see_sky(x, y, z))
+        && bush_may_place_on(world.get_tile(x, y - 1, z))
+}
+
+/// 源 `TallgrassFeature`（TallgrassFeature.h:8-38）。
+#[derive(Debug, Clone, Copy)]
+pub struct TallgrassFeature {
+    /// 要放置的方块 ID（tallgrass=31）。
+    pub tile: u8,
+    /// 放置的 data 值（源 `type`）。
+    pub kind: i32,
+}
+
+impl TallgrassFeature {
+    pub fn new(tile: u8, kind: i32) -> Self {
+        TallgrassFeature { tile, kind }
+    }
+
+    /// 源 `TallgrassFeature::place`（TallgrassFeature.h:17-34）。恒返回 true。
+    #[allow(clippy::too_many_arguments)]
+    pub fn place<W: BlockWorld>(
+        &self,
+        world: &mut W,
+        random: &mut Random,
+        x: i32,
+        mut y: i32,
+        z: i32,
+    ) -> bool {
+        // 源：while (((t = getTile) == 0 || t == leaves) && y > 0) y--;
+        loop {
+            let t = world.get_tile(x, y, z);
+            if !((t == 0 || t == 18) && y > 0) {
+                break;
+            }
+            y -= 1;
+        }
+        for _ in 0..128 {
+            let x2 = x + random.next_int_bounded(8) - random.next_int_bounded(8);
+            let y2 = y + random.next_int_bounded(4) - random.next_int_bounded(4);
+            let z2 = z + random.next_int_bounded(8) - random.next_int_bounded(8);
+            if world.is_empty_tile(x2, y2, z2) && plant_can_survive(world, x2, y2, z2) {
+                world.set_tile_and_data_no_update(x2, y2, z2, self.tile, self.kind);
+            }
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

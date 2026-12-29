@@ -292,3 +292,41 @@ mod tests {
         assert_eq!(biome(BiomeKind::IceDesert).material, tile::SAND);
     }
 }
+
+/// 源 各 Biome::getTreeFeature 覆写（Biome.cpp:140 / ForestBiome.h / RainforestBiome.h / TaigaBiome.h）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeKind {
+    Tree,
+    Birch,
+    Pine,
+    Spruce,
+}
+
+/// 选择树特征并消耗与源一致的随机数。
+pub fn choose_tree(kind: BiomeKind, random: &mut mc_core::random::Random) -> TreeKind {
+    match kind {
+        BiomeKind::Forest => {
+            if random.next_int_bounded(5) == 0 {
+                return TreeKind::Birch;
+            }
+            // 源 :17 的 nextInt(3)==0 分支体为空（BasicTree 已注释），但随机数照常消耗
+            let _ = random.next_int_bounded(3);
+            TreeKind::Tree
+        }
+        BiomeKind::RainForest => {
+            let _ = random.next_int_bounded(3);
+            TreeKind::Tree
+        }
+        BiomeKind::Taiga => {
+            if random.next_int_bounded(3) == 0 {
+                TreeKind::Pine
+            } else {
+                TreeKind::Spruce
+            }
+        }
+        _ => {
+            let _ = random.next_int_bounded(10);
+            TreeKind::Tree
+        }
+    }
+}

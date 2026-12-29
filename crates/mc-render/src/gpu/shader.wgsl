@@ -49,3 +49,10 @@ fn fs_main_alpha_test(in: VertexOut) -> @location(0) vec4<f32> {
     }
     return result;
 }
+
+// 受伤/死亡红色 overlay（源 MobRenderer.cpp:92-131）：`GL_TEXTURE_2D` 关闭 + `COLOR_MATERIAL`，
+// 纯色顶点（半透明红，alpha 由 ABGR 解出）。片元 = 顶点色（不乘纹理）。
+@fragment
+fn fs_overlay(in: VertexOut) -> @location(0) vec4<f32> {
+    return in.color;
+}

@@ -12,7 +12,7 @@
 //!
 //! `ModelPart::render` 的矩阵栈 / 旋转（glPushMatrix / glRotatef）为后续卡（PORT-RENDER-014）。
 use crate::tesselator::Tesselator;
-use crate::transform::TransformStack;
+use crate::transform::{Mat4, TransformStack};
 use mc_core::mth;
 use mc_world::phys::vec3::Vec3;
 /// 源 `VertexPT`（`Vertex.h:7-29`）：位置 + UV。
@@ -500,6 +500,55 @@ impl ModelPart {
             stack.translate(-self.x * scale, -self.y * scale, -self.z * scale);
         } else {
             stack.record_draw_slow(&self.id);
+        }
+    }
+
+    /// 遍历渲染并在每个 draw 点回调（几何烘焙入口，PORT-RENDER-021）。
+    ///
+    /// 分支结构与 `render_traced_id` 一致：旋转 → push/translate/rotate(z,y,x)/draw/子树/pop；
+    /// 仅平移 → translate/draw/子树/反向 translate；否则 draw/子树。
+    /// 区别只是把「记录矩阵」换成「交出当前栈顶矩阵供调用方烘焙顶点」。
+    pub fn render_with_hook<F>(
+        &self,
+        id: &str,
+        scale: f32,
+        stack: &mut TransformStack,
+        on_draw: &mut F,
+    ) where
+        F: FnMut(&str, &Mat4, &ModelPart),
+    {
+        if !self.visible {
+            return;
+        }
+        if self.x_rot != 0.0 || self.y_rot != 0.0 || self.z_rot != 0.0 {
+            stack.push();
+            stack.translate(self.x * scale, self.y * scale, self.z * scale);
+            if self.z_rot != 0.0 {
+                stack.rotate(self.z_rot * mth::RADDEG, 0.0, 0.0, 1.0);
+            }
+            if self.y_rot != 0.0 {
+                stack.rotate(self.y_rot * mth::RADDEG, 0.0, 1.0, 0.0);
+            }
+            if self.x_rot != 0.0 {
+                stack.rotate(self.x_rot * mth::RADDEG, 1.0, 0.0, 0.0);
+            }
+            on_draw(id, stack.current(), self);
+            for c in &self.children {
+                c.render_with_hook(&c.id, scale, stack, on_draw);
+            }
+            stack.pop();
+        } else if self.x != 0.0 || self.y != 0.0 || self.z != 0.0 {
+            stack.translate(self.x * scale, self.y * scale, self.z * scale);
+            on_draw(id, stack.current(), self);
+            for c in &self.children {
+                c.render_with_hook(&c.id, scale, stack, on_draw);
+            }
+            stack.translate(-self.x * scale, -self.y * scale, -self.z * scale);
+        } else {
+            on_draw(id, stack.current(), self);
+            for c in &self.children {
+                c.render_with_hook(&c.id, scale, stack, on_draw);
+            }
         }
     }
 }

@@ -4,10 +4,12 @@
 pub mod chunk_mesh;
 pub mod entity_model;
 pub mod entity_render;
+pub mod entity_special_render;
 pub mod frustum;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod model;
+pub mod model_bake;
 pub mod occlusion;
 pub mod sky_clouds;
 pub mod tesselator;

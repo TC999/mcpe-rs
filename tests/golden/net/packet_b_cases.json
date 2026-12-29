@@ -1,0 +1,30 @@
+{
+  "cases": [
+    {"args": "a70000002a1f40f06079e0|88", "case": "setentitymotion_write", "i": 0, "op": "state"},
+    {"args": "0000002a1f40f06079e0|42;3f800000;bf000000;4079999a", "case": "setentitymotion_read", "i": 0, "op": "state"},
+    {"args": "8d0000002a|40", "case": "removeentity_write", "i": 0, "op": "state"},
+    {"args": "0000002a|42", "case": "removeentity_read", "i": 0, "op": "state"},
+    {"args": "8f00000064000000c8|72", "case": "takeitementity_write", "i": 0, "op": "state"},
+    {"args": "00000064000000c8|100;200", "case": "takeitementity_read", "i": 0, "op": "state"},
+    {"args": "a5fb|16", "case": "hurtarmor_write", "i": 0, "op": "state"},
+    {"args": "fb|-5", "case": "hurtarmor_read", "i": 0, "op": "state"},
+    {"args": "a8ec|16", "case": "sethealth_write", "i": 0, "op": "state"},
+    {"args": "ec|-20", "case": "sethealth_read", "i": 0, "op": "state"},
+    {"args": "a90000000affffffec40|80", "case": "setspawnposition_write", "i": 0, "op": "state"},
+    {"args": "0000000affffffec40|10;-20;64", "case": "setspawnposition_read", "i": 0, "op": "state"},
+    {"args": "ab000000033fc0000042808000c0700000|136", "case": "respawn_write", "i": 0, "op": "state"},
+    {"args": "000000033fc0000042808000c0700000|3;3fc00000;42808000;c0700000", "case": "respawn_read", "i": 0, "op": "state"},
+    {"args": "9a07d000640040ff3800003039|104", "case": "levelevent_write", "i": 0, "op": "state"},
+    {"args": "07d000640040ff3800003039|2000;100;64;-200;12345", "case": "levelevent_read", "i": 0, "op": "state"},
+    {"args": "9b0000000a00000040ffffffec0000000100000002|168", "case": "tileevent_write", "i": 0, "op": "state"},
+    {"args": "0000000a00000040ffffffec0000000100000002|10;64;-20;1;2", "case": "tileevent_read", "i": 0, "op": "state"},
+    {"args": "9c0000002a03|48", "case": "entityevent_write", "i": 0, "op": "state"},
+    {"args": "0000002a03|42;3", "case": "entityevent_read", "i": 0, "op": "state"},
+    {"args": "994128000042808000c1a600004060000000000003000000020202fefefe|240", "case": "explode_write", "i": 0, "op": "state"},
+    {"args": "4128000042808000c1a600004060000000000003000000020202fefefe|41280000;42808000;c1a60000;40600000;3;10;64;-20;12;66;-18;8;62;-22", "case": "explode_read", "i": 0, "op": "state"},
+    {"args": "b600000011|40", "case": "adventuresettings_write", "i": 0, "op": "state"},
+    {"args": "00000011|17", "case": "adventuresettings_read", "i": 0, "op": "state"},
+    {"args": "b5000a40ffec050048656c6c6f05006c696e653200001a006162636465666768696a6b6c6d6e6f707172737475767778797a|400", "case": "signupdate_write", "i": 0, "op": "state"},
+    {"args": "000a40ffec050048656c6c6f05006c696e653200001a006162636465666768696a6b6c6d6e6f707172737475767778797a|10;64;-20;Hello;line2;;abcdefghijklmno", "case": "signupdate_read", "i": 0, "op": "state"}
+  ]
+}

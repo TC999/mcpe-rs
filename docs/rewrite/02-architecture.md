@@ -185,7 +185,7 @@ mc-net
 | 错误 | `thiserror` | 分 crate 错误 |
 | 日志 | `tracing` + `tracing-subscriber` | |
 | 并行 | `rayon` | 仅区块生成/网格 |
-| 音频 | `kira`（`cpal` 后端） | 3D 定位音效 |
+| 音频 | `kira`（`cpal` 后端） | 3D 定位音效；PORT-PLAT-001 启用 `aac` + `isomp4` feature（AAC/M4A 解码，传递引入 symphonia 系列；ADR-006） |
 | 网络 | `rust-raknet`（或自研，见 ADR） | 协议兼容性另评 |
 | 图像 | `image` | 替代 libpng |
 | 字节序 | `byteorder` | 协议/存档 |
@@ -198,7 +198,7 @@ mc-net
 
 ## 13. 工具链与 MSRV
 
-- 固定 `rust-toolchain.toml`；MSRV 以 CI 实际矩阵为准（建议 ≥ 1.80）
+- 固定 `rust-toolchain.toml`；MSRV 以 CI 实际矩阵为准（建议 ≥ 1.85；kira 0.12 为 edition 2024）
 - 平台矩阵：Windows x64（主）、Linux x64（CI/server）、Android arm64、iOS arm64（后置）
 - 强制 `rustfmt` + `clippy`（`-D warnings`）+ `cargo test`
 

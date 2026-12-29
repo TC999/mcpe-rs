@@ -11,7 +11,7 @@
 //! 2. **UP 面的亮度替换是双条件**（`yy1 != 1 && !liquid`），其余五面单条件
 //! 3. **侧面的 v 轴用 Y 且反转**（`16 - yy1*16`），与 UP/DOWN 用 Z 不同
 
-use crate::tesselator::Tesselator;
+use crate::tesselator::{Tesselator, Vertex};
 
 /// 方块的六个面（源 `Facing`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2911,4 +2911,91 @@ pub fn tesselate_fence_gate_in_world<L: RenderLevel + ?Sized>(
     }
 
     true
+}
+
+/// 源 `TileRenderer::renderTile`（`TileRenderer.cpp:2032-2052`）的 `SHAPE_BLOCK` 分支。
+///
+/// 以原点为中心渲染一个完整方块：`addOffset(-0.5)` → begin 六面 → end → `addOffset(+0.5)`。
+///
+/// 顶点色：源在 `begin()` 前调用 `t.color(0xff, 0xff, 0xff)`，`begin()` 会重置
+/// `hasColor`，实际由 GL 当前颜色（`glColor4f`）着色；本实现用显式 `tint`。
+pub fn render_tile_block(
+    t: &mut Tesselator,
+    shape: &FaceParams,
+    tex: [i32; 6],
+    tint: [f32; 4],
+) -> Vec<Vertex> {
+    t.add_offset(-0.5, -0.5, -0.5);
+    t.begin_quads();
+    t.color_f32(tint[0], tint[1], tint[2], tint[3]);
+    render_face_down(t, shape, 0.0, 0.0, 0.0, tex[0], None);
+    render_face_up(t, shape, 0.0, 0.0, 0.0, tex[1], None);
+    render_north(t, shape, 0.0, 0.0, 0.0, tex[2], None, false);
+    render_south(t, shape, 0.0, 0.0, 0.0, tex[3], None, false);
+    render_west(t, shape, 0.0, 0.0, 0.0, tex[4], None, false);
+    render_east(t, shape, 0.0, 0.0, 0.0, tex[5], None, false);
+    let out = t.end();
+    t.add_offset(0.5, 0.5, 0.5);
+    out
+}
+
+/// 源 `TileRenderer::renderBlock`（`TileRenderer.cpp:684-725`）。
+///
+/// 以 `(x,y,z)` 为中心渲染一个方块（基址 `-0.5`），按邻面亮度着色：
+/// DOWN 0.5 / UP 1.0 / N/S 0.8 / W/E 0.6，亮度取 `max(center, neighbor)`。
+pub fn render_block<L: RenderLevel + ?Sized>(
+    t: &mut Tesselator,
+    level: &L,
+    shape: &FaceParams,
+    tex: [i32; 6],
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Vec<Vertex> {
+    let center = level.get_brightness(x, y, z);
+    t.begin_quads();
+
+    let mut br = level.get_brightness(x, y - 1, z);
+    if br < center {
+        br = center;
+    }
+    t.color_f32_rgb(0.5 * br, 0.5 * br, 0.5 * br);
+    render_face_down(t, shape, -0.5, -0.5, -0.5, tex[0], None);
+
+    let mut br = level.get_brightness(x, y + 1, z);
+    if br < center {
+        br = center;
+    }
+    t.color_f32_rgb(br, br, br);
+    render_face_up(t, shape, -0.5, -0.5, -0.5, tex[1], None);
+
+    let mut br = level.get_brightness(x, y, z - 1);
+    if br < center {
+        br = center;
+    }
+    t.color_f32_rgb(0.8 * br, 0.8 * br, 0.8 * br);
+    render_north(t, shape, -0.5, -0.5, -0.5, tex[2], None, false);
+
+    let mut br = level.get_brightness(x, y, z + 1);
+    if br < center {
+        br = center;
+    }
+    t.color_f32_rgb(0.8 * br, 0.8 * br, 0.8 * br);
+    render_south(t, shape, -0.5, -0.5, -0.5, tex[3], None, false);
+
+    let mut br = level.get_brightness(x - 1, y, z);
+    if br < center {
+        br = center;
+    }
+    t.color_f32_rgb(0.6 * br, 0.6 * br, 0.6 * br);
+    render_west(t, shape, -0.5, -0.5, -0.5, tex[4], None, false);
+
+    let mut br = level.get_brightness(x + 1, y, z);
+    if br < center {
+        br = center;
+    }
+    t.color_f32_rgb(0.6 * br, 0.6 * br, 0.6 * br);
+    render_east(t, shape, -0.5, -0.5, -0.5, tex[5], None, false);
+
+    t.end()
 }

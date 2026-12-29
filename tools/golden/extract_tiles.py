@@ -142,6 +142,9 @@ def extract():
         lb = re.search(r'setLightBlock\(\s*(\d+)\s*\)', stmt)
         le = re.search(r'setLightEmission\(\s*([^)]+?)\s*\)', stmt)
         mat = re.search(r'Material::(\w+)', stmt)
+        # 源 `Tile::setDescriptionId`（Tile.cpp:653-657）：descriptionId = "tile." + id；
+        # 未调用时 descriptionId 为空串（Tile.h:386 默认构造）。
+        de = re.search(r'setDescriptionId\("([^"]*)"\)', stmt)
 
         # 模拟源的 setter 语义（Tile.cpp:681-692）：
         #   setDestroyTime(v): destroySpeed = v;
@@ -173,6 +176,7 @@ def extract():
             'explosionResistance': explosion,
             'lightBlock': int(lb.group(1)) if lb else None,
             'lightEmissionExpr': le.group(1) if le else None,
+            'descName': de.group(1) if de else '',
             'srcLine': st,
         })
     return entries
@@ -194,7 +198,7 @@ def eval_light_emission(expr):
     return int(15 * val)
 
 
-appendix = '\n\n/// 非实心方块 ID（源 `Tile::solid[id] = false`）。\n///\n/// 由各子类覆写 `isSolidRender()` 返回 false 决定。\n///\n/// **注意**：ID **0（空气）** 必须包含。源 `Tile.cpp:52` 的\n/// `bool Tile::solid[] = {false};` 让整个数组零初始化，而 `initTiles` 中\n/// id=0 没有方块实例，故 `solid[0]` **保持 false**。\npub const NON_SOLID_IDS: [u8; 27] = [\n    0, 8, 9, 10, 11, 30, 37, 38, 50, 51, 53, 60, 63, 65, 67, 68, 78, 81, 83, 85, 102, 107, 108,\n    109, 114, 128, 156,\n];\n\n/// 源 `Tile::solid[id]`。\npub fn is_solid(id: u8) -> bool {\n    !NON_SOLID_IDS.contains(&id)\n}\n'
+appendix = '\n\n/// 非实心方块 ID（源 `Tile::solid[id] = false`）。\n///\n/// 由各子类覆写 `isSolidRender()` 返回 false 决定。\n///\n/// **注意**：ID **0（空气）** 必须包含。源 `Tile.cpp:52` 的\n/// `bool Tile::solid[] = {false};` 让整个数组零初始化，而 `initTiles` 中\n/// id=0 没有方块实例，故 `solid[0]` **保持 false**。\npub const NON_SOLID_IDS: [u8; 27] = [\n    0, 8, 9, 10, 11, 30, 37, 38, 50, 51, 53, 60, 63, 65, 67, 68, 78, 81, 83, 85, 102, 107, 108,\n    109, 114, 128, 156,\n];\n\n/// 源 `Tile::solid[id]`。\npub fn is_solid(id: u8) -> bool {\n    !NON_SOLID_IDS.contains(&id)\n}\n\n/// 源 `Tile::transformToValidBlockId(int blockId)`（Tile.cpp:311-313）：以 (0,0,0) 调四参版。\npub fn transform_to_valid_block_id_origin(block_id: i32) -> i32 {\n    transform_to_valid_block_id(block_id, 0, 0, 0)\n}\n\n/// 源 `Tile::transformToValidBlockId(int blockId, int x, int y, int z)`（Tile.cpp:315-319）：\n/// `blockId != 0 && Tile::tiles[blockId] == NULL` 时按 `(x+y+z)&1` 替换为\n/// `info_updateGame1`(248) / `info_updateGame2`(249)。越界 id（源为 OOB/UB）按无效处理。\npub fn transform_to_valid_block_id(block_id: i32, x: i32, y: i32, z: i32) -> i32 {\n    if block_id != 0 {\n        let valid = (0..=255).contains(&block_id) && tile(block_id as u8).is_some();\n        if !valid {\n            return if ((x + y + z) & 1) == 1 { 248 } else { 249 };\n        }\n    }\n    block_id\n}\n'
 
 entries = extract()
 
@@ -207,6 +211,9 @@ assert by_id[1]['destroySpeed'] == 1.5, 'rock destroySpeed'
 assert len(entries) >= 80, f'条目过少 {len(entries)}'
 by_class = {e['id']: e['class'] for e in entries}
 assert by_class[18] == 'LeafTile', 'id=18 应为 LeafTile'
+assert by_id[1]['descName'] == 'stone', 'id=1 描述名 '
+assert by_id[35]['descName'] == 'cloth', 'id=35 描述名 '
+assert by_id[95]['descName'] == '' and by_id[255]['descName'] == '', 'id=95/255 无描述名'
 assert CLASS_MATERIAL['LeafTile'] == 'leaves'
 assert CLASS_MATERIAL['FenceTile'] == 'wood'
 
@@ -234,6 +241,13 @@ for e in sorted(entries, key=lambda x: x['id']):
     lb = e['lightBlock'] if e['lightBlock'] is not None else -1
     le = e['lightEmission']
     rows.append('    ({}, materials::{}, {}, {}, {}, {}),'.format(e['id'], mat, ds, ex, lb, le))
+
+# 源 Tile::descriptionId（Tile.cpp:653-657："tile." + id；未调用 setDescriptionId 为空串）。
+# PORT-CLIENT-124：I18n 物品名/描述串。
+desc_rows = []
+for e in sorted(entries, key=lambda x: x['id']):
+    full = ('tile.' + e['descName']) if e['descName'] else ''
+    desc_rows.append('    ({}, "{}"),'.format(e['id'], full))
 
 rs = '''//! 方块属性表（由 `tools/golden/extract_tiles.py` 从源生成，请勿手改）。
 //!
@@ -308,7 +322,23 @@ pub fn tile(id: u8) -> Option<TileDef> {{
         light_emission: t.5,
     }})
 }}
-'''.format(count=len(rows), rows='\n'.join(rows))
+
+/// 源 `Tile::descriptionId`（`Tile::setDescriptionId` 写入：`"tile." + name`）。
+///
+/// 未调用 `setDescriptionId` 的方块（95、255）为空串（`Tile.h:386` 默认构造）。
+pub static TILE_DESC_IDS: [(u8, &str); {count}] = [
+{desc_rows}
+];
+
+/// 源 `Tile::getDescriptionId()`（`Tile.cpp:664-667`）：返回 `descriptionId`。
+pub fn tile_description_id(id: u8) -> &'static str {{
+    TILE_DESC_IDS
+        .iter()
+        .find(|t| t.0 == id)
+        .map(|t| t.1)
+        .unwrap_or("")
+}}
+'''.format(count=len(rows), rows='\n'.join(rows), desc_rows='\n'.join(desc_rows))
 
 OUT_RS.parent.mkdir(parents=True, exist_ok=True)
 OUT_RS.write_text(rs + appendix, encoding='utf-8')

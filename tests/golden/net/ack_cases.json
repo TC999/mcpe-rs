@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"args": "st:5,2,160,24,0,0,0,100,1;rs;ack:5;rs;ack:5|msgs=1;bytes=20;acked=0;outs=-;unack=23;empty=0|1|msgs=0;bytes=0;acked=23;outs=-;unack=0;empty=1|0", "case": "ack", "i": 0, "op": "state"},
+    {"args": "st:10,6,80,16,2712847316,0,0,0,1;ack:10;rs|1|msgs=0;bytes=0;acked=12;outs=0ed4c3b2a1;unack=0;empty=1", "case": "ack", "i": 1, "op": "state"},
+    {"args": "st:11,7,80,16,7,2,0,0,1;st:12,7,80,16,8,2,1,0,1;ack:11;rs;ack:12;rs|1|msgs=1;bytes=10;acked=12;outs=-;unack=12;empty=0|1|msgs=0;bytes=0;acked=24;outs=0e08000000;unack=0;empty=1", "case": "ack", "i": 2, "op": "state"},
+    {"args": "st:1,2,8,8,0,0,0,0,1;st:513,2,16,8,0,0,0,0,1;ack:1;rs;ack:513;rs|0|msgs=2;bytes=3;acked=0;outs=-;unack=5;empty=0|1|msgs=1;bytes=1;acked=3;outs=-;unack=2;empty=0", "case": "ack", "i": 3, "op": "state"},
+    {"args": "st:20,5,80,16,42,0,0,0,0;rs;ack:20;rs|msgs=1;bytes=10;acked=0;outs=-;unack=0;empty=0|1|msgs=0;bytes=0;acked=12;outs=-;unack=0;empty=1", "case": "ack", "i": 4, "op": "state"},
+    {"args": "ack:7;rs|0|msgs=0;bytes=0;acked=0;outs=-;unack=0;empty=1", "case": "ack", "i": 5, "op": "state"},
+    {"args": "aw;sa:3,100;aw;sa:4,120;sa:10,130;ss|0|1|130|3-4;10-10", "case": "ack", "i": 6, "op": "state"},
+    {"args": "st:100,3,64,16,0,0,0,5,1;st:101,3,64,16,0,0,0,5,1;ack:101;rs;ack:100;rs;ack:100|1|msgs=1;bytes=8;acked=10;outs=-;unack=10;empty=0|1|msgs=0;bytes=0;acked=20;outs=-;unack=0;empty=1|0", "case": "ack", "i": 7, "op": "state"}
+  ]
+}

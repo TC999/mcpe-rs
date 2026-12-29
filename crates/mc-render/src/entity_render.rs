@@ -11,7 +11,7 @@
 
 use crate::entity_model::{
     ChickenModel, CowModel, CreeperModel, HumanoidModel, PigModel, QuadrupedModel, SheepFurModel,
-    SheepModel,
+    SheepModel, SkeletonModel, ZombieModel,
 };
 use crate::model::ModelPart;
 use crate::transform::TransformStack;
@@ -196,6 +196,53 @@ impl RenderableModel for SheepFurModel {
     }
 }
 
+impl RenderableModel for ZombieModel {
+    fn set_attack_time(&mut self, v: f32) {
+        self.humanoid.base.attack_time = v;
+    }
+    fn set_riding(&mut self, v: bool) {
+        self.humanoid.base.riding = v;
+    }
+    fn set_young(&mut self, v: bool) {
+        self.humanoid.base.young = v;
+    }
+    fn set_holding_right_hand(&mut self, v: bool) {
+        self.humanoid.holding_right_hand = v;
+    }
+    fn set_sneaking(&mut self, v: bool) {
+        self.humanoid.sneaking = v;
+    }
+    fn setup_anim(&mut self, time: f32, r: f32, bob: f32, y_rot: f32, x_rot: f32) {
+        ZombieModel::setup_anim(self, time, r, bob, y_rot, x_rot);
+    }
+    fn parts(&self) -> Vec<(&'static str, &ModelPart)> {
+        ZombieModel::parts(self)
+    }
+}
+
+impl RenderableModel for SkeletonModel {
+    fn set_attack_time(&mut self, v: f32) {
+        self.zombie.humanoid.base.attack_time = v;
+    }
+    fn set_riding(&mut self, v: bool) {
+        self.zombie.humanoid.base.riding = v;
+    }
+    fn set_young(&mut self, v: bool) {
+        self.zombie.humanoid.base.young = v;
+    }
+    fn set_holding_right_hand(&mut self, v: bool) {
+        self.zombie.humanoid.holding_right_hand = v;
+    }
+    fn set_sneaking(&mut self, v: bool) {
+        self.zombie.humanoid.sneaking = v;
+    }
+    fn setup_anim(&mut self, time: f32, r: f32, bob: f32, y_rot: f32, x_rot: f32) {
+        SkeletonModel::setup_anim(self, time, r, bob, y_rot, x_rot);
+    }
+    fn parts(&self) -> Vec<(&'static str, &ModelPart)> {
+        SkeletonModel::parts(self)
+    }
+}
 /// 源 `EntityRenderDispatcher` 的 `assign()` 表（构造器注册的 17 个 id）。
 pub fn renderer_registered(id: i32) -> bool {
     matches!(
@@ -263,11 +310,110 @@ impl Dispatcher {
             stack,
         );
     }
+
+    /// 源 `EntityRenderDispatcher::render` 的**几何烘焙版本**（PORT-RENDER-022）。
+    ///
+    /// 与 [`Dispatcher::render`] 相同的插值/偏移；区别是产出世界空间顶点，
+    /// 并把亮度色乘进顶点色（等价源 `glColor4f(br, br, br, 1)`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bake(
+        &self,
+        e: &EntityView,
+        a: f32,
+        humanoid: bool,
+        model: &mut dyn RenderableModel,
+        stack: &mut TransformStack,
+        out: &mut Vec<crate::tesselator::Vertex>,
+    ) {
+        let x = e.x_old + (e.x - e.x_old) * a;
+        let y = e.y_old + (e.y - e.y_old) * a;
+        let z = e.z_old + (e.z - e.z_old) * a;
+
+        bake_mob(
+            e,
+            model,
+            humanoid,
+            x - self.x_off,
+            y - self.y_off,
+            z - self.z_off,
+            a,
+            stack,
+            out,
+        );
+    }
+
+    /// 与 [`Dispatcher::bake`] 相同，但顶点色由调用方指定（PORT-RENDER-026，供毛皮层）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bake_tinted(
+        &self,
+        e: &EntityView,
+        a: f32,
+        humanoid: bool,
+        model: &mut dyn RenderableModel,
+        stack: &mut TransformStack,
+        tint: [f32; 4],
+        out: &mut Vec<crate::tesselator::Vertex>,
+    ) {
+        let x = e.x_old + (e.x - e.x_old) * a;
+        let y = e.y_old + (e.y - e.y_old) * a;
+        let z = e.z_old + (e.z - e.z_old) * a;
+        bake_mob_tinted(
+            e,
+            model,
+            humanoid,
+            x - self.x_off,
+            y - self.y_off,
+            z - self.z_off,
+            a,
+            stack,
+            tint,
+            out,
+        );
+    }
+
+    /// 与 [`Dispatcher::bake`] 相同，但把受伤/死亡红色 overlay 第二遍也烘焙进 `out`
+    /// （PORT-RENDER-025；源 `MobRenderer.cpp:99-110` 的 `glColor4f(br,0,0,0.4)`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bake_overlay(
+        &self,
+        e: &EntityView,
+        a: f32,
+        humanoid: bool,
+        model: &mut dyn RenderableModel,
+        stack: &mut TransformStack,
+        out: &mut Vec<crate::tesselator::Vertex>,
+    ) {
+        let x = e.x_old + (e.x - e.x_old) * a;
+        let y = e.y_old + (e.y - e.y_old) * a;
+        let z = e.z_old + (e.z - e.z_old) * a;
+        bake_mob_overlay(
+            e,
+            model,
+            humanoid,
+            x - self.x_off,
+            y - self.y_off,
+            z - self.z_off,
+            a,
+            stack,
+            out,
+        );
+    }
 }
 
-/// 源 `MobRenderer::render`（`MobRenderer.cpp:29-140`）的轨迹版本。
+/// 一轮模型绘制的回调：`(model, scale, time, r, bob, y_rot, x_rot, stack)`。
+///
+/// 轨迹版实现走 [`render_model_pass`]，烘焙版走 [`bake_model_pass`]；
+/// 两者的变换序列由 [`render_mob_body`] 统一驱动，禁止各写一份。
+type ModelPass<'a> =
+    dyn FnMut(&mut dyn RenderableModel, f32, f32, f32, f32, f32, f32, &mut TransformStack) + 'a;
+
+/// 源 `MobRenderer::render`（`MobRenderer.cpp:29-140`）的**公共变换序列**。
+///
+/// `pass` 负责「一轮模型绘制」：轨迹版走 `render_model_pass`（记录 draw），
+/// 烘焙版走 `bake_model_pass`（产出世界空间顶点）。`overlay` 控制受伤/死亡的第二遍
+/// 绘制（源 `glColor4f(br,0,0,0.4)` + `GL_EQUAL`），烘焙侧因缺 GPU 深度状态而关闭。
 #[allow(clippy::too_many_arguments)]
-pub fn render_mob(
+fn render_mob_body(
     e: &EntityView,
     model: &mut dyn RenderableModel,
     humanoid: bool,
@@ -276,6 +422,8 @@ pub fn render_mob(
     z: f32,
     a: f32,
     stack: &mut TransformStack,
+    overlay: bool,
+    pass: &mut ModelPass<'_>,
 ) {
     if humanoid {
         // 源 `HumanoidMobRenderer::render`（`HumanoidMobRenderer.cpp:73-83`）
@@ -321,8 +469,8 @@ pub fn render_mob(
     }
 
     let br = e.brightness;
-    render_model_pass(
-        model,
+    pass(
+        &mut *model,
         ascale,
         wp,
         ws,
@@ -332,10 +480,10 @@ pub fn render_mob(
         stack,
     );
 
-    if e.hurt_time > 0 || e.death_time > 0 {
+    if overlay && (e.hurt_time > 0 || e.death_time > 0) {
         stack.color(br, 0.0, 0.0, 0.4);
-        render_model_pass(
-            model,
+        pass(
+            &mut *model,
             ascale,
             wp,
             ws,
@@ -353,6 +501,167 @@ pub fn render_mob(
     }
 }
 
+/// 源 `MobRenderer::render`（`MobRenderer.cpp:29-140`）的轨迹版本。
+#[allow(clippy::too_many_arguments)]
+pub fn render_mob(
+    e: &EntityView,
+    model: &mut dyn RenderableModel,
+    humanoid: bool,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    stack: &mut TransformStack,
+) {
+    render_mob_body(
+        e,
+        model,
+        humanoid,
+        x,
+        y,
+        z,
+        a,
+        stack,
+        true,
+        &mut |m, ascale, wp, ws, bob, y_rot, x_rot, st| {
+            render_model_pass(m, ascale, wp, ws, bob, y_rot, x_rot, st);
+        },
+    );
+}
+
+/// 源 `MobRenderer::render` 的**几何烘焙版本**（PORT-RENDER-022）。
+///
+/// 与 [`render_mob`] 共用同一段变换序列；不同之处是每个部件的局部顶点在 draw 点
+/// 立即乘当前矩阵并乘上亮度色 `(br, br, br, 1)`，直接产出世界空间顶点。
+///
+/// 受伤/死亡的红色 overlay 第二遍**不烘焙**（需要 `GL_EQUAL` 深度 + 混合，另卡）。
+#[allow(clippy::too_many_arguments)]
+pub fn bake_mob(
+    e: &EntityView,
+    model: &mut dyn RenderableModel,
+    humanoid: bool,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    stack: &mut TransformStack,
+    out: &mut Vec<crate::tesselator::Vertex>,
+) {
+    let br = e.brightness;
+    bake_mob_tinted(
+        e,
+        model,
+        humanoid,
+        x,
+        y,
+        z,
+        a,
+        stack,
+        [br, br, br, 1.0],
+        out,
+    );
+}
+
+/// 与 [`bake_mob`] 相同的变换序列，但顶点色由调用方指定 `tint`。
+///
+/// PORT-RENDER-026：供护甲/毛皮层（源 `SheepRenderer::prepareArmor` 的
+/// `glColor4f(brightness*COLOR[color], …, 1)`）使用 `SheepFurModel` 烘焙。
+/// `tint` 为源 `glColor4f` 的四个分量；[`bake_model_pass`] 会再与顶点原色 `modulate_color`。
+#[allow(clippy::too_many_arguments)]
+pub fn bake_mob_tinted(
+    e: &EntityView,
+    model: &mut dyn RenderableModel,
+    humanoid: bool,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    stack: &mut TransformStack,
+    tint: [f32; 4],
+    out: &mut Vec<crate::tesselator::Vertex>,
+) {
+    render_mob_body(
+        e,
+        model,
+        humanoid,
+        x,
+        y,
+        z,
+        a,
+        stack,
+        false,
+        &mut |m, ascale, wp, ws, bob, y_rot, x_rot, st| {
+            bake_model_pass(m, ascale, wp, ws, bob, y_rot, x_rot, tint, st, out);
+        },
+    );
+}
+
+/// 源 `MobRenderer::render` 的烘焙版，**含受伤/死亡红色 overlay 第二遍**（PORT-RENDER-025）。
+///
+/// 与 [`bake_mob`] 共用 [`render_mob_body`]；区别是 `overlay=true`：
+/// `render_mob_body` 在 `hurt_time>0 || death_time>0` 时先 `stack.color(br,0,0,0.4)`
+/// 再画第二遍（源 `MobRenderer.cpp:92-131`）。顶点 tint 取自 `stack.current_color()`，
+/// 因此第一遍为 `(br,br,br,1)`、第二遍为 `(br,0,0,0.4)`。
+///
+/// 调用方应把 overlay 顶点用 `depth_compare=Equal` + `SRC_ALPHA/ONE_MINUS` 混合绘制
+/// （见 [`crate::gpu::RenderPipeline::overlay`]）。
+#[allow(clippy::too_many_arguments)]
+pub fn bake_mob_overlay(
+    e: &EntityView,
+    model: &mut dyn RenderableModel,
+    humanoid: bool,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    stack: &mut TransformStack,
+    out: &mut Vec<crate::tesselator::Vertex>,
+) {
+    let br = e.brightness;
+    stack.color(br, br, br, 1.0);
+    render_mob_body(
+        e,
+        model,
+        humanoid,
+        x,
+        y,
+        z,
+        a,
+        stack,
+        true,
+        &mut |m, ascale, wp, ws, bob, y_rot, x_rot, st| {
+            let tint = st.current_color();
+            bake_model_pass(m, ascale, wp, ws, bob, y_rot, x_rot, tint, st, out);
+        },
+    );
+}
+
+/// 烘焙侧的一轮模型绘制：`setup_anim` + 逐部件 `render_with_hook`。
+#[allow(clippy::too_many_arguments)]
+fn bake_model_pass(
+    model: &mut dyn RenderableModel,
+    scale: f32,
+    time: f32,
+    r: f32,
+    bob: f32,
+    y_rot: f32,
+    x_rot: f32,
+    tint: [f32; 4],
+    stack: &mut TransformStack,
+    out: &mut Vec<crate::tesselator::Vertex>,
+) {
+    model.setup_anim(time, r, bob, y_rot, x_rot);
+    for (name, part) in model.parts() {
+        part.render_with_hook(name, scale, stack, &mut |_id, m, p| {
+            let mut t = crate::tesselator::Tesselator::new();
+            for v in p.compile(&mut t, scale) {
+                let mut w = crate::model_bake::transform_vertex(m, &v);
+                w.color = crate::model_bake::modulate_color(tint, w.color);
+                out.push(w);
+            }
+        });
+    }
+}
 #[allow(clippy::too_many_arguments)]
 fn render_model_pass(
     model: &mut dyn RenderableModel,

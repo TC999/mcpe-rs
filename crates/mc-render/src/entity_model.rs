@@ -857,3 +857,180 @@ impl SkeletonModel {
         self.zombie.setup_anim(time, r, bob, y_rot, x_rot);
     }
 }
+
+/// 源 `SpiderModel`（`model/SpiderModel.h:12-167`，header-only）。
+#[derive(Debug, Clone)]
+pub struct SpiderModel {
+    pub base: Model,
+    pub head: ModelPart,
+    pub body0: ModelPart,
+    pub body1: ModelPart,
+    pub leg0: ModelPart,
+    pub leg1: ModelPart,
+    pub leg2: ModelPart,
+    pub leg3: ModelPart,
+    pub leg4: ModelPart,
+    pub leg5: ModelPart,
+    pub leg6: ModelPart,
+    pub leg7: ModelPart,
+}
+
+impl Default for SpiderModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpiderModel {
+    /// 源 `SpiderModel()`（`SpiderModel.h:18-79`）。
+    pub fn new() -> Self {
+        let base = Model::default();
+        let mut head = ModelPart::new(32, 4);
+        let mut body0 = ModelPart::new(0, 0);
+        let mut body1 = ModelPart::new(0, 12);
+        let mut leg0 = ModelPart::new(18, 0);
+        let mut leg1 = ModelPart::new(18, 0);
+        let mut leg2 = ModelPart::new(18, 0);
+        let mut leg3 = ModelPart::new(18, 0);
+        let mut leg4 = ModelPart::new(18, 0);
+        let mut leg5 = ModelPart::new(18, 0);
+        let mut leg6 = ModelPart::new(18, 0);
+        let mut leg7 = ModelPart::new(18, 0);
+
+        let g = 0.0f32;
+        let yo = 18.0f32 + 6.0 - 9.0;
+
+        head.add_box_g(-4.0, -4.0, -8.0, 8, 8, 8, g);
+        head.set_pos(0.0, yo, -3.0);
+
+        body0.add_box_g(-3.0, -3.0, -3.0, 6, 6, 6, g);
+        body0.set_pos(0.0, yo, 0.0);
+
+        body1.add_box_g(-5.0, -4.0, -6.0, 10, 8, 12, g);
+        body1.set_pos(0.0, yo, 3.0 + 6.0);
+
+        leg0.add_box_g(-15.0, -1.0, -1.0, 16, 2, 2, g);
+        leg0.set_pos(-4.0, yo, 2.0);
+        leg1.add_box_g(-1.0, -1.0, -1.0, 16, 2, 2, g);
+        leg1.set_pos(4.0, yo, 2.0);
+        leg2.add_box_g(-15.0, -1.0, -1.0, 16, 2, 2, g);
+        leg2.set_pos(-4.0, yo, 1.0);
+        leg3.add_box_g(-1.0, -1.0, -1.0, 16, 2, 2, g);
+        leg3.set_pos(4.0, yo, 1.0);
+        leg4.add_box_g(-15.0, -1.0, -1.0, 16, 2, 2, g);
+        leg4.set_pos(-4.0, yo, 0.0);
+        leg5.add_box_g(-1.0, -1.0, -1.0, 16, 2, 2, g);
+        leg5.set_pos(4.0, yo, 0.0);
+        leg6.add_box_g(-15.0, -1.0, -1.0, 16, 2, 2, g);
+        leg6.set_pos(-4.0, yo, -1.0);
+        leg7.add_box_g(-1.0, -1.0, -1.0, 16, 2, 2, g);
+        leg7.set_pos(4.0, yo, -1.0);
+
+        let mut m = SpiderModel {
+            base,
+            head,
+            body0,
+            body1,
+            leg0,
+            leg1,
+            leg2,
+            leg3,
+            leg4,
+            leg5,
+            leg6,
+            leg7,
+        };
+        for p in [
+            &mut m.head,
+            &mut m.body0,
+            &mut m.body1,
+            &mut m.leg0,
+            &mut m.leg1,
+            &mut m.leg2,
+            &mut m.leg3,
+            &mut m.leg4,
+            &mut m.leg5,
+            &mut m.leg6,
+            &mut m.leg7,
+        ] {
+            m.base.apply_tex_size(p);
+        }
+        m
+    }
+
+    pub fn parts(&self) -> Vec<(&'static str, &ModelPart)> {
+        vec![
+            ("head", &self.head),
+            ("body0", &self.body0),
+            ("body1", &self.body1),
+            ("leg0", &self.leg0),
+            ("leg1", &self.leg1),
+            ("leg2", &self.leg2),
+            ("leg3", &self.leg3),
+            ("leg4", &self.leg4),
+            ("leg5", &self.leg5),
+            ("leg6", &self.leg6),
+            ("leg7", &self.leg7),
+        ]
+    }
+
+    /// 源 `SpiderModel::setupAnim`（`SpiderModel.h:98-165`）。
+    pub fn setup_anim(&mut self, time: f32, r: f32, _bob: f32, y_rot: f32, x_rot: f32) {
+        let pi = mth::PI;
+        self.head.y_rot = y_rot / (180.0f32 / pi);
+        self.head.x_rot = x_rot / (180.0f32 / pi);
+
+        let sr = pi / 4.0f32;
+        self.leg0.z_rot = -sr;
+        self.leg1.z_rot = sr;
+
+        self.leg2.z_rot = -sr * 0.74;
+        self.leg3.z_rot = sr * 0.74;
+
+        self.leg4.z_rot = -sr * 0.74;
+        self.leg5.z_rot = sr * 0.74;
+
+        self.leg6.z_rot = -sr;
+        self.leg7.z_rot = sr;
+
+        let ur = pi / 8.0f32;
+        let ur2 = sr;
+
+        self.leg0.y_rot = ur2;
+        self.leg1.y_rot = -ur2;
+        self.leg2.y_rot = ur;
+        self.leg3.y_rot = -ur;
+        self.leg4.y_rot = -ur;
+        self.leg5.y_rot = ur;
+        self.leg6.y_rot = -ur2;
+        self.leg7.y_rot = ur2;
+
+        let c0 = -(mth::cos(time * 0.6662f32 * 2.0 + pi * 2.0 * 0.0 / 4.0) * 0.4) * r;
+        let c1 = -(mth::cos(time * 0.6662f32 * 2.0 + pi * 2.0 * 2.0 / 4.0) * 0.4) * r;
+        let c2 = -(mth::cos(time * 0.6662f32 * 2.0 + pi * 2.0 * 1.0 / 4.0) * 0.4) * r;
+        let c3 = -(mth::cos(time * 0.6662f32 * 2.0 + pi * 2.0 * 3.0 / 4.0) * 0.4) * r;
+
+        let s0 = (mth::sin(time * 0.6662f32 + pi * 2.0 * 0.0 / 4.0) * 0.4).abs() * r;
+        let s1 = (mth::sin(time * 0.6662f32 + pi * 2.0 * 2.0 / 4.0) * 0.4).abs() * r;
+        let s2 = (mth::sin(time * 0.6662f32 + pi * 2.0 * 1.0 / 4.0) * 0.4).abs() * r;
+        let s3 = (mth::sin(time * 0.6662f32 + pi * 2.0 * 3.0 / 4.0) * 0.4).abs() * r;
+
+        self.leg0.y_rot += c0;
+        self.leg1.y_rot -= c0;
+        self.leg2.y_rot += c1;
+        self.leg3.y_rot -= c1;
+        self.leg4.y_rot += c2;
+        self.leg5.y_rot -= c2;
+        self.leg6.y_rot += c3;
+        self.leg7.y_rot -= c3;
+
+        self.leg0.z_rot += s0;
+        self.leg1.z_rot -= s0;
+        self.leg2.z_rot += s1;
+        self.leg3.z_rot -= s1;
+        self.leg4.z_rot += s2;
+        self.leg5.z_rot -= s2;
+        self.leg6.z_rot += s3;
+        self.leg7.z_rot -= s3;
+    }
+}

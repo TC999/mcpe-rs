@@ -35,7 +35,7 @@
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🔵 | PORT-RENDER-026 | - | 26/26 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
+| 渲染管线 | mc-render | 🔵 | PORT-RENDER-027 | - | 27/27 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
 | GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-131 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；平台窗口已由 PORT-WORLD-044 / PORT-CLIENT-119 打通（winit + wgpu 实机截图）；启动链路（标题界面 → Building terrain → 世界）见 PORT-CLIENT-125；触摸事件泵归 M6 |
@@ -2955,6 +2955,19 @@
 
 ---
 
+---
+
+## M3 证据（PORT-RENDER-027 · SpiderModel 移植）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 源 `model/SpiderModel.h`（header-only）：11 部件装配 + `setupAnim` 8 腿摆动 + `RenderableModel` 接入 |
+| 实现 | `entity_model.rs` 末尾 `SpiderModel`（base + head/body0/body1/leg0..7；`add_box_g` 尺寸与 `set_pos` 逐条照抄源）、`setup_anim`（sr/ur/ur2 + c0..c3/s0..s3 相位 0/4,2/4,1/4,3/4）、`entity_render.rs` `impl_renderable_plain!(SpiderModel, base)` |
+| golden | `entity_model.json` 新增 spider 11 part + 44 anim 行；`golden_entity_model` 5/5（part 73、anim 244） |
+| 变异 | `build/mutate_spider_model.py` **7/7** |
+| 门禁 | fmt / clippy -D warnings / `cargo test --workspace -- --skip offscreen_`（268 套全绿）/ `golden verify`（files=205）全绿 |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-RENDER-027.md` |
+| 后续 | `PORT-RENDER-028`：`getFlipDegrees`（Spider=180）；`PORT-CLIENT-132`：`mob_render_info`/`mob_model` 接入 SPIDER |
 ## M3 证据（PORT-CLIENT-131 · 羊皮毛层接入实体批次）
 
 | 项 | 结果 |

@@ -11,7 +11,7 @@
 
 use crate::entity_model::{
     ChickenModel, CowModel, CreeperModel, HumanoidModel, PigModel, QuadrupedModel, SheepFurModel,
-    SheepModel, SkeletonModel, ZombieModel,
+    SheepModel, SkeletonModel, SpiderModel, ZombieModel,
 };
 use crate::model::ModelPart;
 use crate::transform::TransformStack;
@@ -159,6 +159,7 @@ impl RenderableModel for CowModel {
 
 impl_renderable_plain!(ChickenModel, base);
 impl_renderable_plain!(CreeperModel, base);
+impl_renderable_plain!(SpiderModel, base);
 
 impl RenderableModel for SheepModel {
     fn set_attack_time(&mut self, v: f32) {

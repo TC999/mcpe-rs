@@ -6,7 +6,7 @@
 
 use mc_render::entity_model::{
     ChickenModel, CowModel, CreeperModel, HumanoidModel, Model, PigModel, QuadrupedModel,
-    SheepFurModel, SheepModel, SkeletonModel, ZombieModel,
+    SheepFurModel, SheepModel, SkeletonModel, SpiderModel, ZombieModel,
 };
 use mc_render::model::ModelPart;
 use mc_render::tesselator::{Tesselator, Vertex};
@@ -82,6 +82,7 @@ enum AnyModel {
     SheepFur(Box<SheepFurModel>),
     Zombie(Box<ZombieModel>),
     Skeleton(Box<SkeletonModel>),
+    Spider(Box<SpiderModel>),
 }
 
 impl AnyModel {
@@ -98,6 +99,7 @@ impl AnyModel {
             "sheepfur" => AnyModel::SheepFur(Box::new(SheepFurModel::new())),
             "zombie" => AnyModel::Zombie(Box::new(ZombieModel::new())),
             "skeleton" => AnyModel::Skeleton(Box::new(SkeletonModel::new())),
+            "spider" => AnyModel::Spider(Box::new(SpiderModel::new())),
             other => panic!("未知模型: {other}"),
         }
     }
@@ -163,6 +165,11 @@ impl AnyModel {
                 m.setup_anim(a.0, a.1, a.2, a.3, a.4);
                 AnyModel::Skeleton(Box::new(m))
             }
+            "spider" => {
+                let mut m = SpiderModel::new();
+                m.setup_anim(a.0, a.1, a.2, a.3, a.4);
+                AnyModel::Spider(Box::new(m))
+            }
             other => panic!("未知动画模型: {other}"),
         }
     }
@@ -179,6 +186,7 @@ impl AnyModel {
             AnyModel::SheepFur(m) => m.parts(),
             AnyModel::Zombie(m) => m.parts(),
             AnyModel::Skeleton(m) => m.parts(),
+            AnyModel::Spider(m) => m.parts(),
         }
     }
 }
@@ -254,8 +262,8 @@ fn golden_entity_model_matches_cpp() {
         }
     }
 
-    assert_eq!(n_part, 62, "part 用例数");
-    assert_eq!(n_anim, 200, "anim 用例数");
+    assert_eq!(n_part, 73, "part 用例数");
+    assert_eq!(n_anim, 244, "anim 用例数");
 }
 
 #[test]
@@ -302,6 +310,7 @@ fn remaining_models_part_layout() {
     assert_eq!(SheepFurModel::new().parts().len(), 6);
     assert_eq!(ZombieModel::new().parts().len(), 6);
     assert_eq!(SkeletonModel::new().parts().len(), 6);
+    assert_eq!(SpiderModel::new().parts().len(), 11);
 }
 
 #[test]

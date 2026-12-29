@@ -42,7 +42,7 @@
     {"fnv1a64": "b74bc60cbe28d281", "path": "tree/cases.json"},
     {"fnv1a64": "e304bca1b3f26e3c", "path": "tree_dense/cases.json"},
     {"fnv1a64": "97000bac9a93afd8", "path": "render/model_geom.json"},
-    {"fnv1a64": "afa5bbfd2f3344e1", "path": "render/entity_model.json"},
+    {"fnv1a64": "70bc9518728ff009", "path": "render/entity_model.json"},
     {"fnv1a64": "736e30aba243739c", "path": "render/occlusion.json"},
     {"fnv1a64": "188bb06a868d7786", "path": "render/transform.json"},
     {"fnv1a64": "8dde56b0bec05e71", "path": "render/entity_render.json"},

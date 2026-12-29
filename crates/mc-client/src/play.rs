@@ -2872,18 +2872,24 @@ impl PlayApp {
         // 传入顺序交换即得本工程的 `P × V`（与区块 `mvp` 同一约定）。
         let frustum = mc_render::frustum::Frustum::calculate(&view_m, &proj);
         let culler = mc_render::frustum::FrustumCuller::new(frustum);
-        let mut batches = crate::entity_batch::build_mob_batches(
+        let mob = crate::entity_batch::build_mob_batches(
             &self.game.level,
             self.clock.alpha(),
             (cam.x, cam.y, cam.z),
             Some(&culler),
         );
         // PORT-CLIENT-129：掉落物 / 点燃 TNT / 下落方块。
-        batches.extend(crate::entity_batch::build_special_batches(
+        let special = crate::entity_batch::build_special_batches(
             &self.game.level,
             self.clock.alpha(),
             cam.y_rot,
-        ));
+        );
+        // PORT-CLIENT-130：正常批次在前，受伤/死亡 overlay 批次在末尾
+        // （源 `MobRenderer` 在每个实体画完后画 overlay；overlay 需 `GL_EQUAL` 深度）。
+        let (overlay, normal): (Vec<_>, Vec<_>) = mob.into_iter().partition(|b| b.overlay);
+        let mut batches = normal;
+        batches.extend(special);
+        batches.extend(overlay);
         batches
     }
 

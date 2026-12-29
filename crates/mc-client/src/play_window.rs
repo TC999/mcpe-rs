@@ -706,7 +706,13 @@ impl WindowApp {
                         continue;
                     }
                     let (buf, len) = ctx.gpu.upload_vertices(&batch.verts);
-                    pass.set_pipeline(&renderer.pipeline.alpha_test);
+                    // PORT-CLIENT-130：受伤/死亡 overlay 用 `GL_EQUAL` 深度 + 混合管线（`fs_overlay` 纯色）。
+                    let pipeline = if batch.overlay {
+                        &renderer.pipeline.overlay
+                    } else {
+                        &renderer.pipeline.alpha_test
+                    };
+                    pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, renderer.world_bind_group_for(batch.texture), &[]);
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..(len / 24) as u32, 0..1);

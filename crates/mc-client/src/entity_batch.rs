@@ -20,6 +20,8 @@ use mc_world::level::Level;
 pub struct EntityBatch {
     pub texture: &'static str,
     pub verts: Vec<Vertex>,
+    /// 受伤/死亡红色 overlay 批次（PORT-CLIENT-130：用 `pipeline.overlay` 绘制）。
+    pub overlay: bool,
 }
 
 /// 源各 Mob 子类构造器里设的 entityRendererId 与 textureName。
@@ -204,15 +206,26 @@ pub fn build_mob_batches(
             }
         }
         let view = mob_view(mob, level);
+        let needs_overlay = mob.hurt_time > 0 || mob.death_time > 0;
         let mut st = TransformStack::new();
-        let mut verts = Vec::new();
-        Dispatcher::default().bake(&view, a, humanoid, model.as_mut(), &mut st, &mut verts);
-        if verts.is_empty() {
-            continue;
-        }
-        match out.iter_mut().find(|b| b.texture == texture) {
-            Some(b) => b.verts.extend(verts),
-            None => out.push(EntityBatch { texture, verts }),
+        let mut all = Vec::new();
+        if needs_overlay {
+            // 源 `MobRenderer.cpp:92-131`：正常一遍 + 受伤/死亡 overlay 一遍。
+            Dispatcher::default().bake_overlay(
+                &view,
+                a,
+                humanoid,
+                model.as_mut(),
+                &mut st,
+                &mut all,
+            );
+            let half = all.len() / 2;
+            let overlay_verts = all.split_off(half);
+            push_batch(&mut out, texture, all, false);
+            push_batch(&mut out, texture, overlay_verts, true);
+        } else {
+            Dispatcher::default().bake(&view, a, humanoid, model.as_mut(), &mut st, &mut all);
+            push_batch(&mut out, texture, all, false);
         }
     }
     out
@@ -257,13 +270,25 @@ fn interp_entity(e: &mc_world::entity::Entity, a: f32) -> (f32, f32, f32) {
     )
 }
 
-fn push_batch(out: &mut Vec<EntityBatch>, texture: &'static str, verts: Vec<Vertex>) {
+fn push_batch(
+    out: &mut Vec<EntityBatch>,
+    texture: &'static str,
+    verts: Vec<Vertex>,
+    overlay: bool,
+) {
     if verts.is_empty() {
         return;
     }
-    match out.iter_mut().find(|b| b.texture == texture) {
+    match out
+        .iter_mut()
+        .find(|b| b.texture == texture && b.overlay == overlay)
+    {
         Some(b) => b.verts.extend(verts),
-        None => out.push(EntityBatch { texture, verts }),
+        None => out.push(EntityBatch {
+            texture,
+            verts,
+            overlay,
+        }),
     }
 }
 
@@ -304,7 +329,7 @@ pub fn build_special_batches(level: &Level, a: f32, player_rot_y: f32) -> Vec<En
         } else {
             crate::textures::name::GUI_ITEMS
         };
-        push_batch(&mut out, texture, verts);
+        push_batch(&mut out, texture, verts, false);
     }
     for tnt in &level.primed_tnts {
         let e = &tnt.entity;
@@ -319,7 +344,7 @@ pub fn build_special_batches(level: &Level, a: f32, player_rot_y: f32) -> Vec<En
             &FaceParams::FULL,
             [10, 9, 8, 8, 8, 8],
         );
-        push_batch(&mut out, crate::textures::name::TERRAIN, verts);
+        push_batch(&mut out, crate::textures::name::TERRAIN, verts, false);
     }
     for ft in &level.falling_tiles {
         let e = &ft.entity;
@@ -334,7 +359,7 @@ pub fn build_special_batches(level: &Level, a: f32, player_rot_y: f32) -> Vec<En
             y,
             z,
         );
-        push_batch(&mut out, crate::textures::name::TERRAIN, verts);
+        push_batch(&mut out, crate::textures::name::TERRAIN, verts, false);
     }
     out
 }

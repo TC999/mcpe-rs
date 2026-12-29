@@ -205,3 +205,35 @@ fn primed_tnt_and_falling_tile_batches() {
     // TNT 36 + 下落方块 36
     assert_eq!(terrain.verts.len(), 72);
 }
+#[test]
+fn hurt_mob_produces_overlay_batch() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    add_mob(&mut level, mob_types::ZOMBIE, 8.0, 64.0, 8.0);
+    level.mobs[0].hurt_time = 5;
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
+    let normal = batches
+        .iter()
+        .find(|b| b.texture == "mob/zombie.png" && !b.overlay)
+        .expect("正常批次");
+    let overlay = batches.iter().find(|b| b.overlay).expect("overlay 批次");
+    assert_eq!(overlay.texture, "mob/zombie.png");
+    assert_eq!(normal.verts.len(), 216);
+    assert_eq!(overlay.verts.len(), 216);
+    // overlay 批次位于正常批次之后
+    let last_normal = batches.iter().rposition(|b| !b.overlay).unwrap();
+    let overlay_pos = batches.iter().position(|b| b.overlay).unwrap();
+    assert!(overlay_pos > last_normal, "overlay 应在正常批次之后");
+}
+
+#[test]
+fn unhurt_mob_has_no_overlay_batch() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    add_mob(&mut level, mob_types::PIG, 8.0, 64.0, 8.0);
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
+    assert!(
+        batches.iter().all(|b| !b.overlay),
+        "未受伤不应有 overlay 批次"
+    );
+}

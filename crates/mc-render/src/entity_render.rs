@@ -342,6 +342,35 @@ impl Dispatcher {
         );
     }
 
+    /// 与 [`Dispatcher::bake`] 相同，但顶点色由调用方指定（PORT-RENDER-026，供毛皮层）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bake_tinted(
+        &self,
+        e: &EntityView,
+        a: f32,
+        humanoid: bool,
+        model: &mut dyn RenderableModel,
+        stack: &mut TransformStack,
+        tint: [f32; 4],
+        out: &mut Vec<crate::tesselator::Vertex>,
+    ) {
+        let x = e.x_old + (e.x - e.x_old) * a;
+        let y = e.y_old + (e.y - e.y_old) * a;
+        let z = e.z_old + (e.z - e.z_old) * a;
+        bake_mob_tinted(
+            e,
+            model,
+            humanoid,
+            x - self.x_off,
+            y - self.y_off,
+            z - self.z_off,
+            a,
+            stack,
+            tint,
+            out,
+        );
+    }
+
     /// 与 [`Dispatcher::bake`] 相同，但把受伤/死亡红色 overlay 第二遍也烘焙进 `out`
     /// （PORT-RENDER-025；源 `MobRenderer.cpp:99-110` 的 `glColor4f(br,0,0,0.4)`）。
     #[allow(clippy::too_many_arguments)]
@@ -519,6 +548,38 @@ pub fn bake_mob(
     out: &mut Vec<crate::tesselator::Vertex>,
 ) {
     let br = e.brightness;
+    bake_mob_tinted(
+        e,
+        model,
+        humanoid,
+        x,
+        y,
+        z,
+        a,
+        stack,
+        [br, br, br, 1.0],
+        out,
+    );
+}
+
+/// 与 [`bake_mob`] 相同的变换序列，但顶点色由调用方指定 `tint`。
+///
+/// PORT-RENDER-026：供护甲/毛皮层（源 `SheepRenderer::prepareArmor` 的
+/// `glColor4f(brightness*COLOR[color], …, 1)`）使用 `SheepFurModel` 烘焙。
+/// `tint` 为源 `glColor4f` 的四个分量；[`bake_model_pass`] 会再与顶点原色 `modulate_color`。
+#[allow(clippy::too_many_arguments)]
+pub fn bake_mob_tinted(
+    e: &EntityView,
+    model: &mut dyn RenderableModel,
+    humanoid: bool,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    stack: &mut TransformStack,
+    tint: [f32; 4],
+    out: &mut Vec<crate::tesselator::Vertex>,
+) {
     render_mob_body(
         e,
         model,
@@ -530,18 +591,7 @@ pub fn bake_mob(
         stack,
         false,
         &mut |m, ascale, wp, ws, bob, y_rot, x_rot, st| {
-            bake_model_pass(
-                m,
-                ascale,
-                wp,
-                ws,
-                bob,
-                y_rot,
-                x_rot,
-                [br, br, br, 1.0],
-                st,
-                out,
-            );
+            bake_model_pass(m, ascale, wp, ws, bob, y_rot, x_rot, tint, st, out);
         },
     );
 }

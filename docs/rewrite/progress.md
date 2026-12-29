@@ -35,7 +35,7 @@
 | 包 codec | mc-net | 🟡 | PORT-NET-007 | - | 8 组 golden 全绿 | BitStream（NET-001）+ PacketUtil + 全部包 codec（NET-002..006，含 SynchedEntityData/ChunkData/updateMap）+ createPacket 注册表与统一 Packet 分发（NET-007）；网络处理器待开 |
 | 网络处理器 | mc-net | 🟡 | PORT-NET-037 | 34 组 golden 全绿 | - | NetEventCallback（NET-008）+ 客户端/服务端处理器子集（NET-009/010）+ RakNet 协议子集 2a..2z（NET-035 服务端槽位分配，NET-036 CONNECTION_REQUEST 解析/应答，NET-037 ACCEPTED 客户端处理，均 L0 golden）；主循环/UDP 待开 |
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
-| 渲染管线 | mc-render | 🔵 | PORT-RENDER-024 | - | 24/24 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
+| 渲染管线 | mc-render | 🔵 | PORT-RENDER-025 | - | 25/25 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
 | GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-129 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；平台窗口已由 PORT-WORLD-044 / PORT-CLIENT-119 打通（winit + wgpu 实机截图）；启动链路（标题界面 → Building terrain → 世界）见 PORT-CLIENT-125；触摸事件泵归 M6 |
@@ -2947,6 +2947,19 @@
 
 ---
 
+---
+
+## M3 证据（PORT-RENDER-025 · 受伤/死亡红色 overlay 烘焙 + GL_EQUAL 管线）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 源 `MobRenderer::render`（`MobRenderer.cpp:92-131`）的 `GL_EQUAL` 深度 + `SRC_ALPHA/ONE_MINUS_SRC_ALPHA` + `glColor4f(br,0,0,0.4)` 第二遍绘制 |
+| 实现 | `transform.rs`：`TransformStack` 新增颜色状态 `color()` 更新 + `current_color()`；`entity_render.rs`：新增 `bake_mob_overlay`（第一遍 `stack.color(br,br,br,1)`、`render_mob_body(overlay=true)` 在受伤/死亡时再 `stack.color(br,0,0,0.4)` 并第二遍 `bake_model_pass`，tint 取 `st.current_color()`）与 `Dispatcher::bake_overlay`；`gpu/mod.rs`：`make_pipeline` 增加 `cull_mode`/`depth_cmp`/`depth_write` 参数，`RenderPipeline` 新增 `overlay` 管线（`CompareFunction::Equal` + `SrcAlpha/OneMinusSrcAlpha` + 不写深度 + 无 cull）；`shader.wgsl` 新增 `fs_overlay`（输出顶点色，不采样纹理） |
+| 单测 | `crates/mc-render/tests/entity_overlay.rs` **4/4**（受伤 432 顶点、死亡 432、无伤 216、第二遍颜色红色半透明） |
+| 门禁 | fmt / clippy -D warnings / `cargo test --workspace -- --skip offscreen_`（267 套全绿）/ `golden verify`（files=205）全绿 |
+| 差异 | 护甲层 overlay 未画（护甲层本身未建模）；`GL_COLOR_MATERIAL` 以纯色片元等价（无光照） |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-RENDER-025.md` |
+| 后续 | `PORT-CLIENT-130`：窗口侧把 overlay 顶点用 `pipeline.overlay` 绘制（`entity_batch` 区分 overlay 批次） |
 ## M3 证据（PORT-CLIENT-129 · 掉落物 / TNT / 下落方块接入实体批次）
 
 | 项 | 结果 |

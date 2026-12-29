@@ -110,6 +110,8 @@ pub enum Op {
 pub struct TransformStack {
     stack: Vec<Mat4>,
     trace: Vec<Op>,
+    /// 当前 GL 颜色状态（源固定管线的 `glColor4f`；默认白）。
+    color: [f32; 4],
 }
 
 impl Default for TransformStack {
@@ -123,6 +125,7 @@ impl TransformStack {
         TransformStack {
             stack: vec![identity()],
             trace: Vec::new(),
+            color: [1.0, 1.0, 1.0, 1.0],
         }
     }
 
@@ -168,7 +171,13 @@ impl TransformStack {
     }
 
     pub fn color(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.color = [r, g, b, a];
         self.trace.push(Op::Color([r, g, b, a]));
+    }
+
+    /// 当前颜色状态（源 `glColor4f` 的等价物；供烘焙取 tint）。
+    pub fn current_color(&self) -> [f32; 4] {
+        self.color
     }
 
     pub fn record_render_item(&mut self) {

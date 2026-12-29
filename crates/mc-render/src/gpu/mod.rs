@@ -201,6 +201,8 @@ pub struct RenderPipeline {
     pub opaque: wgpu::RenderPipeline,
     pub alpha_test: wgpu::RenderPipeline,
     pub blend: wgpu::RenderPipeline,
+    /// 受伤/死亡红色 overlay（`GL_EQUAL` 深度 + `SRC_ALPHA/ONE_MINUS` 混合，PORT-RENDER-025）。
+    pub overlay: wgpu::RenderPipeline,
     pub mvp_buffer: MvpBuffer,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub texture_view: wgpu::TextureView,
@@ -362,8 +364,11 @@ impl GpuContext {
             });
 
         #[allow(clippy::redundant_clone)]
-        let make_pipeline = |alpha_mode: wgpu::Face,
+        // alpha_mode: cull 面；blend：混合状态；depth_cmp：深度比较；depth_write：是否写深度；entry：片元入口。
+        let make_pipeline = |cull_mode: Option<wgpu::Face>,
                              blend: Option<wgpu::BlendState>,
+                             depth_cmp: wgpu::CompareFunction,
+                             depth_write: bool,
                              shader_entry: &'static str| {
             let fragment = wgpu::FragmentState {
                 module: &shader,
@@ -388,13 +393,13 @@ impl GpuContext {
                     fragment: Some(fragment),
                     primitive: wgpu::PrimitiveState {
                         topology: wgpu::PrimitiveTopology::TriangleList,
-                        cull_mode: Some(alpha_mode),
+                        cull_mode,
                         ..Default::default()
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: depth_format,
-                        depth_write_enabled: blend.is_none(),
-                        depth_compare: wgpu::CompareFunction::Less,
+                        depth_write_enabled: depth_write,
+                        depth_compare: depth_cmp,
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -404,10 +409,22 @@ impl GpuContext {
                 })
         };
 
-        let opaque = make_pipeline(wgpu::Face::Back, None, "fs_main");
-        let alpha_test = make_pipeline(wgpu::Face::Back, None, "fs_main_alpha_test");
+        let opaque = make_pipeline(
+            Some(wgpu::Face::Back),
+            None,
+            wgpu::CompareFunction::Less,
+            true,
+            "fs_main",
+        );
+        let alpha_test = make_pipeline(
+            Some(wgpu::Face::Back),
+            None,
+            wgpu::CompareFunction::Less,
+            true,
+            "fs_main_alpha_test",
+        );
         let blend = make_pipeline(
-            wgpu::Face::Back,
+            Some(wgpu::Face::Back),
             Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -420,13 +437,36 @@ impl GpuContext {
                     operation: wgpu::BlendOperation::Add,
                 },
             }),
+            wgpu::CompareFunction::Less,
+            false,
             "fs_main",
+        );
+        // 受伤/死亡红色 overlay：`GL_EQUAL` 深度 + `SRC_ALPHA/ONE_MINUS_SRC_ALPHA` 混合，
+        // 关 cull、不写深度；片元纯色（`fs_overlay`，源 `MobRenderer.cpp:92-131`）。
+        let overlay = make_pipeline(
+            None,
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+            wgpu::CompareFunction::Equal,
+            false,
+            "fs_overlay",
         );
 
         RenderPipeline {
             opaque,
             alpha_test,
             blend,
+            overlay,
             mvp_buffer: MvpBuffer(mvp_buffer),
             bind_group_layout,
             texture_view,
@@ -548,6 +588,8 @@ impl GpuContext {
             opaque: make("fs_main"),
             alpha_test: make("fs_main_alpha_test"),
             blend: make("fs_main"),
+            // HUD 不使用 overlay；填一个同构管线满足结构体字段。
+            overlay: make("fs_overlay"),
             mvp_buffer: base.mvp_buffer,
             bind_group_layout: base.bind_group_layout,
             texture_view: base.texture_view,

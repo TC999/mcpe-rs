@@ -341,6 +341,34 @@ impl Dispatcher {
             out,
         );
     }
+
+    /// 与 [`Dispatcher::bake`] 相同，但把受伤/死亡红色 overlay 第二遍也烘焙进 `out`
+    /// （PORT-RENDER-025；源 `MobRenderer.cpp:99-110` 的 `glColor4f(br,0,0,0.4)`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bake_overlay(
+        &self,
+        e: &EntityView,
+        a: f32,
+        humanoid: bool,
+        model: &mut dyn RenderableModel,
+        stack: &mut TransformStack,
+        out: &mut Vec<crate::tesselator::Vertex>,
+    ) {
+        let x = e.x_old + (e.x - e.x_old) * a;
+        let y = e.y_old + (e.y - e.y_old) * a;
+        let z = e.z_old + (e.z - e.z_old) * a;
+        bake_mob_overlay(
+            e,
+            model,
+            humanoid,
+            x - self.x_off,
+            y - self.y_off,
+            z - self.z_off,
+            a,
+            stack,
+            out,
+        );
+    }
 }
 
 /// 一轮模型绘制的回调：`(model, scale, time, r, bob, y_rot, x_rot, stack)`。
@@ -514,6 +542,46 @@ pub fn bake_mob(
                 st,
                 out,
             );
+        },
+    );
+}
+
+/// 源 `MobRenderer::render` 的烘焙版，**含受伤/死亡红色 overlay 第二遍**（PORT-RENDER-025）。
+///
+/// 与 [`bake_mob`] 共用 [`render_mob_body`]；区别是 `overlay=true`：
+/// `render_mob_body` 在 `hurt_time>0 || death_time>0` 时先 `stack.color(br,0,0,0.4)`
+/// 再画第二遍（源 `MobRenderer.cpp:92-131`）。顶点 tint 取自 `stack.current_color()`，
+/// 因此第一遍为 `(br,br,br,1)`、第二遍为 `(br,0,0,0.4)`。
+///
+/// 调用方应把 overlay 顶点用 `depth_compare=Equal` + `SRC_ALPHA/ONE_MINUS` 混合绘制
+/// （见 [`crate::gpu::RenderPipeline::overlay`]）。
+#[allow(clippy::too_many_arguments)]
+pub fn bake_mob_overlay(
+    e: &EntityView,
+    model: &mut dyn RenderableModel,
+    humanoid: bool,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    stack: &mut TransformStack,
+    out: &mut Vec<crate::tesselator::Vertex>,
+) {
+    let br = e.brightness;
+    stack.color(br, br, br, 1.0);
+    render_mob_body(
+        e,
+        model,
+        humanoid,
+        x,
+        y,
+        z,
+        a,
+        stack,
+        true,
+        &mut |m, ascale, wp, ws, bob, y_rot, x_rot, st| {
+            let tint = st.current_color();
+            bake_model_pass(m, ascale, wp, ws, bob, y_rot, x_rot, tint, st, out);
         },
     );
 }

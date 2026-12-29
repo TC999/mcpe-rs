@@ -1,6 +1,8 @@
 //! 实体渲染批次（PORT-CLIENT-127）。
 
-use mc_client::entity_batch::{build_mob_batches, build_special_batches, mob_render_info};
+use mc_client::entity_batch::{
+    build_mob_batches, build_player_batches, build_special_batches, mob_render_info,
+};
 use mc_core::random::Random;
 use mc_world::entity::mob::kinds::mob_types;
 use mc_world::entity::mob::Mob;
@@ -285,4 +287,72 @@ fn sheared_sheep_has_no_fur_batch() {
     level.add_mob(mob);
     let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
     assert!(batches.iter().all(|b| b.texture != "mob/sheep_fur.png"));
+}
+
+fn add_player(level: &mut Level, x: f32, y: f32, z: f32) -> usize {
+    level.ensure_chunk(x as i32 >> 4, z as i32 >> 4);
+    let mut rnd = Random::new(1);
+    let mut p = mc_world::entity::mob::player::Player::new(
+        &level.counter,
+        &mut rnd,
+        false,
+        (x as i32, y as i32, z as i32),
+    );
+    p.mob.entity.set_pos(x, y, z);
+    level.add_player(p)
+}
+
+#[test]
+fn player_batch_uses_char_texture_and_humanoid() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    let idx = add_player(&mut level, 8.0, 64.0, 8.0);
+    let batches = build_player_batches(&level, 0.0, true, Some(idx));
+    let b = batches
+        .iter()
+        .find(|b| b.texture == "mob/char.png")
+        .expect("玩家批次");
+    // HumanoidModel：6 部件 × 1 cube × 36 顶点
+    assert_eq!(b.verts.len(), 216);
+}
+
+#[test]
+fn first_person_local_player_is_skipped() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    let idx = add_player(&mut level, 8.0, 64.0, 8.0);
+    let batches = build_player_batches(&level, 0.0, false, Some(idx));
+    assert!(
+        batches.iter().all(|b| b.texture != "mob/char.png"),
+        "第一人称本地玩家应跳过"
+    );
+}
+
+#[test]
+fn third_person_local_player_is_drawn() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    let idx = add_player(&mut level, 8.0, 64.0, 8.0);
+    let batches = build_player_batches(&level, 0.0, true, Some(idx));
+    assert!(batches.iter().any(|b| b.texture == "mob/char.png"));
+}
+
+#[test]
+fn armor_layer_produces_armor_texture() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    let idx = add_player(&mut level, 8.0, 64.0, 8.0);
+    // 源 ArmorItem：铁头盔 id 为 306/307 等；用 item_table 查一个 Armor 物品。
+    let armor_id = mc_world::item_table::item(306)
+        .map(|d| d.id)
+        .expect("头盔物品 306");
+    level.entities[idx].armor[0] = mc_world::item_instance::ItemInstance::new(armor_id, 1, 0);
+    let batches = build_player_batches(&level, 0.0, true, Some(idx));
+    // 头盔：modelIndex*2 + 0 → armor/<material>_1.png
+    assert!(
+        batches
+            .iter()
+            .any(|b| b.texture.starts_with("armor/") && b.texture.ends_with("_1.png")),
+        "应产出头盔护甲批次"
+    );
 }

@@ -5,14 +5,15 @@
 
 use mc_core::mth;
 use mc_render::entity_model::{
-    ChickenModel, CowModel, CreeperModel, PigModel, SheepFurModel, SheepModel, SkeletonModel,
-    SpiderModel, ZombieModel,
+    ChickenModel, CowModel, CreeperModel, HumanoidModel, PigModel, SheepFurModel, SheepModel,
+    SkeletonModel, SpiderModel, ZombieModel,
 };
 use mc_render::entity_render::{Dispatcher, EntityView, RenderableModel};
 use mc_render::frustum::FrustumCuller;
 use mc_render::tesselator::Vertex;
 use mc_render::transform::TransformStack;
 use mc_world::entity::mob::kinds::mob_types;
+use mc_world::entity::mob::player::Player;
 use mc_world::entity::mob::Mob;
 use mc_world::level::Level;
 
@@ -390,4 +391,170 @@ pub fn build_special_batches(level: &Level, a: f32, player_rot_y: f32) -> Vec<En
         push_batch(&mut out, crate::textures::name::TERRAIN, verts, false);
     }
     out
+}
+
+/// 源 `EntityRendererId::ER_PLAYER_RENDERER`（`EntityRendererId.h:21`）。
+pub const RENDERER_PLAYER: i32 = 16;
+
+/// 源 `PlayerRenderer::armorFilenames[10]`（`PlayerRenderer.cpp:7-13`）：材质索引 ×2 + 外层(1)。
+pub fn armor_texture(model_index: i32, layer2: bool) -> &'static str {
+    let idx = (model_index * 2 + if layer2 { 1 } else { 0 }) as usize;
+    match idx {
+        0 => "armor/cloth_1.png",
+        1 => "armor/cloth_2.png",
+        2 => "armor/chain_1.png",
+        3 => "armor/chain_2.png",
+        4 => "armor/iron_1.png",
+        5 => "armor/iron_2.png",
+        6 => "armor/diamond_1.png",
+        7 => "armor/diamond_2.png",
+        8 => "armor/gold_1.png",
+        _ => "armor/gold_2.png",
+    }
+}
+
+/// 玩家 → 渲染视图（源 `Player` 的渲染字段；`is_player=true`、`renderer_id=ER_PLAYER_RENDERER`）。
+pub fn player_view(player: &Player, level: &Level) -> EntityView {
+    let e = &player.mob.entity;
+    EntityView {
+        x: e.x,
+        y: e.y,
+        z: e.z,
+        x_old: e.x_old,
+        y_old: e.y_old,
+        z_old: e.z_old,
+        y_rot: e.y_rot,
+        y_rot_o: e.y_rot_o,
+        x_rot: e.x_rot,
+        x_rot_o: e.x_rot_o,
+        y_body_rot: player.mob.y_body_rot,
+        y_body_rot_o: player.mob.y_body_rot_o,
+        height_offset: e.height_offset,
+        walk_anim_speed: player.mob.walk_anim_speed,
+        walk_anim_speed_o: player.mob.walk_anim_speed_o,
+        walk_anim_pos: player.mob.walk_anim_pos,
+        tick_count: e.tick_count,
+        death_time: player.mob.death_time,
+        hurt_time: player.mob.hurt_time,
+        attack_anim: player.mob.attack_anim,
+        o_attack_anim: player.mob.o_attack_anim,
+        is_baby: false,
+        is_sneaking: player.mob.sneaking,
+        has_carried_item: false,
+        brightness: entity_brightness(level, e),
+        renderer_id: RENDERER_PLAYER,
+    }
+}
+
+/// 玩家护甲层模型（源 `PlayerRenderer::prepareArmor`，`PlayerRenderer.cpp:53-80`）。
+///
+/// `layer`：0 头盔 / 1 胸甲 / 2 护腿 / 3 靴子。返回 (纹理, 模型)；无护甲返回 None。
+fn player_armor(player: &Player, layer: usize) -> Option<(&'static str, HumanoidModel)> {
+    let item = player.get_armor(layer);
+    if !mc_world::item_instance::ItemInstance::is_armor_item(Some(&item)) {
+        return None;
+    }
+    let def = mc_world::item_table::item(item.id)?;
+    let (slot, model_index) = match def.kind {
+        mc_world::item_table::ItemKind::Armor {
+            slot, model_index, ..
+        } => (slot, model_index),
+        _ => return None,
+    };
+    if slot != layer {
+        return None;
+    }
+    let layer2 = layer == 2;
+    let texture = armor_texture(model_index, layer2);
+    // 源 `armorParts2 = HumanoidModel(0.5f)`（layer 2），`armorParts1 = HumanoidModel(1.0f)`。
+    let g = if layer == 2 { 0.5 } else { 1.0 };
+    let mut armor = HumanoidModel::new(g, 0.0);
+    armor.head.visible = layer == 0;
+    armor.body.visible = layer == 1 || layer == 2;
+    armor.arm0.visible = layer == 1;
+    armor.arm1.visible = layer == 1;
+    armor.leg0.visible = layer == 2 || layer == 3;
+    armor.leg1.visible = layer == 2 || layer == 3;
+    Some((texture, armor))
+}
+
+/// 构建全部玩家的渲染批次（源 `PlayerRenderer`）。
+///
+/// `local_player_index`：第一人称跳过（源 `LevelRenderer::renderEntities` 的 `!thirdPerson && isPlayer`）。
+pub fn build_player_batches(
+    level: &Level,
+    a: f32,
+    third_person: bool,
+    local_player_index: Option<usize>,
+) -> Vec<EntityBatch> {
+    let mut out: Vec<EntityBatch> = Vec::new();
+    for (i, player) in level.entities.iter().enumerate() {
+        // 第一人称本地玩家跳过。
+        if local_player_index == Some(i) && !third_person {
+            continue;
+        }
+        let view = player_view(player, level);
+        let needs_overlay = view.hurt_time > 0 || view.death_time > 0;
+        let mut model = HumanoidModel::new(0.0, 0.0);
+        let mut verts = Vec::new();
+        let mut overlay_verts = Vec::new();
+        bake_player_part(
+            &view,
+            a,
+            &mut model,
+            &mut verts,
+            &mut overlay_verts,
+            needs_overlay,
+        );
+        push_batch(&mut out, crate::textures::name::MOB_CHAR, verts, false);
+        if !overlay_verts.is_empty() {
+            push_batch(
+                &mut out,
+                crate::textures::name::MOB_CHAR,
+                overlay_verts,
+                true,
+            );
+        }
+        for layer in 0..4 {
+            if let Some((texture, mut armor)) = player_armor(player, layer) {
+                let mut arm_verts = Vec::new();
+                let mut arm_overlay = Vec::new();
+                bake_player_part(
+                    &view,
+                    a,
+                    &mut armor,
+                    &mut arm_verts,
+                    &mut arm_overlay,
+                    needs_overlay,
+                );
+                push_batch(&mut out, texture, arm_verts, false);
+                if !arm_overlay.is_empty() {
+                    push_batch(&mut out, texture, arm_overlay, true);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 一轮玩家部件的烘焙（正常一遍 + 受伤/死亡 overlay 一遍，源 `MobRenderer.cpp:92-131`）。
+fn bake_player_part(
+    view: &EntityView,
+    a: f32,
+    model: &mut HumanoidModel,
+    normal: &mut Vec<Vertex>,
+    overlay: &mut Vec<Vertex>,
+    needs_overlay: bool,
+) {
+    let mut st = TransformStack::new();
+    if needs_overlay {
+        let mut all = Vec::new();
+        Dispatcher::default().bake_overlay(view, a, true, model, &mut st, &mut all);
+        let half = all.len() / 2;
+        let ov = all.split_off(half);
+        normal.extend(all);
+        overlay.extend(ov);
+    } else {
+        Dispatcher::default().bake(view, a, true, model, &mut st, normal);
+    }
 }

@@ -2888,6 +2888,14 @@ impl PlayApp {
         // （源 `MobRenderer` 在每个实体画完后画 overlay；overlay 需 `GL_EQUAL` 深度）。
         let (overlay, normal): (Vec<_>, Vec<_>) = mob.into_iter().partition(|b| b.overlay);
         let mut batches = normal;
+        // PORT-CLIENT-133：玩家（本地第三人称或远端玩家）。窗口当前固定第一人称。
+        let player_batches = crate::entity_batch::build_player_batches(
+            &self.game.level,
+            self.clock.alpha(),
+            false, // third_person：窗口固定第一人称
+            Some(self.game.player_index),
+        );
+        batches.extend(player_batches);
         batches.extend(special);
         batches.extend(overlay);
         batches
@@ -3397,6 +3405,16 @@ fn texture_name_static(name: &str) -> &'static str {
         crate::textures::name::MOB_SKELETON,
         crate::textures::name::MOB_SPIDER,
         crate::textures::name::MOB_ZOMBIE,
+        crate::textures::name::ARMOR_CLOTH_1,
+        crate::textures::name::ARMOR_CLOTH_2,
+        crate::textures::name::ARMOR_CHAIN_1,
+        crate::textures::name::ARMOR_CHAIN_2,
+        crate::textures::name::ARMOR_IRON_1,
+        crate::textures::name::ARMOR_IRON_2,
+        crate::textures::name::ARMOR_DIAMOND_1,
+        crate::textures::name::ARMOR_DIAMOND_2,
+        crate::textures::name::ARMOR_GOLD_1,
+        crate::textures::name::ARMOR_GOLD_2,
     ] {
         if cand == name {
             return cand;

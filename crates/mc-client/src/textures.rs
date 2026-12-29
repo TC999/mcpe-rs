@@ -52,6 +52,17 @@ pub mod name {
     pub const MOB_SKELETON: &str = "mob/skeleton.png";
     pub const MOB_SPIDER: &str = "mob/spider.png";
     pub const MOB_ZOMBIE: &str = "mob/zombie.png";
+    // ---- 护甲贴图（源 `PlayerRenderer.cpp:7-13` 的 `armorFilenames[10]`；PORT-CLIENT-133）----
+    pub const ARMOR_CLOTH_1: &str = "armor/cloth_1.png";
+    pub const ARMOR_CLOTH_2: &str = "armor/cloth_2.png";
+    pub const ARMOR_CHAIN_1: &str = "armor/chain_1.png";
+    pub const ARMOR_CHAIN_2: &str = "armor/chain_2.png";
+    pub const ARMOR_IRON_1: &str = "armor/iron_1.png";
+    pub const ARMOR_IRON_2: &str = "armor/iron_2.png";
+    pub const ARMOR_DIAMOND_1: &str = "armor/diamond_1.png";
+    pub const ARMOR_DIAMOND_2: &str = "armor/diamond_2.png";
+    pub const ARMOR_GOLD_1: &str = "armor/gold_1.png";
+    pub const ARMOR_GOLD_2: &str = "armor/gold_2.png";
 }
 
 /// 源 `blit` 的像素→UV 换算（`GuiComponent.cpp:31-32`）：固定 1/256。
@@ -116,6 +127,22 @@ impl Textures {
             ("images/mob/skeleton.png", name::MOB_SKELETON),
             ("images/mob/spider.png", name::MOB_SPIDER),
             ("images/mob/zombie.png", name::MOB_ZOMBIE),
+        ] {
+            let atlas = load_png(rel).unwrap_or_else(|| transparent(64, 32));
+            t.insert(key, atlas);
+        }
+        // 护甲贴图（源 `PlayerRenderer.cpp:7-13`；PORT-CLIENT-133）。
+        for (rel, key) in [
+            ("images/armor/cloth_1.png", name::ARMOR_CLOTH_1),
+            ("images/armor/cloth_2.png", name::ARMOR_CLOTH_2),
+            ("images/armor/chain_1.png", name::ARMOR_CHAIN_1),
+            ("images/armor/chain_2.png", name::ARMOR_CHAIN_2),
+            ("images/armor/iron_1.png", name::ARMOR_IRON_1),
+            ("images/armor/iron_2.png", name::ARMOR_IRON_2),
+            ("images/armor/diamond_1.png", name::ARMOR_DIAMOND_1),
+            ("images/armor/diamond_2.png", name::ARMOR_DIAMOND_2),
+            ("images/armor/gold_1.png", name::ARMOR_GOLD_1),
+            ("images/armor/gold_2.png", name::ARMOR_GOLD_2),
         ] {
             let atlas = load_png(rel).unwrap_or_else(|| transparent(64, 32));
             t.insert(key, atlas);
@@ -233,12 +260,23 @@ mod tests {
             name::MOB_SKELETON,
             name::MOB_SPIDER,
             name::MOB_ZOMBIE,
+            // 护甲贴图（源 `PlayerRenderer.cpp:7-13`；PORT-CLIENT-133）。
+            name::ARMOR_CLOTH_1,
+            name::ARMOR_CLOTH_2,
+            name::ARMOR_CHAIN_1,
+            name::ARMOR_CHAIN_2,
+            name::ARMOR_IRON_1,
+            name::ARMOR_IRON_2,
+            name::ARMOR_DIAMOND_1,
+            name::ARMOR_DIAMOND_2,
+            name::ARMOR_GOLD_1,
+            name::ARMOR_GOLD_2,
         ] {
             assert!(t.get(key).is_some(), "缺少纹理 {key}");
         }
         assert!(t.get(name::WHITE).is_some());
-        // 10 张运行期 + 1 张白纹理 + 11 张生物贴图
-        assert_eq!(t.len(), 22);
+        // 10 张运行期 + 1 张白纹理 + 11 张生物贴图 + 10 张护甲贴图
+        assert_eq!(t.len(), 32);
     }
 
     #[test]

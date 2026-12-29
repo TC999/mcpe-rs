@@ -37,7 +37,7 @@
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-028 | - | 28/28 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
-| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-134 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
+| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-135 | - | 114/114 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）+ **窗口交换链非 sRGB 135**（消除 sRGB 二次编码导致的画面偏白）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；平台窗口已由 PORT-WORLD-044 / PORT-CLIENT-119 打通（winit + wgpu 实机截图）；启动链路（标题界面 → Building terrain → 世界）见 PORT-CLIENT-125；触摸事件泵归 M6 |
 | 联机接入 | mc-client | 🔵 | PORT-NET-117 | - | 9/9 | `multiplayer` 模块：`MultiplayerSession`（`UdpRakPeer` + `RakNetInstance` + `ClientSideNetworkHandler`；connect/runEvents/LoginStatus）+ StartGame（客户端 Level = MultiPlayerLevel 语义 + LocalPlayer + levelGenerated）+ ChunkData/UpdateBlock 应用到 Level（256 块 → Ready(REQUESTEDCHUNKS) + 缓冲回放）+ `mcpe-rs --connect` headless（真实 `mcpe-rs-server` 联调 256 块）；差异见任务卡 §4；PORT-NET-118 客户端世界 tick（`Level::multiplayer_client` + `MultiplayerSession::tick_level`）；PORT-NET-119 本地预测 updatesToReset（`ClientTileReset` + `client_*` + 80 tick 回滚）；PORT-NET-120 服务器发现/JoinGameScreen（`ServerDiscovery` + `JoinGameScreen` 模型）；PORT-NET-121 窗口联机主循环入口（`RemoteWindowApp` + `--connect` 窗口模式）；PORT-NET-122 窗口联机并入 `PlayApp`/`WindowApp`（HUD/粒子/音效/输入/脏标记/插值相机）；PORT-NET-123 联机输入发包（MovePlayer/PlayerEquipment/RemoveBlock/UseItem）；PORT-NET-124 连接重试参数对齐（12×500ms）；PORT-NET-125 联机窗口帧级收口（updateLights 每帧 + HUD 消息 aging）；PORT-NET-126 CLI 默认 GUID 运行时生成；PORT-NET-127 客户端 Swing/AnimatePacket；PORT-NET-128 putEntity 旧实体替换；PORT-NET-129 HUD 消息字体折行；PORT-NET-130 网格按脏区块增量重建；PORT-NET-131 本地预测按区块脏粒度；PORT-NET-132 missTime 冷却 + 占位 HUD 隐藏；PORT-NET-133 窗口 GPU 区块缓冲增量上传；PORT-NET-134 窗口屏幕栈 + JoinGameScreen 窗口 UI；PORT-NET-135 客户端 LocalPlayer 动作包触发；PORT-NET-136 Level 难度四态；PORT-NET-137 床/InBedScreen 与容器界面触发；PORT-NET-138 线程化世界准备 + 存档/loadedPlayerTag；PORT-NET-139 LevelListener 多播注册表 |
 | 声音 | mc-client | 🟡 | PORT-PLAT-001 | - | 6/6 | `SoundEngine` 播放判定（PORT-CLIENT-123）+ 平台播放后端 `mc-platform::audio`（kira + cpal + AAC/M4A 解码，PORT-PLAT-001）；无设备/无资产静默降级 |
@@ -2962,6 +2962,22 @@
 ---
 
 ---
+
+---
+
+---
+
+## M3 证据（PORT-CLIENT-135 · 窗口交换链非 sRGB 格式）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 源 EGL 配置无 EGL_SRGB（`main_win32.h`）、`glClearColor` 直接写（`GameRenderer.cpp:840`），GLES1.1 固定管线不做 gamma 转换 |
+| 实现 | `play_window.rs`：`choose_surface_format`（优先 `!is_srgb()`，仅 sRGB 时回退 `formats[0]`）；`SurfaceContext::new` 改用它；纹理图集仍 Rgba8Unorm、清屏/顶点色不变 |
+| 实机 | 修复前天空采样 #C0DAFF（= sRGB 编码后的 0.53/0.70/1.0）；修复后 #87B2FF（= 直接 8bit 化的 0.53/0.70/1.0），地形/HUD 色彩恢复正常 |
+| 单测 | `cargo test -p mc-client --lib surface_format_prefers_non_srgb` 1/1（`play_window::tests`：优先非 sRGB、仅 sRGB 回退） |
+| 门禁 | fmt / clippy -D warnings / `cargo test --workspace -- --skip offscreen_`（exit 0 全绿）/ `golden verify`（files=205）全绿 |
+| 差异 | 表面位深由适配器决定（非 sRGB），无 EGL 可配 |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-135.md` |
 
 ---
 

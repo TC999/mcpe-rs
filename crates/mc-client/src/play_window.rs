@@ -24,6 +24,20 @@ pub struct SurfaceContext {
     pub config: wgpu::SurfaceConfiguration,
 }
 
+/// 选择窗口 surface 格式（PORT-CLIENT-135）。
+///
+/// 源 GLES1.1 固定管线不做 gamma 转换（EGL 配置无 EGL_SRGB，`main_win32.h`），
+/// 纹理/顶点色/清屏值直接按 sRGB 字节值写入并混合。若交换链选 sRGB 格式，
+/// GPU 会把已是 sRGB 的值再编码一次（linear→sRGB），整个画面偏白。
+/// 因此优先选非 sRGB 格式；只有适配器不给非 sRGB 时才回退。
+fn choose_surface_format(formats: &[wgpu::TextureFormat]) -> wgpu::TextureFormat {
+    formats
+        .iter()
+        .copied()
+        .find(|f| !f.is_srgb())
+        .unwrap_or(formats[0])
+}
+
 impl SurfaceContext {
     /// 初始化 surface + device（源 EglContext::create）。
     pub fn new(window: Arc<Window>) -> Option<Self> {
@@ -48,12 +62,7 @@ impl SurfaceContext {
 
         let size = window.inner_size();
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+        let format = choose_surface_format(&caps.formats);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1059,6 +1068,25 @@ mod tests {
         assert!(
             title.rgba.iter().any(|&b| b != 0),
             "标题纹理不应为全透明（build.rs 需复制 gui/title.png）"
+        );
+    }
+
+    #[test]
+    fn surface_format_prefers_non_srgb() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
+        // sRGB 交换链会把 sRGB 字节值二次编码 → 画面偏白；必须优先非 sRGB。
+        assert_eq!(
+            choose_surface_format(&[Bgra8UnormSrgb, Bgra8Unorm]),
+            Bgra8Unorm
+        );
+        assert_eq!(
+            choose_surface_format(&[Rgba8UnormSrgb, Rgba8Unorm]),
+            Rgba8Unorm
+        );
+        // 只有 sRGB 格式时回退到首个格式。
+        assert_eq!(
+            choose_surface_format(&[Bgra8UnormSrgb, Rgba8UnormSrgb]),
+            Bgra8UnormSrgb
         );
     }
 }

@@ -570,8 +570,11 @@ impl WindowApp {
             Vec::new()
         };
         // 源 `LevelRenderer::renderEntities`（`LevelRenderer.cpp:911-963`）：地形之后画实体。
+        // PORT-CLIENT-128：剔除 + 排序接在 `PlayApp::entity_batches` 内。
+        let entity_aspect =
+            window.inner_size().width.max(1) as f32 / window.inner_size().height.max(1) as f32;
         let entity_batches = if level_generated {
-            self.app.entity_batches()
+            self.app.entity_batches(entity_aspect)
         } else {
             Vec::new()
         };

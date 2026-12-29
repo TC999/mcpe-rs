@@ -2862,8 +2862,22 @@ impl PlayApp {
     }
 
     /// 实体渲染批次（源 `LevelRenderer::renderEntities`）：mob → 世界空间顶点，按纹理分组。
-    pub fn entity_batches(&self) -> Vec<crate::entity_batch::EntityBatch> {
-        crate::entity_batch::build_mob_batches(&self.game.level, self.clock.alpha())
+    ///
+    /// PORT-CLIENT-128：按 `shouldRender` + 视锥 + `hasChunkAt` 剔除，`rendererId` 升序排序。
+    pub fn entity_batches(&self, aspect: f32) -> Vec<crate::entity_batch::EntityBatch> {
+        let cam = self.camera();
+        let proj = cam.projection(aspect);
+        let view_m = cam.view();
+        // 注意 `Frustum::calculate(proj, modl)` 计算 `modl × proj`（源 Frustum.h:68-160），
+        // 传入顺序交换即得本工程的 `P × V`（与区块 `mvp` 同一约定）。
+        let frustum = mc_render::frustum::Frustum::calculate(&view_m, &proj);
+        let culler = mc_render::frustum::FrustumCuller::new(frustum);
+        crate::entity_batch::build_mob_batches(
+            &self.game.level,
+            self.clock.alpha(),
+            (cam.x, cam.y, cam.z),
+            Some(&culler),
+        )
     }
 
     /// 每帧推进：tick + 按需重建网格。

@@ -7,6 +7,8 @@ use mc_world::entity::mob::Mob;
 use mc_world::level::Level;
 
 fn add_mob(level: &mut Level, entity_type: i32, x: f32, y: f32, z: f32) {
+    // PORT-CLIENT-128：`hasChunkAt` 需要实体所在区块已加载；测试世界需补 0,0 区块。
+    level.ensure_chunk(x as i32 >> 4, z as i32 >> 4);
     let mut rnd = Random::new(1);
     let mut mob = Mob::new(&level.counter, &mut rnd);
     mob.entity.entity_type = entity_type;
@@ -19,7 +21,7 @@ fn zombie_batch_uses_zombie_texture_and_full_model() {
     mc_core::mth::init_mth();
     let mut level = Level::new();
     add_mob(&mut level, mob_types::ZOMBIE, 8.0, 64.0, 8.0);
-    let batches = build_mob_batches(&level, 0.0);
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
     assert_eq!(batches.len(), 1, "应只有一批");
     assert_eq!(batches[0].texture, "mob/zombie.png");
     // humanoid：6 部件 × 1 cube × 36 顶点
@@ -32,7 +34,7 @@ fn unsupported_mob_is_skipped() {
     let mut level = Level::new();
     add_mob(&mut level, mob_types::SPIDER, 0.0, 64.0, 0.0);
     assert!(
-        build_mob_batches(&level, 0.0).is_empty(),
+        build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None).is_empty(),
         "SpiderModel 未移植，应跳过"
     );
 }
@@ -44,7 +46,7 @@ fn batches_group_by_texture() {
     add_mob(&mut level, mob_types::ZOMBIE, 0.0, 64.0, 0.0);
     add_mob(&mut level, mob_types::ZOMBIE, 4.0, 64.0, 0.0);
     add_mob(&mut level, mob_types::PIG, 8.0, 64.0, 0.0);
-    let batches = build_mob_batches(&level, 0.0);
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
     assert_eq!(batches.len(), 2, "两类生物应分成两批");
     let zombie = batches
         .iter()
@@ -57,13 +59,16 @@ fn batches_group_by_texture() {
 #[test]
 fn brightness_zero_tints_black() {
     mc_core::mth::init_mth();
-    let mut level = Level::new();
-    add_mob(&mut level, mob_types::ZOMBIE, 8.0, 64.0, 8.0);
-    let batches = build_mob_batches(&level, 0.0);
-    // 无区块 → 源 `hasChunksAt` 为假 → getBrightness=0 → glColor4f(0,0,0,1)
-    assert!(
-        batches[0].verts.iter().all(|v| v.color == 0xff00_0000),
-        "亮度 0 应得到 0xff000000（黑、不透明）"
+    // 无区块 → 源 `hasChunksAt` 为假 → getBrightness=0（PORT-CLIENT-128 前直接可见）。
+    let level = Level::new();
+    let mut rnd = Random::new(1);
+    let mut mob = Mob::new(&level.counter, &mut rnd);
+    mob.entity.entity_type = mob_types::ZOMBIE;
+    mob.entity.set_pos(8.0, 64.0, 8.0);
+    assert_eq!(
+        mc_client::entity_batch::entity_brightness(&level, &mob.entity),
+        0.0,
+        "无区块时亮度应为 0"
     );
 }
 
@@ -103,4 +108,46 @@ fn mob_render_info_matches_source_tables() {
         Some((11, "mob/pigzombie.png", true))
     );
     assert_eq!(mob_render_info(mob_types::SPIDER), None);
+}
+#[test]
+fn far_entity_is_culled() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    add_mob(&mut level, mob_types::ZOMBIE, 8.0, 64.0, 8.0);
+    // 相机距实体很远 → shouldRender 距离-尺寸判定为假
+    let batches = build_mob_batches(&level, 0.0, (500.0, 0.0, 500.0), None);
+    assert!(batches.is_empty(), "远处实体应被剔除");
+}
+
+#[test]
+fn entity_in_unloaded_chunk_is_culled() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    // 不调用 ensure_chunk：实体所在区块未加载 → hasChunkAt 为假
+    let mut rnd = Random::new(1);
+    let mut mob = Mob::new(&level.counter, &mut rnd);
+    mob.entity.entity_type = mob_types::ZOMBIE;
+    mob.entity.set_pos(8.0, 64.0, 8.0);
+    level.add_mob(mob);
+    let batches = build_mob_batches(&level, 0.0, (4.0, 64.0, 4.0), None);
+    assert!(batches.is_empty(), "未加载区块的实体应被剔除");
+}
+
+#[test]
+fn frustum_culls_entity_behind_camera() {
+    mc_core::mth::init_mth();
+    let mut level = Level::new();
+    add_mob(&mut level, mob_types::ZOMBIE, 8.0, 64.0, 8.0);
+    // 用 identity proj/modl 构造视锥（P×V）；把实体放在视锥外（x 很大）。
+    let proj = [
+        1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let view = [
+        1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let frustum = mc_render::frustum::Frustum::calculate(&view, &proj);
+    let culler = mc_render::frustum::FrustumCuller::new(frustum);
+    let batches = build_mob_batches(&level, 0.0, (8.0, 64.0, 8.0), Some(&culler));
+    // identity 视锥只包含 [-1,1]^3；实体在 (8,64,8) 之外 → 应被剔除。
+    assert!(batches.is_empty(), "视锥外实体应被剔除");
 }

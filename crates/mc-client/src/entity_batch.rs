@@ -1,33 +1,33 @@
-//! 实体渲染批次（源 `LevelRenderer::renderEntities` + `EntityRenderDispatcher::render`）。
+//! 实体渲染批次（源 LevelRenderer::renderEntities + EntityRenderDispatcher::render）。
 //!
-//! 对应 PORT-CLIENT-127：把 `Level.mobs` 转成 [`EntityView`]，按实体类型选模型/纹理，
-//! 调 [`Dispatcher::bake`] 产出**世界空间顶点**，再按纹理名分组——窗口侧只需
-//! 逐批次上传并 draw，与区块网格共用同一个 3D 管线与 MVP。
+//! 对应 PORT-CLIENT-127/128：把 Level.mobs 转成 EntityView，按实体类型选模型/纹理，
+//! 调 Dispatcher::bake 产出世界空间顶点，再按纹理名分组；128 接入剔除与排序。
 
 use mc_core::mth;
 use mc_render::entity_model::{
     ChickenModel, CowModel, CreeperModel, PigModel, SheepModel, SkeletonModel, ZombieModel,
 };
 use mc_render::entity_render::{Dispatcher, EntityView, RenderableModel};
+use mc_render::frustum::FrustumCuller;
 use mc_render::tesselator::Vertex;
 use mc_render::transform::TransformStack;
 use mc_world::entity::mob::kinds::mob_types;
 use mc_world::entity::mob::Mob;
 use mc_world::level::Level;
 
-/// 一批同纹理的实体顶点（源「`bindTexture` → draw」的等价结构）。
+/// 一批同纹理的实体顶点（源「bindTexture → draw」的等价结构）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityBatch {
     pub texture: &'static str,
     pub verts: Vec<Vertex>,
 }
 
-/// 源各 Mob 子类构造器里设的 `entityRendererId` 与 `textureName`。
+/// 源各 Mob 子类构造器里设的 entityRendererId 与 textureName。
 ///
-/// 返回 `(rendererId, texture, humanoid)`；`None` = 本实现尚未移植该模型。
-/// 依据：`EntityRendererId.h:4-26`、`Chicken.cpp:15-17`、`Cow.cpp:9-11`、`Pig.cpp:6-8`、
-/// `Sheep.cpp:30-32`、`Zombie.cpp:20-21`、`Skeleton.cpp:9-10`、`Creeper.cpp:13-14`、
-/// `PigZombie.cpp:13`（继承 `Zombie` 的渲染器 id，仅覆写 `getTexture`）。
+/// 返回 (rendererId, texture, humanoid)；None = 本实现尚未移植该模型。
+/// 依据：EntityRendererId.h:4-26、Chicken.cpp:15-17、Cow.cpp:9-11、Pig.cpp:6-8、
+/// Sheep.cpp:30-32、Zombie.cpp:20-21、Skeleton.cpp:9-10、Creeper.cpp:13-14、
+/// PigZombie.cpp:13（继承 Zombie 的渲染器 id，仅覆写 getTexture）。
 pub fn mob_render_info(entity_type: i32) -> Option<(i32, &'static str, bool)> {
     match entity_type {
         mob_types::CHICKEN => Some((6, "mob/chicken.png", false)),
@@ -37,14 +37,14 @@ pub fn mob_render_info(entity_type: i32) -> Option<(i32, &'static str, bool)> {
         mob_types::ZOMBIE => Some((11, "mob/zombie.png", true)),
         mob_types::SKELETON => Some((12, "mob/skeleton.png", true)),
         mob_types::CREEPER => Some((14, "mob/creeper.png", false)),
-        // 源 `PigZombie` extends `Zombie`：渲染器仍是 `ER_ZOMBIE_RENDERER`（Zombie.cpp:20）。
+        // 源 PigZombie extends Zombie：渲染器仍是 ER_ZOMBIE_RENDERER（Zombie.cpp:20）。
         mob_types::PIG_ZOMBIE => Some((11, "mob/pigzombie.png", true)),
-        // 源 `Spider` 用 `ER_SPIDER_RENDERER`（Spider.cpp:10），但 `SpiderModel` 未移植。
+        // 源 Spider 用 ER_SPIDER_RENDERER（Spider.cpp:10），但 SpiderModel 未移植。
         _ => None,
     }
 }
 
-/// 按实体类型构造模型（`humanoid` 决定 `HumanoidMobRenderer` 的持物/潜行标志）。
+/// 按实体类型构造模型（humanoid 决定 HumanoidMobRenderer 的持物/潜行标志）。
 pub fn mob_model(entity_type: i32) -> Option<(Box<dyn RenderableModel>, bool)> {
     match entity_type {
         mob_types::CHICKEN => Some((Box::new(ChickenModel::new()), false)),
@@ -58,10 +58,10 @@ pub fn mob_model(entity_type: i32) -> Option<(Box<dyn RenderableModel>, bool)> {
     }
 }
 
-/// 源 `Entity::getBrightness(a)`（`Entity.cpp:402-412`）。
+/// 源 Entity::getBrightness(a)（Entity.cpp:402-412）。
 ///
 /// 取包围盒中段的高度采样点；只有该包围盒完全落在已加载区块内时才有亮度，
-/// 否则返回 0（源 `level->hasChunksAt(...)` 为假）。
+/// 否则返回 0（源 level->hasChunksAt(...) 为假）。
 pub fn entity_brightness(level: &Level, e: &mc_world::entity::Entity) -> f32 {
     let x_tile = mth::floor(e.x);
     let hh = (e.bb.y1 - e.bb.y0) * 0.66;
@@ -81,7 +81,7 @@ pub fn entity_brightness(level: &Level, e: &mc_world::entity::Entity) -> f32 {
     }
 }
 
-/// 生物 → 渲染视图（源 `Mob` 的渲染字段快照）。
+/// 生物 → 渲染视图（源 Mob 的渲染字段快照）。
 pub fn mob_view(mob: &Mob, level: &Level) -> EntityView {
     let e = &mob.entity;
     let (renderer_id, _, _) = mob_render_info(e.entity_type).unwrap_or((0, "mob/char.png", false));
@@ -107,30 +107,102 @@ pub fn mob_view(mob: &Mob, level: &Level) -> EntityView {
         hurt_time: mob.hurt_time,
         attack_anim: mob.attack_anim,
         o_attack_anim: mob.o_attack_anim,
-        // 源 0.6.1 的生物无 age 字段（`isBaby()` 恒 false；差异见任务卡 OPEN-Q-2）。
+        // 源 0.6.1 的生物无 age 字段（isBaby() 恒 false；差异见任务卡 OPEN-Q-2）。
         is_baby: false,
         is_sneaking: mob.sneaking,
-        // 源 `getCarriedItem()` 只有 Player/PigZombie 覆写，本卡不建持物模型。
+        // 源 getCarriedItem() 只有 Player/PigZombie 覆写，本卡不建持物模型。
         has_carried_item: false,
         brightness: entity_brightness(level, e),
         renderer_id,
     }
 }
 
-/// 构建全部 mob 的渲染批次（按纹理分组，保持首次出现顺序）。
+/// 剔除用视图（源 Entity 的剔除字段；shouldRender + culler.isVisible + hasChunkAt）。
+pub fn cull_view(mob: &Mob) -> crate::level_cull::EntityView {
+    let e = &mob.entity;
+    let (renderer_id, _, _) = mob_render_info(e.entity_type).unwrap_or((0, "mob/char.png", false));
+    let bb = e.bb;
+    crate::level_cull::EntityView {
+        x: e.x,
+        y: e.y,
+        z: e.z,
+        x_old: e.x_old,
+        y_old: e.y_old,
+        z_old: e.z_old,
+        bb: (bb.x0, bb.y0, bb.z0, bb.x1, bb.y1, bb.z1),
+        view_scale: 1.0,
+        renderer_id,
+        is_player: false,
+        sleeping: false,
+    }
+}
+
+/// 已加载区块位图（源 LevelRenderer::renderEntities 的 chunkMap）。
 ///
-/// 源 `LevelRenderer::renderEntities`（`LevelRenderer.cpp:911-963`）在剔除与排序后
-/// 逐个 `EntityRenderDispatcher::render`；本卡先做「全量烘焙 + 按纹理合并」，
-/// 剔除/排序留后续卡（纯逻辑已在 `level_cull`）。
-pub fn build_mob_batches(level: &Level, a: f32) -> Vec<EntityBatch> {
+/// 下标 = (x >> 4) * map_width + (z >> 4)。
+/// 把 Level.chunks 的 (cx, cz) 键集映射到位图；map_width 为 x 方向跨度。
+pub fn chunk_map(level: &Level) -> (Vec<bool>, i32) {
+    let keys: Vec<(i32, i32)> = level.chunks.keys().copied().collect();
+    if keys.is_empty() {
+        return (Vec::new(), 0);
+    }
+    // `has_chunk_at(x,y,z)` 用 `(x>>4, z>>4)` 直接索引 `[cx*map_width+cz]`，
+    // 且要求 `0 <= cx,cz < map_width`（源 `Level::hasChunkAt`）。
+    // 因此 map_width = max(最大区块坐标)+1，每个已加载区块放到其绝对 `(cx,cz)` 位。
+    let max_c = keys.iter().map(|(x, z)| (*x).max(*z)).max().unwrap();
+    let w = (max_c + 1) as usize;
+    let mut bits = vec![false; w * w];
+    for (x, z) in &keys {
+        let cx = (*x).max(0) as usize;
+        let cz = (*z).max(0) as usize;
+        if cx < w && cz < w {
+            bits[cx * w + cz] = true;
+        }
+    }
+    (bits, w as i32)
+}
+
+/// 构建全部 mob 的渲染批次（剔除 + 排序 + 按纹理分组）。
+///
+/// 源 LevelRenderer::renderEntities（LevelRenderer.cpp:911-963）：
+/// shouldRender → culler.isVisible → 第一人称跳过 → hasChunkAt → render_sort。
+/// cam 为相机插值坐标；culler 为当前视锥（None = 跳过视锥剔除）。
+pub fn build_mob_batches(
+    level: &Level,
+    a: f32,
+    cam: (f32, f32, f32),
+    culler: Option<&FrustumCuller>,
+) -> Vec<EntityBatch> {
     let mut out: Vec<EntityBatch> = Vec::new();
-    for mob in &level.mobs {
-        let Some((_, texture, _)) = mob_render_info(mob.entity.entity_type) else {
+    let (cmap, cmap_w) = chunk_map(level);
+    let cull_views: Vec<crate::level_cull::EntityView> = level.mobs.iter().map(cull_view).collect();
+    let visible = vec![true; cull_views.len()];
+    let mut sel = crate::level_cull::select_render_entities(
+        &cull_views,
+        cam.0,
+        cam.1,
+        cam.2,
+        &visible,
+        true, // third_person：mob 表不含相机玩家
+        None,
+        &cmap,
+        cmap_w,
+    );
+    crate::level_cull::render_sort(&cull_views, &mut sel);
+    for i in sel {
+        let mob = &level.mobs[i];
+        let Some((texture, _)) = mob_render_info(mob.entity.entity_type).map(|(_, t, h)| (t, h))
+        else {
             continue;
         };
         let Some((mut model, humanoid)) = mob_model(mob.entity.entity_type) else {
             continue;
         };
+        if let Some(c) = culler {
+            if !c.is_visible(&mob.entity.bb) {
+                continue;
+            }
+        }
         let view = mob_view(mob, level);
         let mut st = TransformStack::new();
         let mut verts = Vec::new();

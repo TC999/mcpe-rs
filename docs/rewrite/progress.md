@@ -37,7 +37,7 @@
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-022 | - | 22/22 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色） |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
-| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-127 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
+| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-128 | - | 113/113 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；平台窗口已由 PORT-WORLD-044 / PORT-CLIENT-119 打通（winit + wgpu 实机截图）；启动链路（标题界面 → Building terrain → 世界）见 PORT-CLIENT-125；触摸事件泵归 M6 |
 | 联机接入 | mc-client | 🔵 | PORT-NET-117 | - | 9/9 | `multiplayer` 模块：`MultiplayerSession`（`UdpRakPeer` + `RakNetInstance` + `ClientSideNetworkHandler`；connect/runEvents/LoginStatus）+ StartGame（客户端 Level = MultiPlayerLevel 语义 + LocalPlayer + levelGenerated）+ ChunkData/UpdateBlock 应用到 Level（256 块 → Ready(REQUESTEDCHUNKS) + 缓冲回放）+ `mcpe-rs --connect` headless（真实 `mcpe-rs-server` 联调 256 块）；差异见任务卡 §4；PORT-NET-118 客户端世界 tick（`Level::multiplayer_client` + `MultiplayerSession::tick_level`）；PORT-NET-119 本地预测 updatesToReset（`ClientTileReset` + `client_*` + 80 tick 回滚）；PORT-NET-120 服务器发现/JoinGameScreen（`ServerDiscovery` + `JoinGameScreen` 模型）；PORT-NET-121 窗口联机主循环入口（`RemoteWindowApp` + `--connect` 窗口模式）；PORT-NET-122 窗口联机并入 `PlayApp`/`WindowApp`（HUD/粒子/音效/输入/脏标记/插值相机）；PORT-NET-123 联机输入发包（MovePlayer/PlayerEquipment/RemoveBlock/UseItem）；PORT-NET-124 连接重试参数对齐（12×500ms）；PORT-NET-125 联机窗口帧级收口（updateLights 每帧 + HUD 消息 aging）；PORT-NET-126 CLI 默认 GUID 运行时生成；PORT-NET-127 客户端 Swing/AnimatePacket；PORT-NET-128 putEntity 旧实体替换；PORT-NET-129 HUD 消息字体折行；PORT-NET-130 网格按脏区块增量重建；PORT-NET-131 本地预测按区块脏粒度；PORT-NET-132 missTime 冷却 + 占位 HUD 隐藏；PORT-NET-133 窗口 GPU 区块缓冲增量上传；PORT-NET-134 窗口屏幕栈 + JoinGameScreen 窗口 UI；PORT-NET-135 客户端 LocalPlayer 动作包触发；PORT-NET-136 Level 难度四态；PORT-NET-137 床/InBedScreen 与容器界面触发；PORT-NET-138 线程化世界准备 + 存档/loadedPlayerTag；PORT-NET-139 LevelListener 多播注册表 |
 | 声音 | mc-client | 🟡 | PORT-PLAT-001 | - | 6/6 | `SoundEngine` 播放判定（PORT-CLIENT-123）+ 平台播放后端 `mc-platform::audio`（kira + cpal + AAC/M4A 解码，PORT-PLAT-001）；无设备/无资产静默降级 |
@@ -2927,6 +2927,20 @@
 | 关键发现 | 调试期间曾把地形内部当相机位置，背面剔除导致整屏只剩天空；截图/探针必须从 `level.dat` 的 `Player` tag 取真实玩家坐标 |
 | 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-127.md` |
 | 后续 | 实体剔除/排序接线；`ItemRenderer`/`TntRenderer`/`FallingTileRenderer`（掉落物/TNT/下落方块）；远端玩家与受伤 overlay |
+---
+
+## M3 证据（PORT-CLIENT-128 · 实体剔除/排序接线）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 源 `LevelRenderer::renderEntities`（`LevelRenderer.cpp:911-963`）的 `shouldRender` + `culler->isVisible` + `hasChunkAt` + `entityRenderPredicate`（rendererId 升序）；把 `level_cull` 既有 L0 纯逻辑接进 `build_mob_batches` |
+| 实现 | `mc-client/src/entity_batch.rs`：`cull_view(mob)`（bb/view_scale/renderer_id 快照）、`chunk_map(level)`（绝对坐标位图，`map_width = max 区块坐标 + 1`，与 `has_chunk_at` 的 `(x>>4)*w+(z>>4)` 索引一致）、`build_mob_batches(level, a, cam, Option<&FrustumCuller>)`：`select_render_entities` → `render_sort` → 逐实体烘焙；`PlayApp::entity_batches(aspect)` 用 `camera()` 的 proj/view 构造 `Frustum::calculate(&view, &proj)`（交换参数得 P×V，与区块 `mvp` 同约定）+ `FrustumCuller::new`；`play_window` 传窗口 aspect |
+| 单测 | `crates/mc-client/tests/entity_batch.rs` **8/8**（新增 3 项）：远处实体被 `shouldRender` 剔除；未加载区块实体被 `hasChunkAt` 剔除；identity 视锥外实体被 `FrustumCuller` 剔除。原 5 项在测试世界补 `ensure_chunk` 后全绿 |
+| 门禁 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace -- --skip offscreen_`（264 套全绿）、`python tools/golden/verify.py`（files=204）全绿 |
+| 关键发现 | 接入 `hasChunkAt` 后，测试里的 `Level::new()` 无区块导致所有 mob 被剔除——测试需 `ensure_chunk`；真实存档有区块不受影响 |
+| 差异 | `noEntityRenderFrames` 未建模（窗口无该状态机）；`view_scale` 恒 1.0（源非玩家为 1.0）；玩家实体不在 mob 表 |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-128.md` |
+| 后续 | `ItemRenderer` / `TntRenderer` / `FallingTileRenderer`（掉落物/点燃 TNT/下落方块）；受伤 overlay 与羊皮毛层 |
 ## M4 证据（PORT-CLIENT-125 · 启动标题界面 + 16³ 子块世界坐标平移）
 
 | 项 | 结果 |

@@ -83,16 +83,24 @@ fn wasd_moves_player_horizontally() {
 
 #[test]
 fn mouse_motion_turns_player() {
+    // 源 `GameRenderer::render`（GameRenderer.cpp:124-151）每帧转头：鼠标在 render 累积，
+    // tick 末尾折成 `_rotXlast`，下一帧按 `deltaT * _rotXlast` 转头（PORT-CLIENT-138）。
     let mut game = fresh_game();
     let y_rot0 = game.player().mob.entity.y_rot;
     game.handle_input(&InputEvent::MouseMotion { dx: 60.0, dy: 0.0 });
-    game.tick();
+    game.frame_rotation(0.0, true);
+    game.tick_frame_rotation(0);
+    game.tick = 1;
+    game.frame_rotation(0.0, true);
     let y_rot1 = game.player().mob.entity.y_rot;
     assert!(y_rot1 != y_rot0, "鼠标横向移动转头（{y_rot0} → {y_rot1}）");
     // 抬头有 ±90 度夹紧（源 Entity::turn :241-246）
     for _ in 0..50 {
         game.handle_input(&InputEvent::MouseMotion { dx: 0.0, dy: 100.0 });
-        game.tick();
+        game.frame_rotation(0.0, true);
+        game.tick_frame_rotation(0);
+        game.tick += 1;
+        game.frame_rotation(0.0, true);
     }
     assert!(game.player().mob.entity.x_rot <= 90.0 && game.player().mob.entity.x_rot >= -90.0);
 }

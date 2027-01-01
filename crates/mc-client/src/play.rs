@@ -238,6 +238,8 @@ pub struct Game {
     /// 每 tick 的鼠标增量累积（源 Mouse.getDX/DY）。
     pub mouse_dx: f32,
     pub mouse_dy: f32,
+    /// 源 `GameRenderer` 的帧级鼠标转头状态（`_rotX/_rotY/_rotXlast/_rotYlast/_lastTickT`；PORT-CLIENT-138）。
+    pub mouse_rot: crate::frame::FrameState,
     /// 已按下的键（源 Keyboard::isPressed）。
     pub keys_down: Vec<i32>,
     /// 左键是否按住（破坏）。
@@ -478,6 +480,7 @@ impl Game {
             tick: 0,
             mouse_dx: 0.0,
             mouse_dy: 0.0,
+            mouse_rot: crate::frame::FrameState::default(),
             keys_down: Vec::new(),
             mouse_left: false,
             mouse_right: false,
@@ -629,6 +632,7 @@ impl Game {
             tick: 0,
             mouse_dx: 0.0,
             mouse_dy: 0.0,
+            mouse_rot: crate::frame::FrameState::default(),
             keys_down: Vec::new(),
             mouse_left: false,
             mouse_right: false,
@@ -700,6 +704,13 @@ impl Game {
             self.tick_remote();
             return;
         }
+        // 源 `Entity::baseTick` 在玩家移动前记录插值旧值（Entity.cpp:468-534）；Rust 玩家移动在
+        // `tick_local_controls`（先于 `level.tick_entities` 的 base_tick），这里保存移动前位置，
+        // tick_entities 之后恢复为相机/实体插值起点（PORT-CLIENT-139）。
+        let player_prev_pos = {
+            let e = &self.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
         self.tick_local_controls();
 
         // 源 Level::tick 每 2 tick 调 MobSpawner::tick（Level.cpp:185-195）
@@ -719,6 +730,13 @@ impl Game {
             &mut mc_world::entity::mob::ClientSideMobLevel,
         );
         self.level.tick();
+        {
+            // 玩家插值起点 = 移动前位置（base_tick 已被上面的移动覆盖为移动后位置）。
+            let e = &mut self.player_mut().mob.entity;
+            e.x_old = player_prev_pos.0;
+            e.y_old = player_prev_pos.1;
+            e.z_old = player_prev_pos.2;
+        }
         self.tick += 1;
         // 源 `Minecraft::tick`（Minecraft.cpp:567-570）：`level->animateTick(floor(player.x), ...)` + 监听者事件落引擎（PORT-NET-143）
         let (px, py, pz) = {
@@ -1002,15 +1020,10 @@ impl Game {
         if self.miss_time > 0 {
             self.miss_time -= 1;
         }
-        // 源 tickInput：鼠标转头（sensitivity 0.5 → 曲线同 GameRenderer::render）
-        let ss = 0.5f32 * 0.6 + 0.2;
-        let sens = ss * ss * ss * 8.0;
-        if self.mouse_dx != 0.0 || self.mouse_dy != 0.0 {
-            let (dx, dy) = (self.mouse_dx * sens, self.mouse_dy * sens);
-            self.player_mut().mob.entity.turn(dx, dy);
-            self.mouse_dx = 0.0;
-            self.mouse_dy = 0.0;
-        }
+        // 源 `Minecraft::tick` 不做鼠标转头：`GameRenderer::render` 每帧按 `deltaT * _rotXlast` 转头
+        // （PORT-CLIENT-138；见 `Game::frame_rotation`）。此处不得再消费 `mouse_dx/mouse_dy`：
+        // 旧路径按 `sens` 结算，与 `frame_rotation`（`sens*4` + pow 加速）系数不同，
+        // 鼠标事件落在 tick 边界时旋转量会跳变（实机报告"旋转卡顿"）。
 
         // 源 LocalPlayer::tick → aiStep：输入 → 移动
         let (fwd, strafe) = self.wasd_input();
@@ -2500,6 +2513,46 @@ impl Game {
         action
     }
 
+    /// 源 `GameRenderer::tick`（GameRenderer.cpp:752-763）的鼠标转头速度结算：
+    /// 仅帧内最后一个 tick（`nTick == maxTick`）把累积转向折成 `_rotXlast/_rotYlast` 并清零。
+    pub fn tick_frame_rotation(&mut self, max_tick: i32) {
+        self.mouse_rot.rot_x_last =
+            crate::frame_tick::rotation_last(self.mouse_rot.rot_x, max_tick);
+        self.mouse_rot.rot_y_last =
+            crate::frame_tick::rotation_last(self.mouse_rot.rot_y, max_tick);
+        self.mouse_rot.rot_x = 0.0;
+        self.mouse_rot.rot_y = 0.0;
+    }
+
+    /// 源 `GameRenderer::render`（GameRenderer.cpp:126-150）的鼠标转头：每帧一次。
+    /// `allow_turn` 为 false（屏幕覆盖事件）时只累积不转头；鼠标增量总是被消费。
+    pub fn frame_rotation(&mut self, a: f32, allow_turn: bool) {
+        // 源 `options.sensitivity` 默认 0.5（S1 输入路径未接 Options，沿用同一常量）。
+        let ss = 0.5f32 * 0.6 + 0.2;
+        let sens = ss * ss * ss * 8.0;
+        let xo = self.mouse_dx * sens * 4.0;
+        let yo = self.mouse_dy * sens * 4.0;
+        let now = self.tick as f32 + a;
+        let mut delta_t = now - self.mouse_rot.last_tick_t;
+        if delta_t > 3.0 {
+            delta_t = 3.0;
+        }
+        self.mouse_rot.last_tick_t = now;
+        self.mouse_rot.rot_x += xo;
+        self.mouse_rot.rot_y += yo;
+        if allow_turn {
+            // 源 `options.invertYMouse` 默认 false → yAxis = -1。
+            let y_axis = -1.0f32;
+            let (dx, dy) = (
+                delta_t * self.mouse_rot.rot_x_last,
+                delta_t * self.mouse_rot.rot_y_last * y_axis,
+            );
+            self.player_mut().mob.entity.turn(dx, dy);
+        }
+        self.mouse_dx = 0.0;
+        self.mouse_dy = 0.0;
+    }
+
     /// 处理输入事件（返回是否需要重绘网格）。
     pub fn handle_input(&mut self, event: &InputEvent) -> bool {
         match event {
@@ -3091,6 +3144,11 @@ impl PlayApp {
         for _ in 0..ticks {
             self.game.tick();
         }
+        if ticks > 0 {
+            // 源 `GameRenderer::tick` 只在帧内最后一个 tick（`nTick == maxTick`）结算转头速度
+            // （PORT-CLIENT-138）。
+            self.game.tick_frame_rotation((ticks - 1) as i32);
+        }
         // 源 `Minecraft::update`（:469-470）：`level->updateLights()` 每帧一次（PORT-NET-125 帧/刻分离；单机由 Level::tick 内部处理）。
         if self.game.remote.is_some() {
             while self.game.level.update_lights() {}
@@ -3100,7 +3158,8 @@ impl PlayApp {
         let pcz = mc_core::mth::floor(p.mob.entity.z) >> 4;
         let moved_chunk = self.last_chunk != Some((pcx, pcz));
         let dirty_chunks = self.game.take_dirty_chunks();
-        if self.dirty || self.game.geometry_dirty || moved_chunk {
+        // 输入事件不再置 `dirty`：只有世界几何变化才全量重建（PORT-CLIENT-138）。
+        if self.dirty || self.game.geometry_dirty {
             self.game.geometry_dirty = false;
             self.dirty = false;
             self.last_chunk = Some((pcx, pcz));
@@ -3109,6 +3168,39 @@ impl PlayApp {
             self.full_rebuild = true;
             self.rebuilt_chunks.clear();
             self.pending_dirty_chunks.clear();
+        } else if moved_chunk {
+            // 源 `LevelRenderer::updateDirtyChunks`：跨区块时只移除离开视距的列、重建新进入的列，
+            // 视距内未变化的列复用已有网格（PORT-CLIENT-138）；否则每跨 16 格就要重建 648 个 16³ 子块。
+            self.last_chunk = Some((pcx, pcz));
+            let x0 = pcx - VIEW_CHUNKS;
+            let x1 = pcx + VIEW_CHUNKS;
+            let z0 = pcz - VIEW_CHUNKS;
+            let z1 = pcz + VIEW_CHUNKS;
+            self.meshes
+                .retain(|m| m.cx >= x0 && m.cx <= x1 && m.cz >= z0 && m.cz <= z1);
+            let mut added = Vec::new();
+            for cx in x0..=x1 {
+                for cz in z0..=z1 {
+                    if !self.game.level.has_chunk(cx, cz)
+                        || self.meshes.iter().any(|m| m.cx == cx && m.cz == cz)
+                    {
+                        continue;
+                    }
+                    if let Some(entries) = build_chunk_mesh(&self.game.level, cx, cz) {
+                        added.extend(entries);
+                    }
+                }
+            }
+            for m in &added {
+                let key = (m.cx, m.cy, m.cz);
+                if !self.rebuilt_chunks.contains(&key) {
+                    self.rebuilt_chunks.push(key);
+                }
+            }
+            self.meshes.extend(added);
+            self.pending_dirty_chunks.extend(dirty_chunks);
+            self.full_rebuild = false;
+            self.rebuilt = true;
         } else {
             self.pending_dirty_chunks.extend(dirty_chunks);
             if !self.pending_dirty_chunks.is_empty() {
@@ -4099,6 +4191,54 @@ mod remote_mesh_tests {
     }
 
     #[test]
+    fn frame_rotation_skips_turn_while_screen_covers() {
+        let mut game = Game::new(12345);
+        let y0 = game.player().mob.entity.y_rot;
+        game.handle_input(&InputEvent::MouseMotion { dx: 60.0, dy: 0.0 });
+        game.frame_rotation(0.0, false);
+        assert_eq!(game.mouse_dx, 0.0, "鼠标增量总是被消费");
+        game.tick_frame_rotation(0);
+        assert!(game.mouse_rot.rot_x_last != 0.0, "屏幕覆盖时转向仍折成速度");
+        game.tick = 1;
+        game.frame_rotation(0.0, false);
+        assert_eq!(game.player().mob.entity.y_rot, y0, "屏幕覆盖时不转头");
+    }
+
+    #[test]
+    fn playapp_cross_chunk_rebuild_is_incremental() {
+        let mut app = PlayApp::new(12345);
+        app.update();
+        assert!(app.full_rebuild, "首帧全量重建");
+        app.full_rebuild = false;
+        app.rebuilt = false;
+        let before = app.meshes.len();
+        let p = app.game.player().mob.entity.clone();
+        app.game_mut()
+            .player_mut()
+            .mob
+            .entity
+            .set_pos(p.x + 16.0, p.y, p.z);
+        app.update();
+        assert!(!app.full_rebuild, "跨区块只做增量重建");
+        assert!(app.rebuilt, "增量重建需通知窗口补传");
+        let after: Vec<(i32, i32, i32)> = app.meshes.iter().map(|m| (m.cx, m.cy, m.cz)).collect();
+        assert!(!after.is_empty(), "仍有视距内网格");
+        assert!(after.len() < before, "世界边缘列已移出视距");
+        let pcx = mc_core::mth::floor(app.game.player().mob.entity.x) >> 4;
+        let pcz = mc_core::mth::floor(app.game.player().mob.entity.z) >> 4;
+        assert!(
+            after.iter().all(|&(cx, _, cz)| cx >= pcx - VIEW_CHUNKS
+                && cx <= pcx + VIEW_CHUNKS
+                && cz >= pcz - VIEW_CHUNKS
+                && cz <= pcz + VIEW_CHUNKS),
+            "网格列必须在新的视距环内"
+        );
+        let unique: std::collections::HashSet<_> = after.iter().copied().collect();
+        assert_eq!(unique.len(), after.len(), "同一子块不应重复");
+        assert_eq!(after.len() % 8, 0, "每列 8 个 16³ 子块");
+    }
+
+    #[test]
     fn singleplayer_bed_use_starts_sleep_and_stop_wakes() {
         let mut game = Game::new(12345);
         // 夜晚（源 `level->isDay()` = `skyDarken < 4`）
@@ -4269,6 +4409,50 @@ mod remote_mesh_tests {
         // 关闭容器后快照失效。
         game.close_container(0);
         assert!(game.container_snapshot().is_none(), "关闭后无容器快照");
+    }
+
+    /// PORT-CLIENT-139：玩家移动后插值起点仍是移动前位置（相机插值有效，不再 20Hz 阶梯）。
+    #[test]
+    fn player_tick_keeps_interpolation_origin_before_move() {
+        let mut game = Game::new(12345);
+        game.keys_down.push(b'W' as i32);
+        let before = {
+            let e = &game.player().mob.entity;
+            (e.x, e.y, e.z)
+        };
+        game.tick();
+        let e = &game.player().mob.entity;
+        assert_eq!(
+            (e.x_old, e.y_old, e.z_old),
+            before,
+            "插值起点必须是移动前位置"
+        );
+        assert!(
+            (e.x, e.z) != (before.0, before.2),
+            "按 W 应产生位移（实际 {:.3},{:.3}）",
+            e.x,
+            e.z
+        );
+    }
+
+    /// PORT-CLIENT-139：`Game::tick` 不再消费鼠标增量（只由 `frame_rotation` 每帧消费）。
+    #[test]
+    fn tick_does_not_consume_mouse_rotation() {
+        let mut game = Game::new(12345);
+        game.mouse_dx = 40.0;
+        let y_rot = game.player().mob.entity.y_rot;
+        game.tick();
+        assert_eq!(game.player().mob.entity.y_rot, y_rot, "tick 不转向");
+        assert_eq!(game.mouse_dx, 40.0, "tick 不清零鼠标增量");
+        // 源 `GameRenderer::render`：累积 → tick 折成 `rot_x_last` → 每帧 `turn(deltaT*last)`。
+        game.frame_rotation(0.0, false);
+        game.tick_frame_rotation(0);
+        game.frame_rotation(0.5, true);
+        assert_ne!(
+            game.player().mob.entity.y_rot,
+            y_rot,
+            "frame_rotation 才应用转向"
+        );
     }
 
     #[test]

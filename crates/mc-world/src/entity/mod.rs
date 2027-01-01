@@ -439,6 +439,12 @@ impl Entity {
         self.xo = self.x;
         self.yo = self.y;
         self.zo = self.z;
+        // 源 `baseTick` 的 `xOld = x` 只有一份；Rust 拆成 `xo/yo/zo`（源语义）与
+        // `x_old/y_old/z_old`（渲染插值）。两处必须同步，否则相机/实体插值起点陈旧
+        // （PORT-CLIENT-139：移动时画面在旧位置与当前位置间插值 → 卡顿）。
+        self.x_old = self.x;
+        self.y_old = self.y;
+        self.z_old = self.z;
         self.x_rot_o = self.x_rot;
         self.y_rot_o = self.y_rot;
 
@@ -654,5 +660,26 @@ impl Entity {
 
         self.set_pos(self.x, self.y, self.z);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PORT-CLIENT-139：`base_tick` 必须把插值旧值更新为 tick 前位置（源 `xOld = x`）。
+    #[test]
+    fn base_tick_records_previous_position_for_interpolation() {
+        let counter = EntityIdCounter::new();
+        let mut e = Entity::new(&counter);
+        e.set_pos(8.5, 70.0, 8.5);
+        e.base_tick(&mut crate::travel_support::WorldEntityLevel::default());
+        assert_eq!((e.x_old, e.y_old, e.z_old), (8.5, 70.0, 8.5));
+        assert_eq!((e.xo, e.yo, e.zo), (8.5, 70.0, 8.5));
+        // 移动后、下一 tick 前：旧值仍为移动前位置（渲染插值起点）。
+        e.set_pos(9.5, 70.0, 8.5);
+        assert_eq!(e.x_old, 8.5);
+        e.base_tick(&mut crate::travel_support::WorldEntityLevel::default());
+        assert_eq!((e.x_old, e.x), (9.5, 9.5));
     }
 }

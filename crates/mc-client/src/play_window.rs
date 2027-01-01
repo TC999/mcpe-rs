@@ -13,6 +13,7 @@ use crate::window_ui::{
 use mc_platform::window::{InputEvent, PlatformApp};
 use mc_render::gpu::{GpuContext, MeshBuffers};
 use mc_render::transform::mul;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::window::Window;
@@ -501,7 +502,8 @@ impl WindowApp {
         }
     }
 
-    /// 上传/更新 GPU 区块缓冲（PORT-NET-133）：全量重建时清空重传；否则只重传 `rebuilt_chunks`。
+    /// 上传/更新 GPU 区块缓冲（PORT-NET-133）：全量重建时清空重传；否则只重传 `rebuilt_chunks`，
+    /// 并把 `uploaded` 重排到 `meshes` 的绘制顺序（每帧调用；PORT-CLIENT-138）。
     fn upload_meshes(&mut self) {
         let Some(ctx) = &self.ctx else {
             return;
@@ -521,6 +523,7 @@ impl WindowApp {
                 );
                 self.uploaded.push((e.cx, e.cy, e.cz, buffers));
             }
+            self.app.rebuilt = false;
             return;
         }
         let changed = std::mem::take(&mut self.app.rebuilt_chunks);
@@ -544,30 +547,44 @@ impl WindowApp {
             }
         }
         // 源 `LevelRenderer::renderChunks` 按 `sortedChunks` 顺序绘制（PORT-NET-140/144/145）：
-        // `uploaded` 重排为 `app.meshes` 的距离排序顺序（缓冲按 `(cx,cy,cz)` 复用，缺失才上传；空子块跳过）。
+        // `uploaded` 每帧重排到 `app.meshes` 的距离序，保证窗口剔除数组（按 meshes 下标）与
+        // 绘制缓冲一一对应；缺失的子块在这里补上传（PORT-CLIENT-138）。
+        let mut slots: Vec<Option<(i32, i32, i32, MeshBuffers)>> =
+            std::mem::take(&mut self.uploaded)
+                .into_iter()
+                .map(Some)
+                .collect();
+        let mut index: HashMap<(i32, i32, i32), usize> = HashMap::with_capacity(slots.len());
+        for (i, slot) in slots.iter().enumerate() {
+            if let Some((x, y, z, _)) = slot {
+                index.insert((*x, *y, *z), i);
+            }
+        }
         let mut ordered = Vec::with_capacity(self.app.meshes.len());
         for e in &self.app.meshes {
             if e.mesh.all_empty() {
                 continue;
             }
-            if let Some(pos) = self
-                .uploaded
-                .iter()
-                .position(|(x, y, z, _)| *x == e.cx && *y == e.cy && *z == e.cz)
-            {
-                ordered.push(self.uploaded.remove(pos));
-            } else {
-                let buffers = ctx.gpu.upload_chunk_mesh_at(
-                    &e.mesh,
-                    ((e.cx * 16) as f32, (e.cy * 16) as f32, (e.cz * 16) as f32),
-                );
-                ordered.push((e.cx, e.cy, e.cz, buffers));
+            let key = (e.cx, e.cy, e.cz);
+            match index.get(&key) {
+                Some(&i) => ordered.push(slots[i].take().expect("uploaded key is unique")),
+                None => {
+                    let buffers = ctx.gpu.upload_chunk_mesh_at(
+                        &e.mesh,
+                        ((e.cx * 16) as f32, (e.cy * 16) as f32, (e.cz * 16) as f32),
+                    );
+                    ordered.push((e.cx, e.cy, e.cz, buffers));
+                }
             }
         }
         self.uploaded = ordered;
+        self.app.rebuilt = false;
     }
 
     fn render_frame(&mut self, window: &Arc<Window>) {
+        // 源 `GameRenderer::render`（GameRenderer.cpp:124-151）：每帧先读鼠标增量并转头（PORT-CLIENT-138）。
+        let a = self.app.clock.alpha();
+        self.app.game.frame_rotation(a, self.screen.is_none());
         let now_ms = self.now_ms();
         let level_generated = self.level_generated();
         let screen_batches = self.screen_render_batches(now_ms);
@@ -881,9 +898,9 @@ impl PlatformApp for WindowApp {
                             self.apply_screen_action(action);
                         }
                     }
-                    self.app.dirty = true;
-                } else if self.app.game.handle_input(&event) {
-                    self.app.dirty = true;
+                } else {
+                    // 输入只改玩家/选择状态，不改变世界几何：不再置 `dirty`（PORT-CLIENT-138）。
+                    self.app.game.handle_input(&event);
                 }
             }
             InputEvent::Key { key, pressed } => {
@@ -894,14 +911,13 @@ impl PlatformApp for WindowApp {
                             self.apply_screen_action(action);
                         }
                     }
-                    self.app.dirty = true;
-                } else if self.app.game.handle_input(&event) {
-                    self.app.dirty = true;
+                } else {
+                    self.app.game.handle_input(&event);
                 }
             }
             _ => {
-                if self.screen.is_none() && self.app.game.handle_input(&event) {
-                    self.app.dirty = true;
+                if self.screen.is_none() {
+                    self.app.game.handle_input(&event);
                 }
             }
         }
@@ -916,8 +932,10 @@ impl PlatformApp for WindowApp {
         }
         if self.app.meshes.is_empty() && self.screen.is_none() {
             self.frame_update();
-            self.upload_meshes();
         }
+        // 每帧把 uploaded 重排到 meshes 距离序，并补传新进入视距/重建过的子块
+        // （源 LevelRenderer 的 sortedChunks 顺序；PORT-CLIENT-138）。
+        self.upload_meshes();
         self.render_frame(window);
     }
 

@@ -274,13 +274,14 @@ fn tile_texture_table_covers_core_blocks() {
     assert_eq!(tile_texture::tile_texture(18), 52, "leaves");
     assert_eq!(tile_texture::tile_texture(20), 49, "glass");
     assert_eq!(tile_texture::tile_texture(0), 0, "空气");
-    // 渲染层
+    // 渲染层（PORT-CLIENT-141 校正：LeafTile::isSolidRender() = !allowSame = true，
+    // 源 LeafTile.h:44 的 getRenderLayer 因此返回 OPAQUE）
     assert_eq!(tile_texture::render_layer(9), 2, "水是 BLEND 层");
-    assert_eq!(tile_texture::render_layer(18), 1, "树叶是 ALPHATEST 层");
+    assert_eq!(tile_texture::render_layer(18), 0, "树叶是 OPAQUE 层");
     assert_eq!(tile_texture::render_layer(1), 0, "石头是 OPAQUE 层");
     // 实心渲染
     assert!(tile_texture::is_solid_render(1));
-    assert!(!tile_texture::is_solid_render(18));
+    assert!(tile_texture::is_solid_render(18));
     assert!(!tile_texture::is_solid_render(9));
 }
 

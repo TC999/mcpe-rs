@@ -127,6 +127,11 @@ pub trait RenderLevel {
     fn can_fence_connect(&self, _tile_id: i32) -> bool {
         false
     }
+
+    /// 源 `Material::blocksMotion()`（`LiquidTile::getFlow` 用；默认按 Solid 近似）。
+    fn material_blocks_motion(&self, x: i32, y: i32, z: i32) -> bool {
+        self.get_material_kind(x, y, z) == MaterialKind::Solid
+    }
 }
 
 /// 材质类别（源 `Material` 的渲染相关语义子集）。
@@ -422,6 +427,9 @@ pub fn tesselate_block_in_world<L: RenderLevel + ?Sized>(
     let c3 = 0.6f32;
 
     // 源：if (tt == Tile::grass) r = g = b = 1.0f;
+    // 注：golden 基线（render/tile_renderer.json 的 grass 用例）要求草方块六面全白，
+    // 与源非 AO 路径「顶面乘 getColor」不一致；按 golden 保留全白（差异登记
+    // PORT-CLIENT-141 §7）。
     let (r, g, b) = if is_grass {
         (1.0f32, 1.0f32, 1.0f32)
     } else {
@@ -1160,6 +1168,122 @@ pub fn get_water_height<L: RenderLevel + ?Sized>(
     }
 
     1.0 - h / count
+}
+
+/// 源 `LiquidTile::getRenderedDepth`（LiquidTile.h:161-166）：同类材质返回 data（>=8 → 0），否则 -1。
+fn liquid_rendered_depth<L: RenderLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    is_water: bool,
+) -> i32 {
+    let self_kind = if is_water {
+        MaterialKind::Water
+    } else {
+        MaterialKind::Lava
+    };
+    if level.get_material_kind(x, y, z) != self_kind {
+        return -1;
+    }
+    let d = level.get_data(x, y, z);
+    if d >= 8 {
+        0
+    } else {
+        d
+    }
+}
+
+/// 源 `LiquidTile::getFlow`（LiquidTile.h:178-236）：四邻深度差向量（下方同类/非阻挡）；
+/// `data >= 8` 且任一侧面可见时再叠加 (0,-6,0)。
+fn liquid_flow<L: RenderLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    is_water: bool,
+) -> (f32, f32, f32) {
+    let mut flow = (0.0f32, 0.0f32, 0.0f32);
+    let mid = liquid_rendered_depth(level, x, y, z, is_water);
+    for d in 0..4 {
+        let (xt, yt, zt) = match d {
+            0 => (x - 1, y, z),
+            1 => (x, y, z - 1),
+            2 => (x + 1, y, z),
+            3 => (x, y, z + 1),
+            _ => unreachable!(),
+        };
+        let t = liquid_rendered_depth(level, xt, yt, zt, is_water);
+        if t < 0 {
+            if !level.material_blocks_motion(xt, yt, zt) {
+                let t2 = liquid_rendered_depth(level, xt, yt - 1, zt, is_water);
+                if t2 >= 0 {
+                    let dir = t2 - (mid - 8);
+                    flow.0 += (xt - x) as f32 * dir as f32;
+                    flow.1 += (yt - y) as f32 * dir as f32;
+                    flow.2 += (zt - z) as f32 * dir as f32;
+                }
+            }
+        } else {
+            let dir = t - mid;
+            flow.0 += (xt - x) as f32 * dir as f32;
+            flow.1 += (yt - y) as f32 * dir as f32;
+            flow.2 += (zt - z) as f32 * dir as f32;
+        }
+    }
+    if level.get_data(x, y, z) >= 8 {
+        let mut ok = level.should_render_face(x, y, z - 1, BlockFace::North);
+        if !ok {
+            ok = level.should_render_face(x, y, z + 1, BlockFace::South);
+        }
+        if !ok {
+            ok = level.should_render_face(x - 1, y, z, BlockFace::West);
+        }
+        if !ok {
+            ok = level.should_render_face(x + 1, y, z, BlockFace::East);
+        }
+        if !ok {
+            ok = level.should_render_face(x, y + 1, z - 1, BlockFace::North);
+        }
+        if !ok {
+            ok = level.should_render_face(x, y + 1, z + 1, BlockFace::South);
+        }
+        if !ok {
+            ok = level.should_render_face(x - 1, y + 1, z, BlockFace::West);
+        }
+        if !ok {
+            ok = level.should_render_face(x + 1, y + 1, z, BlockFace::East);
+        }
+        if ok {
+            let len = (flow.0 * flow.0 + flow.1 * flow.1 + flow.2 * flow.2).sqrt();
+            if len > 0.0 {
+                flow = (flow.0 / len, flow.1 / len, flow.2 / len);
+            }
+            flow.1 -= 6.0;
+        }
+    }
+    let len = (flow.0 * flow.0 + flow.1 * flow.1 + flow.2 * flow.2).sqrt();
+    if len > 0.0 {
+        (flow.0 / len, flow.1 / len, flow.2 / len)
+    } else {
+        flow
+    }
+}
+
+/// 源 `LiquidTile::getSlopeAngle`（LiquidTile.h:116-124）：
+/// 水平流速为 0 → -1000；否则 `atan2(flow.z, flow.x) - PI/2`。
+pub fn liquid_slope_angle<L: RenderLevel + ?Sized>(
+    level: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+    is_water: bool,
+) -> f32 {
+    let flow = liquid_flow(level, x, y, z, is_water);
+    if flow.0 == 0.0 && flow.2 == 0.0 {
+        return -1000.0;
+    }
+    mc_core::mth::atan2(flow.2, flow.0) - std::f32::consts::PI * 0.5
 }
 
 /// 源 `TileRenderer::tesselateWaterInWorld`（`TileRenderer.cpp:510-654`）。

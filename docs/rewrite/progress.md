@@ -37,7 +37,7 @@
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-028 | - | 28/28 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
-| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-140 | - | 124/124 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）+ **窗口交换链非 sRGB 135**（消除 sRGB 二次编码导致的画面偏白）+ **单机方块交互补齐 136**（TNT 打火石点燃 / 木门 / 铁门 / 活板门 / 栅栏门 / 红石矿 + SOUND_OPEN_DOOR 本地播放）+ **箱子屏接入 137**（槽位快照 / 物品与数量渲染 / 点击整组搬运写回）+ **帧级鼠标转头/增量重建 138**（frame_rotation + tick_frame_rotation / 跨区块增量重建 / GPU 缓冲重排 / 输入不置全量脏）+ **插值旧位置修复 139**（base_tick 同步插值旧值 / 玩家移动后恢复插值起点 / 移除 tick 中重复鼠标转向）+ **HUD 快捷栏位置 140**（hud_batches 用实际窗口尺寸的 HudLayout）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
+| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-141 | - | 132/132 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）+ **窗口交换链非 sRGB 135**（消除 sRGB 二次编码导致的画面偏白）+ **单机方块交互补齐 136**（TNT 打火石点燃 / 木门 / 铁门 / 活板门 / 栅栏门 / 红石矿 + SOUND_OPEN_DOOR 本地播放）+ **箱子屏接入 137**（槽位快照 / 物品与数量渲染 / 点击整组搬运写回）+ **帧级鼠标转头/增量重建 138**（frame_rotation + tick_frame_rotation / 跨区块增量重建 / GPU 缓冲重排 / 输入不置全量脏）+ **插值旧位置修复 139**（base_tick 同步插值旧值 / 玩家移动后恢复插值起点 / 移除 tick 中重复鼠标转向）+ **HUD 快捷栏位置 140**（hud_batches 用实际窗口尺寸的 HudLayout）+ **方块渲染逻辑 141**（形状分派 14 种 / 面纹理表校正 / 草方块按面纹理 / 液体 water 渲染 / 渲染层对齐）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；平台窗口已由 PORT-WORLD-044 / PORT-CLIENT-119 打通（winit + wgpu 实机截图）；启动链路（标题界面 → Building terrain → 世界）见 PORT-CLIENT-125；触摸事件泵归 M6 |
 | 联机接入 | mc-client | 🔵 | PORT-NET-117 | - | 9/9 | `multiplayer` 模块：`MultiplayerSession`（`UdpRakPeer` + `RakNetInstance` + `ClientSideNetworkHandler`；connect/runEvents/LoginStatus）+ StartGame（客户端 Level = MultiPlayerLevel 语义 + LocalPlayer + levelGenerated）+ ChunkData/UpdateBlock 应用到 Level（256 块 → Ready(REQUESTEDCHUNKS) + 缓冲回放）+ `mcpe-rs --connect` headless（真实 `mcpe-rs-server` 联调 256 块）；差异见任务卡 §4；PORT-NET-118 客户端世界 tick（`Level::multiplayer_client` + `MultiplayerSession::tick_level`）；PORT-NET-119 本地预测 updatesToReset（`ClientTileReset` + `client_*` + 80 tick 回滚）；PORT-NET-120 服务器发现/JoinGameScreen（`ServerDiscovery` + `JoinGameScreen` 模型）；PORT-NET-121 窗口联机主循环入口（`RemoteWindowApp` + `--connect` 窗口模式）；PORT-NET-122 窗口联机并入 `PlayApp`/`WindowApp`（HUD/粒子/音效/输入/脏标记/插值相机）；PORT-NET-123 联机输入发包（MovePlayer/PlayerEquipment/RemoveBlock/UseItem）；PORT-NET-124 连接重试参数对齐（12×500ms）；PORT-NET-125 联机窗口帧级收口（updateLights 每帧 + HUD 消息 aging）；PORT-NET-126 CLI 默认 GUID 运行时生成；PORT-NET-127 客户端 Swing/AnimatePacket；PORT-NET-128 putEntity 旧实体替换；PORT-NET-129 HUD 消息字体折行；PORT-NET-130 网格按脏区块增量重建；PORT-NET-131 本地预测按区块脏粒度；PORT-NET-132 missTime 冷却 + 占位 HUD 隐藏；PORT-NET-133 窗口 GPU 区块缓冲增量上传；PORT-NET-134 窗口屏幕栈 + JoinGameScreen 窗口 UI；PORT-NET-135 客户端 LocalPlayer 动作包触发；PORT-NET-136 Level 难度四态；PORT-NET-137 床/InBedScreen 与容器界面触发；PORT-NET-138 线程化世界准备 + 存档/loadedPlayerTag；PORT-NET-139 LevelListener 多播注册表 |
 | 声音 | mc-client | 🟡 | PORT-PLAT-001 | - | 6/6 | `SoundEngine` 播放判定（PORT-CLIENT-123）+ 平台播放后端 `mc-platform::audio`（kira + cpal + AAC/M4A 解码，PORT-PLAT-001）；无设备/无资产静默降级 |
@@ -2972,6 +2972,22 @@
 ---
 
 ---
+
+---
+
+---
+
+## M3 证据（PORT-CLIENT-141 · 方块渲染逻辑修正）
+
+| 项 | 结果 |
+|---|---|
+| 根因 | `WorldRender::tesselate` 一律调用 `tesselate_block_in_world`，未按 `getRenderShape` 分派；`get_texture` 仅按 id 单值、`get_color` 未实现（-1 白）；`tile_texture` 表错漏（床 39 应为 134、农田 86 应为 87、发光石 122 应为 105 等）。实机：草方块顶面显示草侧面纹理、水按整块渲染 |
+| 实现 | `tile_texture.rs`：表按源 initTiles 校正（补 24/44/51/53/59/83/103/105/108/109/112/114/128/155/156/245/246/247/248/249/253/254）+ `tile_texture_face(id,data,face)`（草/树/叶/树苗/布/农田/高草/作物/茎/瓜/沙石/石英/石砖/半砖/床/桌/切石机/箱/熔炉/液体）+ `render_layer`/`is_solid_render` 对齐源；`play.rs::WorldRender`：get_color（草/叶/高草/茎/液体）、get_texture（雪顶 68、楼梯 base）、get_material_kind、can_fence_connect、light_emission、StairsLevel/ThinFenceLevel/CollisionLevel，按形状分派 BLOCK/WATER/CACTUS/CROSS/ROW/TORCH/LADDER/DOOR/BED/FENCE/FENCE_GATE/STAIRS/STEM/THIN_FENCE + `LiquidRender`（液体面剔除/亮度 max(self,above)）+ `tesselate_liquid`（get_water_height / liquid_slope_angle / tex 205/206 & 237/238）；`mc-render`：`liquid_slope_angle` + `RenderLevel::material_blocks_motion` |
+| 单测 | `cargo test -p mc-client --lib` 132/132（新 8 项：tile_texture 校正表 / 草面纹理 / 多面纹理+渲染层 / 非实心渲染表 / 草方块三面纹理 + 白系数 / 雪顶侧面 68 / 水走液体渲染（BLEND、水位 <1、UV 205/206） / 高草走 cross AlphaTest）；`golden_tile_renderer` 9/9；s1_play 25/25（树叶渲染层按源改 OPAQUE） |
+| 实机 | 运行加载存档截图：草方块顶面为 grass_top（绿）、侧面 grass_side、底面 dirt（`build/run_obs/blocks_fix.png`） |
+| 门禁 | fmt / clippy -D warnings / `cargo test --workspace -- --skip offscreen_`（exit 0 全绿）/ `golden verify`（files=205）全绿 |
+| 差异 | 非满方块 `updateShape`（半砖/顶层雪/农田/活板门高度）仍 `FaceParams::FULL`；草方块六面全白按 golden 基线（源顶面 tint 见任务卡）；水底面沿用 `tex_side[2]`（golden 约束）；动画纹理静态 UV |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-141.md` |
 
 ---
 

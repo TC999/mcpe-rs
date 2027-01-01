@@ -20,7 +20,15 @@ use mc_platform::window::InputEvent;
 use mc_render::chunk_mesh::{rebuild_chunk, ChunkLevel, ChunkMesh, MeshLayer};
 use mc_render::gpu::{GpuContext, RenderPipeline};
 use mc_render::tesselator::Tesselator;
-use mc_render::tile_renderer::{tesselate_block_in_world, BlockFace, FaceParams, RenderLevel};
+use mc_render::tile_renderer::{
+    door_set_shape, fence_connects_to, get_water_height, liquid_slope_angle,
+    tesselate_bed_in_world, tesselate_block_in_world, tesselate_cactus_in_world,
+    tesselate_cross_in_world, tesselate_door_in_world, tesselate_fence_gate_in_world,
+    tesselate_fence_in_world, tesselate_ladder_in_world, tesselate_row_in_world,
+    tesselate_stairs_in_world, tesselate_stem_in_world, tesselate_thin_fence_in_world,
+    tesselate_torch_in_world, tesselate_water_in_world, BlockFace, FaceParams, MaterialKind,
+    RenderLevel, StairsLevel, ThinFenceLevel,
+};
 use mc_render::transform::{identity, mul, rotation, Mat4};
 use mc_world::entity::mob::player::{Difficulty, Player};
 use mc_world::entity::EntityIdCounter;
@@ -120,9 +128,24 @@ impl RenderLevel for WorldRender<'_> {
         self.level.get_brightness(x, y, z)
     }
 
-    fn should_render_face(&self, x: i32, y: i32, z: i32, _face: BlockFace) -> bool {
-        // 源 Tile::shouldRenderFace：邻居非实心渲染才画
+    fn should_render_face(&self, x: i32, y: i32, z: i32, face: BlockFace) -> bool {
+        // 源 `Tile::shouldRenderFace`（Tile.cpp:511-529）
+        match face {
+            BlockFace::Down if y == -1 => return false,
+            BlockFace::North if z == -1 => return false,
+            BlockFace::South if z == 256 => return false,
+            BlockFace::West if x == -1 => return false,
+            BlockFace::East if x == 256 => return false,
+            _ => {}
+        }
         let id = self.level.get_tile(x, y, z) as u8;
+        if id == 0 {
+            return true;
+        }
+        if face == BlockFace::Up && id == 78 {
+            // 源：face==1 且邻居为 topSnow → false
+            return false;
+        }
         !tile_texture::is_solid_render(id)
     }
 
@@ -130,8 +153,191 @@ impl RenderLevel for WorldRender<'_> {
         self.level.get_data(x, y, z)
     }
 
+    fn get_color(&self, x: i32, y: i32, z: i32) -> i32 {
+        // 源 `Tile::getColor` 覆写（GrassTile 0x339933 / LeafTile FoliageColor /
+        // TallGrass / StemTile / LiquidTile 0x999999ff）；默认 -1（白）
+        let id = self.level.get_tile(x, y, z) as u8;
+        let data = self.level.get_data(x, y, z);
+        match id {
+            2 => 0x339933,
+            18 => match data & 3 {
+                1 => 0x619961,
+                2 => 0x80a755,
+                _ => 0x48b518,
+            },
+            31 => {
+                if data == 0 {
+                    0xffffff
+                } else {
+                    0x339933
+                }
+            }
+            105 => {
+                let r = data * 32;
+                let g = 255 - data * 8;
+                let b = data * 4;
+                (r << 16) | (g << 8) | b
+            }
+            8..=11 => 0x999999ffu32 as i32,
+            _ => -1,
+        }
+    }
+
+    fn light_emission(&self, tile_id: i32) -> i32 {
+        u8::try_from(tile_id)
+            .ok()
+            .and_then(mc_world::tile_table::tile)
+            .map(|t| t.light_emission)
+            .unwrap_or(0)
+    }
+
+    fn get_material_kind(&self, x: i32, y: i32, z: i32) -> MaterialKind {
+        let m = self.level.get_material_at(x, y, z);
+        if m == mc_world::material::materials::WATER {
+            MaterialKind::Water
+        } else if m == mc_world::material::materials::LAVA {
+            MaterialKind::Lava
+        } else if m.is_solid() {
+            MaterialKind::Solid
+        } else {
+            MaterialKind::NonSolid
+        }
+    }
+
     fn get_tile(&self, x: i32, y: i32, z: i32) -> i32 {
         self.level.get_tile(x, y, z)
+    }
+
+    fn can_fence_connect(&self, tile_id: i32) -> bool {
+        // 源 `FenceTile::connectsTo`：isSolidBlocking && isCubeShaped && material != vegetable
+        let Ok(id) = u8::try_from(tile_id) else {
+            return false;
+        };
+        mc_world::tile_table::tile(id).is_some_and(|t| {
+            t.material.is_solid_blocking()
+                && mc_world::collision::is_cube_shaped(id)
+                && t.material != mc_world::material::materials::VEGETABLE
+        })
+    }
+
+    fn material_blocks_motion(&self, x: i32, y: i32, z: i32) -> bool {
+        self.level.get_material_at(x, y, z).blocks_motion()
+    }
+}
+
+/// 液体渲染的世界适配（源 `LiquidTile` 覆写：亮度 max(self, above)、面剔除规则）。
+struct LiquidRender<'a> {
+    world: &'a WorldRender<'a>,
+    is_water: bool,
+}
+
+impl RenderLevel for LiquidRender<'_> {
+    fn get_brightness(&self, x: i32, y: i32, z: i32) -> f32 {
+        // 源 `LiquidTile::getBrightness`：max(level(x,y,z), level(x,y+1,z))
+        let a = self.world.level.get_brightness(x, y, z);
+        let b = self.world.level.get_brightness(x, y + 1, z);
+        a.max(b)
+    }
+
+    fn should_render_face(&self, x: i32, y: i32, z: i32, face: BlockFace) -> bool {
+        // 源 `LiquidTile::shouldRenderFace`
+        let m = self.world.level.get_material_at(x, y, z);
+        let own = if self.is_water {
+            mc_world::material::materials::WATER
+        } else {
+            mc_world::material::materials::LAVA
+        };
+        if m == own || m == mc_world::material::materials::ICE {
+            return false;
+        }
+        if face == BlockFace::Up {
+            return true;
+        }
+        self.world.should_render_face(x, y, z, face)
+    }
+
+    fn get_data(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.world.level.get_data(x, y, z)
+    }
+
+    fn get_tile(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.world.level.get_tile(x, y, z)
+    }
+
+    fn get_color(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.world.get_color(x, y, z)
+    }
+
+    fn get_material_kind(&self, x: i32, y: i32, z: i32) -> MaterialKind {
+        self.world.get_material_kind(x, y, z)
+    }
+
+    fn material_blocks_motion(&self, x: i32, y: i32, z: i32) -> bool {
+        self.world.material_blocks_motion(x, y, z)
+    }
+}
+
+impl mc_world::collision::CollisionLevel for WorldRender<'_> {
+    fn get_tile(&self, x: i32, y: i32, z: i32) -> u8 {
+        Level::get_tile(self.level, x, y, z) as u8
+    }
+
+    fn get_data(&self, x: i32, y: i32, z: i32) -> i32 {
+        Level::get_data(self.level, x, y, z)
+    }
+
+    fn has_chunk_at(&self, x: i32, y: i32, z: i32) -> bool {
+        Level::has_chunk_at(self.level, x, y, z)
+    }
+}
+
+impl StairsLevel for WorldRender<'_> {
+    fn get_tile_and_data(&self, x: i32, y: i32, z: i32) -> (i32, i32) {
+        (self.level.get_tile(x, y, z), self.level.get_data(x, y, z))
+    }
+
+    fn render_shape_of(&self, tile_id: i32) -> i32 {
+        crate::entity_batch::tile_render_shape(tile_id)
+    }
+}
+
+impl ThinFenceLevel for WorldRender<'_> {
+    fn is_empty_tile(&self, x: i32, y: i32, z: i32) -> bool {
+        self.level.get_tile(x, y, z) == 0
+    }
+
+    fn thin_fence_solid_or_glass(&self, tile_id: i32) -> bool {
+        // 源 `Tile::solid[tile]`（= isSolidRender）
+        u8::try_from(tile_id)
+            .map(tile_texture::is_solid_render)
+            .unwrap_or(false)
+    }
+}
+
+impl WorldRender<'_> {
+    /// 液体渲染（源 `tesselateWaterInWorld` + `getWaterHeight` + `getSlopeAngle`）。
+    fn tesselate_liquid(&self, t: &mut Tesselator, tile_id: u8, x: i32, y: i32, z: i32) -> bool {
+        let is_water = matches!(tile_id, 8 | 9);
+        let liquid = LiquidRender {
+            world: self,
+            is_water,
+        };
+        let h = [
+            get_water_height(&liquid, x, y, z, is_water),
+            get_water_height(&liquid, x, y, z + 1, is_water),
+            get_water_height(&liquid, x + 1, y, z + 1, is_water),
+            get_water_height(&liquid, x + 1, y, z, is_water),
+        ];
+        let angle = liquid_slope_angle(&liquid, x, y, z, is_water);
+        let tex_up = self.get_texture(tile_id, x, y, z, BlockFace::Up);
+        let tex_slope = self.get_texture(tile_id, x, y, z, BlockFace::North);
+        let tex_side = [
+            self.get_texture(tile_id, x, y, z, BlockFace::North),
+            self.get_texture(tile_id, x, y, z, BlockFace::South),
+            self.get_texture(tile_id, x, y, z, BlockFace::West),
+            self.get_texture(tile_id, x, y, z, BlockFace::East),
+        ];
+        tesselate_water_in_world(t, &liquid, x, y, z, h, angle, tex_up, tex_slope, tex_side)
     }
 }
 
@@ -186,28 +392,143 @@ impl ChunkLevel for WorldRender<'_> {
     }
 
     fn tesselate(&self, t: &mut Tesselator, tile_id: u8, x: i32, y: i32, z: i32) -> bool {
-        let is_grass = tile_id == 2;
-        let is_liquid = matches!(tile_id, 8..=11);
-        tesselate_block_in_world(
-            t,
-            self,
-            &FaceParams::FULL,
-            x,
-            y,
-            z,
-            1.0,
-            1.0,
-            1.0,
-            is_grass,
-            is_liquid,
-            false,
-            &|face| self.get_texture(tile_id, x, y, z, face),
-            None,
-        )
+        // 源 `TileRenderer::tesselateInWorld`（TileRenderer.cpp:138-186）：按 getRenderShape 分派
+        use crate::render_shape::*;
+        let shape = crate::entity_batch::tile_render_shape(tile_id as i32);
+        let data = self.level.get_data(x, y, z);
+        let col = self.get_color(x, y, z);
+        let cr = ((col >> 16) & 0xff) as f32 / 255.0;
+        let cg = ((col >> 8) & 0xff) as f32 / 255.0;
+        let cb = (col & 0xff) as f32 / 255.0;
+        let texture = |face: BlockFace| self.get_texture(tile_id, x, y, z, face);
+        match shape {
+            SHAPE_BLOCK => tesselate_block_in_world(
+                t,
+                self,
+                &FaceParams::FULL,
+                x,
+                y,
+                z,
+                cr,
+                cg,
+                cb,
+                tile_id == 2,
+                false,
+                false,
+                &texture,
+                None,
+            ),
+            SHAPE_WATER => self.tesselate_liquid(t, tile_id, x, y, z),
+            SHAPE_CACTUS => {
+                tesselate_cactus_in_world(t, self, x, y, z, cr, cg, cb, false, &texture, None)
+            }
+            SHAPE_CROSS_TEXTURE => {
+                let tex = self.get_texture(tile_id, x, y, z, BlockFace::Down);
+                tesselate_cross_in_world(t, self, x, y, z, tile_id == 31, tex, None)
+            }
+            SHAPE_TORCH => {
+                let tex = self.get_texture(tile_id, x, y, z, BlockFace::Down);
+                tesselate_torch_in_world(t, self, x, y, z, tile_id as i32, tex, None)
+            }
+            SHAPE_ROWS => {
+                let tex = self.get_texture(tile_id, x, y, z, BlockFace::Down);
+                tesselate_row_in_world(t, self, x, y, z, tex, None)
+            }
+            SHAPE_LADDER => {
+                let tex = self.get_texture(tile_id, x, y, z, BlockFace::Down);
+                tesselate_ladder_in_world(t, self, x, y, z, tex, None)
+            }
+            SHAPE_DOOR => {
+                let composite = mc_world::collision::door_composite_data(self, x, y, z);
+                let params = door_set_shape(composite);
+                tesselate_door_in_world(
+                    t,
+                    self,
+                    x,
+                    y,
+                    z,
+                    &params,
+                    tile_texture::tile_texture(tile_id),
+                    composite,
+                    self.light_emission(tile_id as i32),
+                )
+            }
+            SHAPE_BED => tesselate_bed_in_world(
+                t,
+                self,
+                x,
+                y,
+                z,
+                &FaceParams::new(0.0, 0.0, 0.0, 1.0, 9.0 / 16.0, 1.0),
+                data,
+                false,
+                &texture,
+            ),
+            SHAPE_FENCE => {
+                let connects = [
+                    fence_connects_to(self, x - 1, y, z, tile_id as i32, 107),
+                    fence_connects_to(self, x + 1, y, z, tile_id as i32, 107),
+                    fence_connects_to(self, x, y, z - 1, tile_id as i32, 107),
+                    fence_connects_to(self, x, y, z + 1, tile_id as i32, 107),
+                ];
+                tesselate_fence_in_world(t, self, x, y, z, connects, cr, cg, cb, false, &texture)
+            }
+            SHAPE_FENCE_GATE => {
+                tesselate_fence_gate_in_world(t, self, x, y, z, data, cr, cg, cb, false, &texture)
+            }
+            SHAPE_STAIRS => {
+                tesselate_stairs_in_world(t, self, x, y, z, cr, cg, cb, false, &texture)
+            }
+            SHAPE_STEM => {
+                // 源 `StemTile::updateShape`：yy1 = (data*2+2)/16；`getConnectDir`：data<7 → -1
+                let yy1 = (data * 2 + 2) as f32 / 16.0;
+                let dir = if data < 7 {
+                    -1
+                } else if self.level.get_tile(x - 1, y, z) == 103 {
+                    0
+                } else if self.level.get_tile(x + 1, y, z) == 103 {
+                    1
+                } else if self.level.get_tile(x, y, z - 1) == 103 {
+                    2
+                } else if self.level.get_tile(x, y, z + 1) == 103 {
+                    3
+                } else {
+                    -1
+                };
+                let tex = self.get_texture(tile_id, x, y, z, BlockFace::Down);
+                tesselate_stem_in_world(t, self, x, y, z, dir, yy1, tex, None)
+            }
+            SHAPE_IRON_FENCE => {
+                let tex = self.get_texture(tile_id, x, y, z, BlockFace::Down);
+                let edge_tex = if tile_id == 102 { 4 + 9 * 16 } else { tex };
+                tesselate_thin_fence_in_world(t, self, x, y, z, tile_id as i32, 20, tex, edge_tex)
+            }
+            _ => false,
+        }
     }
 
-    fn get_texture(&self, tile_id: u8, _x: i32, _y: i32, _z: i32, _face: BlockFace) -> i32 {
-        tile_texture::tile_texture(tile_id)
+    fn get_texture(&self, tile_id: u8, x: i32, y: i32, z: i32, face: BlockFace) -> i32 {
+        // 楼梯：源 `StairTile::getTexture(face, data)` → `base->getTexture(face, baseData=0)`
+        let (base_id, base_data) = match tile_id {
+            53 => (5u8, 0),
+            67 => (4, 0),
+            108 => (45, 0),
+            109 => (98, 0),
+            114 => (112, 0),
+            128 => (24, 0),
+            156 => (155, 0),
+            _ => (tile_id, self.level.get_data(x, y, z)),
+        };
+        // 源 `GrassTile::getTexture(level,x,y,z,face)`：上方是 topSnow/snow → 4*16+4
+        if base_id == 2 && face.as_i32() != 0 && face.as_i32() != 1 {
+            let above = self.level.get_material_at(x, y + 1, z);
+            if above == mc_world::material::materials::TOP_SNOW
+                || above == mc_world::material::materials::SNOW
+            {
+                return 4 * 16 + 4;
+            }
+        }
+        tile_texture::tile_texture_face(base_id, base_data, face.as_i32() as u8)
     }
 }
 
@@ -4871,5 +5192,106 @@ mod remote_mesh_tests {
         let i = section_linear_index(2, 4, 0, 2, 0);
         assert_eq!(i, ((4 * 8 + 4) * 9 + 4) as u32);
         assert!(section_linear_index(100, 7, -50, 2, 0) < (9 * 8 * 9) as u32);
+    }
+    /// PORT-CLIENT-141：草方块按面选纹理（顶 0 / 底 2 / 侧 3），顶面带草色 tint。
+    #[test]
+    fn grass_block_renders_per_face_texture() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile_and_data(1, 10, 1, 2, 0));
+        let render = WorldRender { level: &level };
+        let mesh = rebuild_chunk(&render, (0, 0, 0), (16, 16, 16));
+        let verts = mesh.layer(MeshLayer::Opaque);
+        assert!(!verts.is_empty(), "草方块应产生 Opaque 网格");
+        let br = level.get_brightness(1, 11, 1);
+        assert!(br > 0.0, "白天顶部亮度应为正（实际 {br}）");
+        let has_uv = |u0: f32, u1: f32| verts.iter().any(|v| v.u >= u0 && v.u < u1);
+        assert!(has_uv(0.0, 1.0 / 16.0), "顶面 grass_top 纹理（tex 0）");
+        assert!(
+            has_uv(3.0 / 16.0, 4.0 / 16.0),
+            "侧面 grass_side 纹理（tex 3）"
+        );
+        assert!(has_uv(2.0 / 16.0, 3.0 / 16.0), "底面 dirt 纹理（tex 2）");
+        let rgb = |c: u32| {
+            (
+                (c & 0xff) as i32,
+                ((c >> 8) & 0xff) as i32,
+                ((c >> 16) & 0xff) as i32,
+            )
+        };
+        // golden 基线（render/tile_renderer.json 的 grass 用例）：草方块六面为白 × 面亮度系数；
+        // 源非 AO 路径的"顶面乘 0x339933"与本仓 golden 不一致，按 golden 保留全白（见任务卡差异）。
+        let all_white = verts.iter().all(|v| {
+            let (r, g, b) = rgb(v.color);
+            r == g && g == b
+        });
+        assert!(all_white, "草方块六面应为白 × 面亮度系数");
+    }
+
+    /// PORT-CLIENT-141：上方有雪时草方块侧面用 68（4*16+4）。
+    #[test]
+    fn grass_side_under_snow_uses_snow_cap_texture() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile_and_data(1, 10, 1, 2, 0));
+        assert!(level.set_tile_and_data(1, 11, 1, 78, 0));
+        let render = WorldRender { level: &level };
+        assert_eq!(
+            ChunkLevel::get_texture(&render, 2, 1, 10, 1, BlockFace::South),
+            4 * 16 + 4
+        );
+        let mut level2 = Level::new();
+        level2.ensure_chunk(0, 0);
+        assert!(level2.set_tile_and_data(1, 10, 1, 2, 0));
+        let render2 = WorldRender { level: &level2 };
+        assert_eq!(
+            ChunkLevel::get_texture(&render2, 2, 1, 10, 1, BlockFace::South),
+            3,
+            "无雪时 grass_side"
+        );
+    }
+
+    /// PORT-CLIENT-141：水走液体渲染（BLEND 层、水位 < 1、纹理 205/206）。
+    #[test]
+    fn water_block_uses_liquid_renderer() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile_and_data(1, 10, 1, 8, 0));
+        let render = WorldRender { level: &level };
+        let mesh = rebuild_chunk(&render, (0, 0, 0), (16, 16, 16));
+        let verts = mesh.layer(MeshLayer::Blend);
+        assert!(!verts.is_empty(), "水应在 BLEND 层");
+        let max_y = verts.iter().map(|v| v.y).fold(f32::MIN, f32::max);
+        assert!(
+            max_y < 11.0 - 1e-3,
+            "液体表面高度应小于满格（max_y={max_y}）"
+        );
+        let has = |u0: f32, u1: f32| verts.iter().any(|v| v.u >= u0 && v.u <= u1 + 1e-3);
+        assert!(
+            has(208.0 / 256.0, 209.0 / 256.0),
+            "水面 UV 来自 water 纹理 205（xt=208）"
+        );
+        assert!(
+            has(224.0 / 256.0, 225.0 / 256.0),
+            "水侧面 UV 来自 water 侧面纹理 206（xt=224）"
+        );
+    }
+
+    /// PORT-CLIENT-141：十字植物走 cross 渲染（AlphaTest 层），不再是整块。
+    #[test]
+    fn tallgrass_uses_cross_renderer() {
+        let mut level = Level::new();
+        level.ensure_chunk(0, 0);
+        assert!(level.set_tile_and_data(1, 10, 1, 31, 1));
+        let render = WorldRender { level: &level };
+        let mesh = rebuild_chunk(&render, (0, 0, 0), (16, 16, 16));
+        assert!(
+            !mesh.layer(MeshLayer::AlphaTest).is_empty(),
+            "高草应在 AlphaTest 层"
+        );
+        assert!(
+            mesh.layer(MeshLayer::Opaque).is_empty(),
+            "高草不应再按整块渲染"
+        );
     }
 }

@@ -275,6 +275,7 @@ pub fn tile_render_shape(tile_id: i32) -> i32 {
     match tile_id {
         6 | 30 | 31 | 37 | 38 | 39 | 40 | 83 => SHAPE_CROSS_TEXTURE,
         59 => SHAPE_ROWS,
+        81 => SHAPE_CACTUS,
         50 => SHAPE_TORCH,
         64 | 71 => SHAPE_DOOR,
         65 => SHAPE_LADDER,

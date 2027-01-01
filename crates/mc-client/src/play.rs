@@ -1654,6 +1654,59 @@ impl Game {
     /// 源 `Tile::use` 子集（PORT-NET-137）：床（BedTile::use）/ 容器（Chest/Furnace/Workbench/Stonecutter）。
     /// 返回是否吞掉物品使用（源 `GameMode::useItemOn` 的 `t > 0 && Tile::use(...) → true`）。
     fn use_tile_on_client(&mut self, tile_id: i32, x: i32, y: i32, z: i32) -> bool {
+        // 源 `TntTile::use`（TntTile.h:58-66，PORT-CLIENT-136）：打火石 → hurt(1) + destroy(EXPLODE_BIT) + setTile(0)。
+        if tile_id == mc_world::tile_tnt::TNT_TILE_ID {
+            let player_idx = self.player_index;
+            let mut random = self.random.clone();
+            let handled =
+                mc_world::tile_tnt::use_tile(&mut self.level, x, y, z, player_idx, &mut random);
+            self.random = random;
+            if handled {
+                self.mark_local_geometry_dirty();
+                return true;
+            }
+        }
+        // 源 `DoorTile::use`（DoorTile.cpp:110-126）：铁门恒吞（无变化/无声音）；木门切下格 OPEN 位 + SOUND_OPEN_DOOR。
+        if tile_id == mc_world::tile_door::DOOR_WOOD_ID as i32
+            || tile_id == mc_world::tile_door::DOOR_IRON_ID as i32
+        {
+            let (handled, changed, play_sound) =
+                mc_world::tile_door::use_tile(&mut self.level, x, y, z);
+            if handled {
+                if changed.is_some() {
+                    self.mark_local_geometry_dirty();
+                }
+                if play_sound {
+                    self.play_door_sound(x, y, z);
+                }
+                return true;
+            }
+        }
+        // 源 `TrapDoorTile::use` / `FenceGateTile::use`（TrapDoorTile.cpp:65-73、FenceGateTile.h:70-87）：
+        // 活板门 96 / 栅栏门 107；栅栏门打开方向用玩家 yRot。
+        if tile_id == mc_world::tile_use::TRAPDOOR_ID as i32
+            || tile_id == mc_world::tile_use::FENCE_GATE_ID as i32
+        {
+            let y_rot = self.player().mob.entity.y_rot;
+            let (handled, changed, play_sound) =
+                mc_world::tile_use::use_tile(&mut self.level, x, y, z, y_rot);
+            if handled {
+                if changed.is_some() {
+                    self.mark_local_geometry_dirty();
+                }
+                if play_sound {
+                    self.play_door_sound(x, y, z);
+                }
+                return true;
+            }
+        }
+        // 源 `RedStoneOreTile::use`（RedStoneOreTile.h:40-45）：interact 点亮后返回基类 false（不吞物品使用）。
+        if (tile_id == mc_world::tile_use::REDSTONE_ORE_ID as i32
+            || tile_id == mc_world::tile_use::REDSTONE_ORE_LIT_ID as i32)
+            && mc_world::tile_use::redstone_ore_interact(&mut self.level, x, y, z)
+        {
+            self.mark_local_geometry_dirty();
+        }
         if tile_id == mc_world::bed::BED_TILE_ID as i32 {
             self.use_bed(x, y, z);
             return true;
@@ -1693,6 +1746,27 @@ impl Game {
             });
         }
         true
+    }
+
+    /// 源 `LevelRenderer::levelEvent` 的 `SOUND_OPEN_DOOR` 分支（LevelRenderer.cpp:1285-1294）：
+    /// `Mth::random() < 0.5` → `random.door_open`，否则 `random.door_close`；
+    /// 位置 `(x+0.5, y+0.5, z+0.5)`，音量 1，`pitch = level->random.nextFloat()*0.1 + 0.9`。
+    fn play_door_sound(&mut self, x: i32, y: i32, z: i32) {
+        let opening = self.random_mth.next_float() < 0.5;
+        let pitch = self.random.next_float() * 0.1 + 0.9;
+        let name = if opening {
+            "random.door_open"
+        } else {
+            "random.door_close"
+        };
+        self.play_sound(
+            name,
+            x as f32 + 0.5,
+            y as f32 + 0.5,
+            z as f32 + 0.5,
+            1.0,
+            pitch,
+        );
     }
 
     /// 源 `BedTile::use`（BedTile.cpp:19-91）的客户端可观察子集（PORT-NET-137）。
@@ -3945,6 +4019,105 @@ mod remote_mesh_tests {
         assert!(game.use_item_on());
         assert!(!game.player().is_sleeping());
         assert_eq!(game.level.get_data(x, y, z + 1) & 4, 0);
+    }
+
+    /// PORT-CLIENT-136：单机存档内 `Tile::use` 子集（门/铁门/活板门/栅栏门/红石矿/TNT）。
+    #[test]
+    fn singleplayer_tile_use_subset_matches_source() {
+        let mut game = Game::new(12345);
+        let (x, y, z) = (2, 70, 2);
+        // 木门：下格 data 0（关闭）+ 上格 data 8（UPPER_BIT）。
+        assert!(game
+            .level
+            .set_tile_and_data(x, y, z, mc_world::tile_door::DOOR_WOOD_ID as i32, 0));
+        assert!(game.level.set_tile_and_data(
+            x,
+            y + 1,
+            z,
+            mc_world::tile_door::DOOR_WOOD_ID as i32,
+            8
+        ));
+        game.hit = Some((x, y, z, 2));
+        assert!(game.use_item_on(), "木门交互吞掉物品使用");
+        assert_eq!(game.level.get_data(x, y, z) & 4, 4, "下格 OPEN 位翻转");
+        assert!(
+            game.pending_sounds
+                .iter()
+                .any(|s| s.name.starts_with("random.door_")),
+            "SOUND_OPEN_DOOR 本地播放"
+        );
+        assert!(game.use_item_on());
+        assert_eq!(game.level.get_data(x, y, z) & 4, 0, "再点一次关闭");
+        // 铁门：handled 但不切换、不播声。
+        game.pending_sounds.clear();
+        assert!(game
+            .level
+            .set_tile_and_data(x, y, z, mc_world::tile_door::DOOR_IRON_ID as i32, 0));
+        assert!(game.level.set_tile_and_data(
+            x,
+            y + 1,
+            z,
+            mc_world::tile_door::DOOR_IRON_ID as i32,
+            8
+        ));
+        game.hit = Some((x, y, z, 2));
+        assert!(game.use_item_on(), "铁门 use 返回 true");
+        assert_eq!(game.level.get_data(x, y, z) & 4, 0, "铁门不切换");
+        assert!(game.pending_sounds.is_empty(), "铁门不播开门声");
+        // 活板门：data ^= 4。
+        assert!(game
+            .level
+            .set_tile_and_data(x, y, z, mc_world::tile_use::TRAPDOOR_ID as i32, 0));
+        game.hit = Some((x, y, z, 2));
+        assert!(game.use_item_on());
+        assert_eq!(game.level.get_data(x, y, z), 4, "活板门切 OPEN 位");
+        // 栅栏门：data 朝向 2、玩家 yRot 0 → 原方向 == (0+2)%4 → 改向 0 并打开。
+        assert!(game
+            .level
+            .set_tile_and_data(x, y, z, mc_world::tile_use::FENCE_GATE_ID as i32, 2));
+        game.player_mut().mob.entity.y_rot = 0.0;
+        game.hit = Some((x, y, z, 2));
+        assert!(game.use_item_on());
+        assert_eq!(game.level.get_data(x, y, z), 4, "栅栏门朝向修正 + OPEN_BIT");
+        // 红石矿：interact 点亮且不吞物品使用（空手 → 返回 false）。
+        assert!(game.level.set_tile_and_data(
+            x,
+            y,
+            z,
+            mc_world::tile_use::REDSTONE_ORE_ID as i32,
+            0
+        ));
+        game.hit = Some((x, y, z, 2));
+        assert!(!game.use_item_on(), "红石矿 use 返回基类 false");
+        assert_eq!(
+            game.level.get_tile(x, y, z),
+            mc_world::tile_use::REDSTONE_ORE_LIT_ID as i32,
+            "红石矿点亮"
+        );
+        // TNT：空手 → 不点燃；打火石 → 点燃 + 方块清零 + PrimedTnt 入列。
+        assert!(game
+            .level
+            .set_tile_and_data(x, y, z, mc_world::tile_tnt::TNT_TILE_ID, 0));
+        game.hit = Some((x, y, z, 2));
+        let tnt_before = game.level.primed_tnts.len();
+        assert!(!game.use_item_on(), "空手不能点燃 TNT");
+        assert_eq!(
+            game.level.get_tile(x, y, z),
+            mc_world::tile_tnt::TNT_TILE_ID
+        );
+        game.player_mut()
+            .inventory
+            .base
+            .set_item(36, Some(&ItemInstance::new(259, 1, 0)));
+        assert!(game.player_mut().inventory.move_to_selected_slot(36, false));
+        game.hit = Some((x, y, z, 2));
+        assert!(game.use_item_on(), "打火石点燃 TNT");
+        assert_eq!(game.level.get_tile(x, y, z), 0, "TNT setTile(0)");
+        assert_eq!(
+            game.level.primed_tnts.len(),
+            tnt_before + 1,
+            "PrimedTnt 入列"
+        );
     }
 
     #[test]

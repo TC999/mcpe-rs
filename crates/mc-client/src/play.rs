@@ -3046,10 +3046,13 @@ impl PlayApp {
                 Some(item_display_name(&self.i18n, &it))
             }
         });
+        // 源 `Gui::render`（Gui.cpp:70-71）按实际窗口尺寸计算 `screenWidth/screenHeight`；
+        // `HudLayout::default()` 是 640×480 默认值，窗口路径必须用真实物理尺寸（PORT-CLIENT-140）。
+        let inv_gui_scale = 1.0 / 3.0f32;
         let input = crate::hud_render::HudInput {
             width,
             height,
-            inv_gui_scale: 1.0 / 3.0,
+            inv_gui_scale,
             can_hurt_player: !game.game_mode.creative,
             is_survival: !game.game_mode.creative,
             health: p.mob.health,
@@ -3077,7 +3080,14 @@ impl PlayApp {
             selected_item_name: selected_name,
             slots,
         };
-        crate::hud_render::build_hud(&input, &self.font, &crate::hud::HudLayout::default())
+        let layout = crate::hud::HudLayout {
+            num_slots: 9,
+            mc_width: width,
+            mc_height: height,
+            inv_gui_scale,
+            gui_scale: 1.0 / inv_gui_scale,
+        };
+        crate::hud_render::build_hud(&input, &self.font, &layout)
     }
 
     /// 粒子渲染批次（源 `GameRenderer.cpp:317-318` 的 `particleEngine->render`）。
@@ -4453,6 +4463,25 @@ mod remote_mesh_tests {
             y_rot,
             "frame_rotation 才应用转向"
         );
+    }
+
+    /// PORT-CLIENT-140：快捷栏按实际窗口尺寸贴底（源 `Gui::getSlotPos` 的 screenHeight - 22）。
+    #[test]
+    fn hud_toolbar_uses_actual_window_size() {
+        let app = PlayApp::from_game(Game::new(12345));
+        for (w, h) in [(1536, 864), (1024, 640)] {
+            let batches = app.hud_batches(w, h);
+            let gui = batches
+                .iter()
+                .find(|b| b.texture == crate::textures::name::GUI)
+                .expect("快捷栏批次");
+            let max_y = gui.verts.iter().map(|v| v.y).fold(f32::MIN, f32::max);
+            let expected_bottom = ((h as f32 / 3.0) as i32) as f32;
+            assert!(
+                (max_y - expected_bottom).abs() < 0.01,
+                "快捷栏底部应贴窗口底部（w={w} h={h}）: {max_y} != {expected_bottom}"
+            );
+        }
     }
 
     #[test]

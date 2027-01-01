@@ -90,4 +90,6 @@ estimate: 0.5d
 
 ## 8. 开放问题
 
+- 本卡提交 `f538be7` 同时收录了工作区中已完成但未提交的 PORT-CLIENT-138 改动（帧级鼠标转头接线 / 跨区块增量重建 / GPU 缓冲重排 / 输入不置全量脏），详见 `docs/rewrite/tasks/PORT-CLIENT-138.md`。
+
 - 无。

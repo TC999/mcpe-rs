@@ -37,7 +37,7 @@
 | NAT 穿透 | mc-net | ⬜ | - | - | - | |
 | 渲染管线 | mc-render | 🔵 | PORT-RENDER-028 | - | 28/28 | 001~003（Tesselator/面剔除/区块）+ 特殊形状 004~008 + **wgpu 后端 009~011**（headless 设备/管线/纹理图集）+ 视锥剔除/排序 012 + 模型几何 013 + 生物模型 014/015 + 遮挡查询 016 + 模型变换 017 + 实体渲染调度 018 + 天空/云层 019 + 手持物变换 020 + **模型几何烘焙 021**（`render_with_hook` + `model_bake`）+ **实体几何烘焙 022**（`bake_mob` + 亮度调色）+ **方块中心渲染 023**（`render_tile_block` / `render_block`） |
 | 区块网格 | mc-render | 🔵 | PORT-CLIENT-104 | - | 4/4 | **脏标记三态 + 两种平方距离（squished y×2）+ 图层分发 + 两个排序器 + 网格范围/线性坐标 + 位置环绕**（L0）；顶点生成待后端 |
-| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-136 | - | 117/117 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）+ **窗口交换链非 sRGB 135**（消除 sRGB 二次编码导致的画面偏白）+ **单机方块交互补齐 136**（TNT 打火石点燃 / 木门 / 铁门 / 活板门 / 栅栏门 / 红石矿 + SOUND_OPEN_DOOR 本地播放）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
+| GUI/屏幕 | mc-client | 🟡 | PORT-CLIENT-137 | - | 119/119 | **GUI 全栈 + 容器屏全套 + 配方 + 实体/分块剔除 + 方块几何（形状分发/十字/茎秆/火把/梯子/门/楼梯/栅栏/栅栏门/床）+ 面亮度/AO/UV/雾色/日循环/区块脏标记/排序/范围/环绕/实体筛选/渲染统计**（全部 L0）+ **实体绘制接线 127**（mob 批次 → 3D 通道）+ **实体剔除/排序 128**（shouldRender + 视锥 + hasChunkAt → rendererId 排序）+ **窗口交换链非 sRGB 135**（消除 sRGB 二次编码导致的画面偏白）+ **单机方块交互补齐 136**（TNT 打火石点燃 / 木门 / 铁门 / 活板门 / 栅栏门 / 红石矿 + SOUND_OPEN_DOOR 本地播放）+ **箱子屏接入 137**（槽位快照 / 物品与数量渲染 / 点击整组搬运写回）；GL 后端已由 RENDER-009~011 完成，剩平台窗口 |
 | 主循环/输入 | mc-client | 🟡 | PORT-CLIENT-025 | - | 5/5 | **相机 + 拾取 + tick/帧编排（frame.rs 实现 GameRenderer::render 全流程）+ 输入事件分发**（全部 L0）；平台窗口已由 PORT-WORLD-044 / PORT-CLIENT-119 打通（winit + wgpu 实机截图）；启动链路（标题界面 → Building terrain → 世界）见 PORT-CLIENT-125；触摸事件泵归 M6 |
 | 联机接入 | mc-client | 🔵 | PORT-NET-117 | - | 9/9 | `multiplayer` 模块：`MultiplayerSession`（`UdpRakPeer` + `RakNetInstance` + `ClientSideNetworkHandler`；connect/runEvents/LoginStatus）+ StartGame（客户端 Level = MultiPlayerLevel 语义 + LocalPlayer + levelGenerated）+ ChunkData/UpdateBlock 应用到 Level（256 块 → Ready(REQUESTEDCHUNKS) + 缓冲回放）+ `mcpe-rs --connect` headless（真实 `mcpe-rs-server` 联调 256 块）；差异见任务卡 §4；PORT-NET-118 客户端世界 tick（`Level::multiplayer_client` + `MultiplayerSession::tick_level`）；PORT-NET-119 本地预测 updatesToReset（`ClientTileReset` + `client_*` + 80 tick 回滚）；PORT-NET-120 服务器发现/JoinGameScreen（`ServerDiscovery` + `JoinGameScreen` 模型）；PORT-NET-121 窗口联机主循环入口（`RemoteWindowApp` + `--connect` 窗口模式）；PORT-NET-122 窗口联机并入 `PlayApp`/`WindowApp`（HUD/粒子/音效/输入/脏标记/插值相机）；PORT-NET-123 联机输入发包（MovePlayer/PlayerEquipment/RemoveBlock/UseItem）；PORT-NET-124 连接重试参数对齐（12×500ms）；PORT-NET-125 联机窗口帧级收口（updateLights 每帧 + HUD 消息 aging）；PORT-NET-126 CLI 默认 GUID 运行时生成；PORT-NET-127 客户端 Swing/AnimatePacket；PORT-NET-128 putEntity 旧实体替换；PORT-NET-129 HUD 消息字体折行；PORT-NET-130 网格按脏区块增量重建；PORT-NET-131 本地预测按区块脏粒度；PORT-NET-132 missTime 冷却 + 占位 HUD 隐藏；PORT-NET-133 窗口 GPU 区块缓冲增量上传；PORT-NET-134 窗口屏幕栈 + JoinGameScreen 窗口 UI；PORT-NET-135 客户端 LocalPlayer 动作包触发；PORT-NET-136 Level 难度四态；PORT-NET-137 床/InBedScreen 与容器界面触发；PORT-NET-138 线程化世界准备 + 存档/loadedPlayerTag；PORT-NET-139 LevelListener 多播注册表 |
 | 声音 | mc-client | 🟡 | PORT-PLAT-001 | - | 6/6 | `SoundEngine` 播放判定（PORT-CLIENT-123）+ 平台播放后端 `mc-platform::audio`（kira + cpal + AAC/M4A 解码，PORT-PLAT-001）；无设备/无资产静默降级 |
@@ -2966,6 +2966,21 @@
 ---
 
 ---
+
+---
+
+---
+
+## M3 证据（PORT-CLIENT-137 · 单机箱子屏接入）
+
+| 项 | 结果 |
+|---|---|
+| 范围 | 源 `ChestScreen::setupPane/render/handleAddItem`（ChestScreen.cpp:148-474）、`InventoryPane::renderBatch`（InventoryPane.cpp:54-140）；`LocalPlayer::openContainer`（LocalPlayer.cpp:438-444） |
+| 实现 | `play.rs`：`ContainerOpenRequest.pos`、`Game.container_pos`、`container_snapshot()`（箱子 27 槽 + 背包 36 槽 = 源 `getItems` 槽 9..45）、`container_click(side,index)`（整组搬运 percent=100 → `to.add` → 源槽剩余/清槽 → `tile_entity_changed`）、`close_container` 清坐标；`window_ui.rs`：`ContainerUi` 两面板快照、`slot_at` 命中（32px 格、列数 pane.w/32）、`mouse_button` → `ScreenAction::ContainerSlot`、`render`（dirt 背景 + Inventory/Chest 标题 + gui.png blit(200,46,16,16) 拉伸槽位 + gui_blocks 16×16 物品图标 + render_slot_text 数量）；`play_window.rs`：每帧灌入快照 + 动作转 `container_click` |
+| 单测 | `cargo test -p mc-client --lib` 119/119（新增 2 项：`singleplayer_chest_click_moves_items_between_sides`（开箱快照 27/36、背包→箱子→背包整组搬运、写回 ChestTileEntity、关闭清快照）、`window_ui::tests::container_slot_hit_test_and_item_render`（槽位命中/动作/四类纹理批次）） |
+| 门禁 | fmt / clippy -D warnings / `cargo test --workspace -- --skip offscreen_`（exit 0 全绿）/ `golden verify`（files=205）全绿 |
+| 差异 | 长按比例取物 / 飞行物品动画 / 面板滚动与裁剪 / spritesheet 九宫格边框未移植；联机容器内容仍为最小界面；工作台/熔炉/切石机界面内容未接 |
+| 文档 | 任务卡 `docs/rewrite/tasks/PORT-CLIENT-137.md` |
 
 ---
 

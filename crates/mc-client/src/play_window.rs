@@ -291,6 +291,12 @@ impl WindowApp {
         if action != ScreenAction::None {
             self.apply_screen_action(action);
         }
+        // 容器屏快照刷新（PORT-CLIENT-137）：源 ChestScreen 持有容器/背包指针，每帧读取最新物品。
+        if let Some(WindowScreen::Container(ui)) = &mut self.screen {
+            if let Some((container, inventory)) = self.app.game.container_snapshot() {
+                ui.set_items(container, inventory);
+            }
+        }
         // 源 `LocalPlayer::startSleepInBed`（LocalPlayer.cpp:479-486）→ `setScreen(new InBedScreen())`（PORT-NET-137）。
         if self.app.game.take_in_bed_screen() && self.screen.is_none() {
             let (w, h) = self.mc_size();
@@ -469,6 +475,10 @@ impl WindowApp {
                 self.app.game_mut().close_container(id as i32);
                 self.screen = None;
                 self.app.dirty = true;
+            }
+            ScreenAction::ContainerSlot { side, index } => {
+                // 源 `ChestScreen::addItem` → `handleAddItem`（PORT-CLIENT-137）：整组搬运到另一侧。
+                self.app.game_mut().container_click(side, index);
             }
             ScreenAction::CloseInGameScreen => {
                 // 源 `Screen::keyPressed(ESC)` → `setScreen(NULL)`：InBedScreen 直接关屏（玩家仍睡，世界继续）

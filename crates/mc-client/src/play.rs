@@ -299,6 +299,8 @@ pub struct Game {
     pending_container_screen: Option<ContainerOpenRequest>,
     /// 源 `handle(ContainerClosePacket*)` → `player->closeContainer()` 的窗口关闭请求。
     pending_server_container_close: bool,
+    /// 当前单机打开的容器坐标（源 ChestScreen/FurnaceScreen 持有的 TileEntity；PORT-CLIENT-137）。
+    container_pos: Option<(i32, i32, i32)>,
 }
 
 /// 窗口容器界面请求（源 `LocalPlayer::openContainer/openFurnace/startCrafting/startStonecutting` 或
@@ -311,7 +313,12 @@ pub struct ContainerOpenRequest {
     pub type_: u8,
     pub size: u8,
     pub title: String,
+    /// 单机打开的容器坐标（源 `openContainer/openFurnace/...` 传入 TileEntity 的坐标）；联机 None。
+    pub pos: Option<(i32, i32, i32)>,
 }
+
+/// 容器屏两侧物品快照（`container`, `inventory`；PORT-CLIENT-137）。
+pub type ContainerSnapshot = (Vec<Option<ItemInstance>>, Vec<Option<ItemInstance>>);
 
 /// 一次音效请求（源 `SoundEngine::play` 的参数）。
 #[derive(Debug, Clone, PartialEq)]
@@ -508,6 +515,7 @@ impl Game {
             pending_in_bed_screen: false,
             pending_container_screen: None,
             pending_server_container_close: false,
+            container_pos: None,
         };
         game.install_effect_listener();
         game
@@ -658,6 +666,7 @@ impl Game {
             pending_in_bed_screen: false,
             pending_container_screen: None,
             pending_server_container_close: false,
+            container_pos: None,
         };
         game.install_effect_listener();
         game
@@ -779,6 +788,7 @@ impl Game {
                 type_: packet.type_,
                 size: packet.size,
                 title: packet.title.clone(),
+                pos: None,
             });
         }
         if session.client.pending_container_close {
@@ -1743,7 +1753,9 @@ impl Game {
                 type_,
                 size,
                 title,
+                pos: Some((x, y, z)),
             });
+            self.container_pos = Some((x, y, z));
         }
         true
     }
@@ -1957,6 +1969,96 @@ impl Game {
                 container_id: container_id as u8,
             }));
         }
+        self.container_pos = None;
+    }
+
+    /// 当前单机打开容器的两侧物品快照（源 `ChestScreen::setupPane` 的 `inventoryItems/chestItems`；
+    /// PORT-CLIENT-137）：返回 `(container, inventory)`；未打开或容器实体缺失 → `None`。
+    pub fn container_snapshot(&self) -> Option<ContainerSnapshot> {
+        let pos = self.container_pos?;
+        let container = match self.level.get_tile_entity(pos.0, pos.1, pos.2)? {
+            mc_world::storage::entities_dat::StoredTileEntity::Chest(chest) => (0..chest
+                .container_size())
+                .map(|i| chest.container.get_item(i).filter(|it| !it.is_null()))
+                .collect::<Vec<_>>(),
+            _ => return None,
+        };
+        let inv = (9..self.player().inventory.base.container_size())
+            .map(|i| {
+                self.player()
+                    .inventory
+                    .base
+                    .get_item(i)
+                    .filter(|it| !it.is_null())
+            })
+            .collect();
+        Some((container, inv))
+    }
+
+    /// 源 `ChestScreen::handleAddItem`（ChestScreen.cpp:307-378）的整组搬运（`percent=100`）：
+    /// `side=0` 背包面板 → 箱子，`side=1` 箱子面板 → 背包；`to.add(&mut item)` 合并/空槽，
+    /// 剩余留在源槽（`count<=0` 清槽）；写回后 `tile_entity_changed`。返回是否发生搬运。
+    pub fn container_click(&mut self, side: u8, index: usize) -> bool {
+        let Some(pos) = self.container_pos else {
+            return false;
+        };
+        let slot = index as i32;
+        let mut item = match side {
+            0 => {
+                let Some(it) = self.player().inventory.base.get_item(9 + slot) else {
+                    return false;
+                };
+                if it.is_null() {
+                    return false;
+                }
+                it
+            }
+            1 => {
+                let Some(mc_world::storage::entities_dat::StoredTileEntity::Chest(chest)) =
+                    self.level.get_tile_entity(pos.0, pos.1, pos.2)
+                else {
+                    return false;
+                };
+                let Some(it) = chest.container.get_item(slot) else {
+                    return false;
+                };
+                if it.is_null() {
+                    return false;
+                }
+                it
+            }
+            _ => return false,
+        };
+        // 目标容器 `add(&mut taken)`（源 `to->add`）：合并/空槽；剩余留在 item.count。
+        if side == 0 {
+            let Some(mc_world::storage::entities_dat::StoredTileEntity::Chest(chest)) =
+                self.level.get_tile_entity_mut(pos.0, pos.1, pos.2)
+            else {
+                return false;
+            };
+            chest.container.add(&mut item);
+        } else {
+            self.player_mut().inventory.base.add(&mut item);
+        }
+        // 源槽写回（源 `item->count -= moved`；<=0 clearSlot）。
+        if side == 0 {
+            let p = self.player_mut();
+            if item.count <= 0 {
+                p.inventory.base.clear_slot(9 + slot);
+            } else {
+                p.inventory.base.set_item(9 + slot, Some(&item));
+            }
+        } else if let Some(mc_world::storage::entities_dat::StoredTileEntity::Chest(chest)) =
+            self.level.get_tile_entity_mut(pos.0, pos.1, pos.2)
+        {
+            if item.count <= 0 {
+                chest.container.clear_slot(slot);
+            } else {
+                chest.container.set_item(slot, Some(&item));
+            }
+        }
+        self.level.tile_entity_changed(pos.0, pos.1, pos.2);
+        true
     }
 
     /// 源 `LocalPlayer::drop`（LocalPlayer.cpp:445-458）：联机客户端发 `DropItemPacket(entityId, item)`
@@ -4118,6 +4220,55 @@ mod remote_mesh_tests {
             tnt_before + 1,
             "PrimedTnt 入列"
         );
+    }
+
+    /// PORT-CLIENT-137：单机箱子屏点击搬运（背包 ⇄ 箱子）+ 快照 + 关闭清坐标。
+    #[test]
+    fn singleplayer_chest_click_moves_items_between_sides() {
+        let mut game = Game::new(12345);
+        let (x, y, z) = (2, 70, 2);
+        assert!(game
+            .level
+            .set_tile_and_data(x, y, z, mc_world::tile_use::CHEST_ID as i32, 0));
+        // 背包区第一格（库存槽 9）放 5 个泥土。
+        game.player_mut()
+            .inventory
+            .base
+            .set_item(9, Some(&ItemInstance::new(3, 5, 0)));
+        game.hit = Some((x, y, z, 2));
+        assert!(game.use_item_on(), "箱子交互打开容器屏");
+        let request = game.take_container_screen().expect("容器屏请求");
+        assert_eq!(request.pos, Some((x, y, z)), "单机容器坐标随请求传递");
+        assert_eq!(request.type_, 0, "ChestScreen");
+        // 快照：箱子 27 槽、背包 36 槽（源 getItems(inventoryPane) 槽 9..45）。
+        let (container, inventory) = game.container_snapshot().expect("容器快照");
+        assert_eq!(container.len(), 27);
+        assert_eq!(inventory.len(), 36);
+        assert_eq!(inventory[0].map(|i| (i.id, i.count)), Some((3, 5)));
+        // 点击背包槽 0（库存槽 9）：整组泥土进箱子。
+        assert!(game.container_click(0, 0), "背包 → 箱子");
+        let (container, inventory) = game.container_snapshot().expect("容器快照");
+        assert_eq!(container[0].map(|i| (i.id, i.count)), Some((3, 5)));
+        assert!(inventory[0].is_none(), "源槽清空");
+        let chest = game.level.get_tile_entity(x, y, z).expect("箱子实体");
+        match chest {
+            mc_world::storage::entities_dat::StoredTileEntity::Chest(c) => {
+                assert_eq!(
+                    c.container.get_item(0).map(|i| (i.id, i.count)),
+                    Some((3, 5)),
+                    "写回 ChestTileEntity"
+                );
+            }
+            _ => panic!("应为箱子实体"),
+        }
+        // 点击箱子槽 0：整组泥土回背包。
+        assert!(game.container_click(1, 0), "箱子 → 背包");
+        let (container, inventory) = game.container_snapshot().expect("容器快照");
+        assert!(container[0].is_none(), "箱子槽清空");
+        assert_eq!(inventory[0].map(|i| (i.id, i.count)), Some((3, 5)));
+        // 关闭容器后快照失效。
+        game.close_container(0);
+        assert!(game.container_snapshot().is_none(), "关闭后无容器快照");
     }
 
     #[test]

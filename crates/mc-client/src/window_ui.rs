@@ -11,6 +11,7 @@ use mc_net::raknet_instance::PingedCompatibleServer;
 use mc_render::tesselator::{Tesselator, Vertex};
 
 use crate::button::Button;
+use crate::chest_screen::IntRect;
 use crate::font::Font;
 use crate::hud_render::HudBatch;
 use crate::join_game::{JoinGameAction, JoinGameScreen};
@@ -23,6 +24,7 @@ use crate::textures::name as tex_name;
 use crate::textures::Textures;
 use crate::world_list::{WorldEntry, WorldList};
 use crate::world_storage::WorldSummary;
+use mc_world::item_instance::ItemInstance;
 
 /// 源 `Gui::InvGuiScale` 的 Rust 窗口既有取值（1/3；HUD 渲染同值）。
 pub const INV_GUI_SCALE: f32 = 1.0 / 3.0;
@@ -124,6 +126,11 @@ pub enum ScreenAction {
     LeaveBed,
     /// 容器界面 ESC：`player->closeContainer()`（`LocalPlayer::closeContainer` 客户端发 ContainerClosePacket）+ `setScreen(NULL)`。
     CloseContainer(u8),
+    /// 箱子屏槽位点击（PORT-CLIENT-137）：`side` 0=背包面板 / 1=容器面板，`index` 面板项序号。
+    ContainerSlot {
+        side: u8,
+        index: usize,
+    },
     /// 游戏内屏幕（InBedScreen）ESC 的 `setScreen(NULL)`（直接关闭屏幕，世界继续）。
     CloseInGameScreen,
 }
@@ -929,6 +936,10 @@ impl InBedUi {
 pub struct ContainerUi {
     pub base: ScreenBase,
     pub request: ContainerOpenRequest,
+    /// 箱子侧物品快照（PORT-CLIENT-137，源 `ChestScreen::chestItems`）。
+    pub container_items: Vec<Option<ItemInstance>>,
+    /// 背包侧物品快照（源 `getItems(inventoryPane)`：库存槽 9.. 的 36 项）。
+    pub inventory_items: Vec<Option<ItemInstance>>,
 }
 
 impl ContainerUi {
@@ -936,11 +947,127 @@ impl ContainerUi {
         ContainerUi {
             base: ScreenBase::new(mc_width, mc_height),
             request,
+            container_items: Vec::new(),
+            inventory_items: Vec::new(),
         }
     }
 
     pub fn mouse_moved(&mut self, physical_x: f32, physical_y: f32) {
         self.base.set_mouse(physical_x, physical_y);
+    }
+
+    /// 灌入两侧物品快照（窗口层每帧从 `Game::container_snapshot` 取得）。
+    pub fn set_items(
+        &mut self,
+        container: Vec<Option<ItemInstance>>,
+        inventory: Vec<Option<ItemInstance>>,
+    ) {
+        self.container_items = container;
+        self.inventory_items = inventory;
+    }
+
+    /// 点击命中面板槽位：返回 `(side, 面板项序号)`；`side` 0=背包 / 1=箱子。
+    /// 槽位 32×32（`InventoryPane` ItemSize=32），列数 = `pane.w / 32`。
+    pub fn slot_at(&self, xm: i32, ym: i32) -> Option<(u8, usize)> {
+        let layout = crate::chest_screen::setup_layout(self.base.width, self.base.height);
+        let panes: [(u8, IntRect, usize); 2] = [
+            (0, layout.inventory_pane, self.inventory_items.len()),
+            (1, layout.chest_pane, self.container_items.len()),
+        ];
+        for (side, rect, len) in panes {
+            if len == 0
+                || xm < rect.x
+                || ym < rect.y
+                || xm >= rect.x + rect.w
+                || ym >= rect.y + rect.h
+            {
+                continue;
+            }
+            let cols = (rect.w / 32).max(1);
+            let col = (xm - rect.x) / 32;
+            let row = (ym - rect.y) / 32;
+            let idx = (row * cols + col) as usize;
+            if col < cols && idx < len {
+                return Some((side, idx));
+            }
+        }
+        None
+    }
+
+    /// 源 `ChestScreen` 的槽位点击（本实现整组搬运，按下即触发；差异登记）。
+    pub fn mouse_button(&mut self, pressed: bool) -> (Option<i32>, ScreenAction) {
+        let id = self.base.mouse_button(pressed);
+        let mut action = ScreenAction::None;
+        if pressed && id.is_none() {
+            if let Some((side, index)) = self.slot_at(self.base.xm, self.base.ym) {
+                action = ScreenAction::ContainerSlot { side, index };
+            }
+        }
+        (id, action)
+    }
+
+    /// 单面板的 32px 槽位（`gui.png` blit(200,46,16,16) 拉伸）+ 物品图标（`gui_blocks` 16×16）+ 数量。
+    /// 超出面板矩形下端/右端的槽跳过（源 InventoryPane 可滚动；差异登记）。
+    fn draw_pane(
+        &self,
+        p: &mut UiPainter,
+        font: &Font,
+        rect: IntRect,
+        items: &[Option<ItemInstance>],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let cols = (rect.w / 32).max(1);
+        for (idx, item) in items.iter().enumerate() {
+            let col = (idx as i32) % cols;
+            let row = (idx as i32) / cols;
+            let x = rect.x + col * 32;
+            let y = rect.y + row * 32;
+            if x + 32 > rect.x + rect.w || y + 32 > rect.y + rect.h {
+                continue;
+            }
+            p.quad(
+                tex_name::GUI,
+                x as f32,
+                y as f32,
+                (x + 32) as f32,
+                (y + 32) as f32,
+                200.0 / 256.0,
+                46.0 / 256.0,
+                216.0 / 256.0,
+                62.0 / 256.0,
+                0x00ff_ffff,
+                255,
+            );
+            let Some(it) = item else { continue };
+            p.bind(tex_name::GUI_BLOCKS);
+            if let Some(verts) = crate::item_icon::render_gui_item_quad(
+                &mut p.t,
+                it.id,
+                it.aux(),
+                it.count,
+                true,
+                (x + 8) as f32,
+                (y + 8) as f32,
+                16.0,
+                16.0,
+            ) {
+                p.push(verts);
+            }
+            p.bind(tex_name::FONT);
+            if let Some(verts) = crate::hud::render_slot_text(
+                font,
+                &mut p.t,
+                it.count,
+                true,
+                (x + 16) as f32,
+                (y + 16) as f32,
+                false,
+            ) {
+                p.push(verts);
+            }
+        }
     }
 
     /// 源 `ChestScreen::renderGameBehind() == false`（ChestScreen.cpp:393-396）：自带背景。
@@ -949,7 +1076,24 @@ impl ContainerUi {
         let w = self.base.width;
         let h = self.base.height;
         p.dirt_tile(0.0, 0.0, w as f32, h as f32, 0x404040, 255, 0.0);
-        p.draw_centered(font, &self.request.title, w / 2, 8, 0xffff_ffffu32 as i32);
+        let layout = crate::chest_screen::setup_layout(w, h);
+        // 源 `bHeader` = "Inventory"（左）、`bHeaderChest` = "Chest"（右）（ChestScreen.cpp:117-118）。
+        p.draw_centered(
+            font,
+            "Inventory",
+            layout.inventory_pane.x + layout.inventory_pane.w / 2,
+            12,
+            0xffff_ffffu32 as i32,
+        );
+        p.draw_centered(
+            font,
+            &self.request.title,
+            layout.chest_pane.x + layout.chest_pane.w / 2,
+            12,
+            0xffff_ffffu32 as i32,
+        );
+        self.draw_pane(&mut p, font, layout.inventory_pane, &self.inventory_items);
+        self.draw_pane(&mut p, font, layout.chest_pane, &self.container_items);
         p.finish()
     }
 }
@@ -1458,7 +1602,7 @@ impl WindowScreen {
             WindowScreen::JoinGame(ui) => ui.mouse_button(pressed),
             WindowScreen::Progress(ui) => (ui.base.mouse_button(pressed), ScreenAction::None),
             WindowScreen::InBed(ui) => ui.mouse_button(pressed),
-            WindowScreen::Container(ui) => (ui.base.mouse_button(pressed), ScreenAction::None),
+            WindowScreen::Container(ui) => ui.mouse_button(pressed),
             WindowScreen::SelectWorld(ui) => ui.mouse_button(pressed),
             WindowScreen::ChooseMode(ui) => ui.mouse_button(pressed),
             WindowScreen::Confirm(ui) => ui.mouse_button(pressed),
@@ -1999,6 +2143,7 @@ mod tests {
             type_: 0,
             size: 27,
             title: "Chest".to_string(),
+            pos: None,
         };
         let mut screen = WindowScreen::Container(ContainerUi::new(1024, 640, request));
         let font = test_font();
@@ -2013,6 +2158,51 @@ mod tests {
         assert_eq!(
             screen.key_pressed(mc_platform::window::key::ESCAPE),
             Some(ScreenAction::CloseContainer(7))
+        );
+    }
+
+    /// PORT-CLIENT-137：容器屏槽位命中、点击动作与物品/数量渲染。
+    #[test]
+    fn container_slot_hit_test_and_item_render() {
+        let request = ContainerOpenRequest {
+            container_id: 0,
+            type_: 0,
+            size: 27,
+            title: "Chest".to_string(),
+            pos: Some((2, 70, 2)),
+        };
+        let mut ui = ContainerUi::new(1024, 640, request);
+        ui.set_items(
+            vec![Some(ItemInstance::new(1, 10, 0))],
+            vec![Some(ItemInstance::new(3, 5, 0))],
+        );
+        let layout = crate::chest_screen::setup_layout(ui.base.width, ui.base.height);
+        let inv0 = (layout.inventory_pane.x + 16, layout.inventory_pane.y + 16);
+        let chest0 = (layout.chest_pane.x + 16, layout.chest_pane.y + 16);
+        assert_eq!(ui.slot_at(inv0.0, inv0.1), Some((0, 0)), "背包面板槽 0");
+        assert_eq!(ui.slot_at(chest0.0, chest0.1), Some((1, 0)), "箱子面板槽 0");
+        assert_eq!(ui.slot_at(0, 0), None, "标题区域不命中槽位");
+        // 左键按下命中背包槽 → ContainerSlot 动作（整组搬运）。
+        ui.base.xm = inv0.0;
+        ui.base.ym = inv0.1;
+        let (id, action) = ui.mouse_button(true);
+        assert_eq!(id, None);
+        assert_eq!(action, ScreenAction::ContainerSlot { side: 0, index: 0 });
+        // 渲染：dirt 背景 + 槽位 gui + 物品图标 gui_blocks + 数量文本 font。
+        let font = test_font();
+        let batches = ui.render(&font);
+        assert_eq!(batches.first().map(|b| b.texture), Some(tex_name::DIRT));
+        assert!(
+            batches.iter().any(|b| b.texture == tex_name::GUI),
+            "槽位背景"
+        );
+        assert!(
+            batches.iter().any(|b| b.texture == tex_name::GUI_BLOCKS),
+            "物品图标"
+        );
+        assert!(
+            batches.iter().any(|b| b.texture == tex_name::FONT),
+            "数量文本"
         );
     }
 }
